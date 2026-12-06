@@ -316,7 +316,7 @@ func _decide(a: Dictionary, t: int) -> void:
 		"prompt_meta": pm, "thinking": thinking, "commands": commands, "results": results,
 		"latency_ms": latency, "cost_ticks": cost, "tokens": tokens,
 		"controller": a["type"], "time_mode": time_mode, "timed_out": timed_out,
-		"next_ready_tick": next_ready,
+		"next_ready_tick": next_ready, "notes": ctx["notes"],
 	}
 	if result.has("raw"):
 		rec["raw"] = result["raw"]
