@@ -254,6 +254,15 @@ func test_combat() -> void:
 		if e["type"] == "death":
 			deaths += 1
 	check(shots > 3 and deaths == 1, "shot + death events (%d shots)" % shots)
+	# attack-move continues to its goal after killing something on the way
+	var sa := small()
+	var am := sa.debug_spawn(0, "tank", 11.5, 26.5)
+	var victim := sa.debug_spawn(1, "worker", 8.5, 27.5)
+	sa.submit(0, {"tool": "attack_move", "units": [am], "x": 2.5, "y": 29.5})
+	run(sa, 600)
+	var ame = sa.debug_ent(am)
+	check(sa.debug_ent(victim) == null, "attack_move kills target en route")
+	check(ame != null and absi(ame.x - 2500) <= 1500 and absi(ame.y - 29500) <= 1500, "attack_move resumes to its goal after a kill (at %s,%s)" % [ame.x if ame else -1, ame.y if ame else -1])
 	# tank splash hits a clump
 	var s2 := small()
 	var t := s2.debug_spawn(1, "tank", 24.5, 25.5)
