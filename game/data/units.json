@@ -8,7 +8,7 @@
  "infantry": {
   "role": "cheap ranged",
   "hackers": {"name": "Cutout", "hp": 50, "armor": 0, "speed": 150, "vision": 7500, "radius": 320, "pop": 1, "cost": 44, "train_ticks": 180, "dmg": 6, "range": 5000, "cooldown": 15, "projectile_ticks": 0, "ability": "hijack", "ability_range": 5000, "ability_cooldown": 1200, "ability_player_cooldown": 900},
-  "suits": {"name": "Enforcer", "hp": 75, "armor": 1, "speed": 115, "vision": 7500, "radius": 340, "pop": 1, "cost": 65, "train_ticks": 300, "dmg": 8, "range": 5000, "cooldown": 18, "projectile_ticks": 0}
+  "suits": {"name": "Enforcer", "hp": 130, "armor": 1, "speed": 115, "vision": 7500, "radius": 340, "pop": 2, "cost": 100, "train_ticks": 360, "dmg": 13, "range": 5000, "cooldown": 18, "projectile_ticks": 0}
  },
  "tank": {
   "role": "heavy, splash",
