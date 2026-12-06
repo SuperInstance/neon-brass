@@ -189,7 +189,7 @@ Line types, all with `"v":1`, `"match_id"`:
 2. `{"type":"decision", "player":0, "tick":T, "apply_tick":T2, "obs":{...§9...}, "prompt_meta":{"system_hash":..., "model":..., "backend":...}, "thinking":String, "commands":[...], "results":[{"ok":bool,"error":String?}...], "latency_ms":n, "cost_ticks":n, "tokens":{...}, "reward":{"step":float,"shaping":{...}}}`
 3. `{"type":"match_end", "winner":0|1|2, "ticks":n, "stats":{...}, "returns":[r0,r1], "wall_ms":n}`
 
-Reward: terminal ±1 (win/loss), 0 draw; step reward = shaping delta over the decision interval: `0.001*(Δbrass_gathered) + 0.01*(Δenemy_value_destroyed − Δown_value_lost)/100` where value = unit cost; plus `−0.0002 * cost_ticks` think-time penalty. Components logged under `shaping`.
+Reward: terminal ±1 (win/loss), 0 draw; step reward = shaping delta over the decision interval: `0.0001*(Δbrass_gathered) + 0.01*(Δenemy_value_destroyed − Δown_value_lost)/100` where value = unit cost; plus `−0.0002 * cost_ticks` think-time penalty. Components logged under `shaping`.
 Trace dir default `traces/` (gitignored).
 
 ## 12. HALO export (`harness/halo_export.py`)
@@ -206,3 +206,10 @@ Converts traces → chat-format SFT/RL records: `{"messages":[system,user(obs js
 - Ollama on `127.0.0.1:11434` (model installed: `qwen2.5:7b-instruct`; a Gemma, e.g. `gemma3:4b`, can be pulled), `llama-server`, MLX server may exist. Never commit weights/keys.
 - Local checks only; do not add GitHub Actions that burn minutes.
 - Commit in your branch often with clear messages; do not push to `main`.
+
+## 15. Amendments (lead, after harness lane)
+- AI factory: `game/ai/controller_factory.gd` with `static func create(cfg: Dictionary, player: int) -> Controller` (cfg = the §6 controller dict). Runner loads it.
+- `decide()` should also return `prompt_meta: {model, backend, system_hash, system_prompt?, user_prompt?|messages?}` so HALO export can reproduce the exact prompt; Controller gets optional `cancel()` (runner calls it on `max_think_ms`). Export `game/ai/tools.json`.
+- `main.gd` must start with: `if Runner.run_from_args(OS.get_cmdline_user_args()): return`. Rendered matches use `Runner.prepare_match(...)` (docs/harness.md).
+- Replay `actions[].tick` = sim.tick at submission, applied by next `step()`; replay stores `final_hash_hex`.
+- Reward: brass shaping weight is 0.0001 per brass (not 0.001).
