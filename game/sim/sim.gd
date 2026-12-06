@@ -681,12 +681,12 @@ func _spawn_point(b: Ent, px: int, py: int, k: int = 0) -> Vector2i:
 			var cx := xx * MT + MT / 2
 			var cy := yy * MT + MT / 2
 			var d := (cx - px) * (cx - px) + (cy - py) * (cy - py)
-			cands.append([d, yy * W + xx])
+			cands.append([d, _midx(b.owner, yy * W + xx)])
 	if cands.is_empty():
 		return Vector2i(b.x, b.y + b.h * MT / 2 + MT / 2)
 	cands.sort()
 	var pick: Array = cands[k % cands.size()]
-	var idx: int = pick[1]
+	var idx: int = _midx(b.owner, pick[1])
 	return Vector2i((idx % W) * MT + MT / 2, (idx / W) * MT + MT / 2)
 
 
@@ -698,7 +698,7 @@ func _evict_units(b: Ent) -> void:
 		var t := _tile_of(e.x, e.y)
 		if block[t] == 0:
 			continue
-		var np := _nearest_open(t % W, t / W)
+		var np := _nearest_open(t % W, t / W, -1, -1, e.owner)
 		if np.x >= 0:
 			e.x = np.x * MT + MT / 2
 			e.y = np.y * MT + MT / 2
@@ -707,14 +707,20 @@ func _evict_units(b: Ent) -> void:
 
 
 ## Nearest open tile to (tx,ty) (tile coords; measured from that tile's centre).
-func _nearest_open(tx: int, ty: int, rx: int = -1, ry: int = -1) -> Vector2i:
-	return _nearest_open_pt(tx * MT + MT / 2, ty * MT + MT / 2, rx, ry)
+func _nearest_open(tx: int, ty: int, rx: int = -1, ry: int = -1, owner: int = 0) -> Vector2i:
+	return _nearest_open_pt(tx * MT + MT / 2, ty * MT + MT / 2, rx, ry, owner)
+
+
+## Player-relative tile index for tie-breaking: player 1 sees the map rotated 180 degrees, so on a
+## point-symmetric map both players resolve every tie the same way (no built-in side advantage).
+func _midx(owner: int, idx: int) -> int:
+	return W * H - 1 - idx if owner == 1 else idx
 
 
 ## Nearest open tile to the exact point (px,py) in milli-tiles, by continuous distance from the
 ## point; ties go to the tile closest to the reference point (rx,ry) (e.g. the approaching group).
 ## Using the exact point (not its floored tile) keeps the choice mirror-symmetric for both players.
-func _nearest_open_pt(px: int, py: int, rx: int = -1, ry: int = -1) -> Vector2i:
+func _nearest_open_pt(px: int, py: int, rx: int = -1, ry: int = -1, owner: int = 0) -> Vector2i:
 	if rx < 0:
 		rx = px
 		ry = py
@@ -722,6 +728,7 @@ func _nearest_open_pt(px: int, py: int, rx: int = -1, ry: int = -1) -> Vector2i:
 	var ty := clampi(py / MT, 0, H - 1)
 	var best := Vector2i(-1, -1)
 	var bd := 1 << 62
+	var bi := 1 << 30
 	var found_r := -1
 	for r in range(0, 14):
 		if found_r >= 0 and r > found_r + 1:
@@ -735,8 +742,10 @@ func _nearest_open_pt(px: int, py: int, rx: int = -1, ry: int = -1) -> Vector2i:
 				var cx := xx * MT + MT / 2
 				var cy := yy * MT + MT / 2
 				var d := ((cx - px) * (cx - px) + (cy - py) * (cy - py)) / 1000 * 100000000 + ((cx - rx) * (cx - rx) + (cy - ry) * (cy - ry)) / 1000
-				if d < bd:
+				var mi := _midx(owner, yy * W + xx)
+				if d < bd or (d == bd and mi < bi):
 					bd = d
+					bi = mi
 					best = Vector2i(xx, yy)
 					if found_r < 0:
 						found_r = r
@@ -759,6 +768,20 @@ static func isqrt(n: int) -> int:
 
 static func _mix(hsh: int, v: int) -> int:
 	return ((hsh ^ (v & 0xFFFFFFFF)) * 16777619) & 0xFFFFFFFF
+
+
+## Player-relative tile of a point: identical to _tile_of except exactly on a tile edge, where
+## player 1 takes the lower tile (the mirror image of player 0's floor). Used wherever a point is
+## mapped to a tile on a player's behalf, so both sides resolve edge cases identically.
+func _tile_of_p(x: int, y: int, owner: int) -> int:
+	var tx := clampi(x / MT, 0, W - 1)
+	var ty := clampi(y / MT, 0, H - 1)
+	if owner == 1:
+		if x % MT == 0 and tx > 0:
+			tx -= 1
+		if y % MT == 0 and ty > 0:
+			ty -= 1
+	return ty * W + tx
 
 
 func _tile_of(x: int, y: int) -> int:
@@ -1350,7 +1373,7 @@ func _set_dest_point(u: Ent, gx: int, gy: int) -> void:
 	var tx := clampi(gx / MT, 0, W - 1)
 	var ty := clampi(gy / MT, 0, H - 1)
 	if block[ty * W + tx] != 0:
-		var np := _nearest_open_pt(gx, gy, u.x, u.y)
+		var np := _nearest_open_pt(gx, gy, u.x, u.y, u.owner)
 		if np.x >= 0:
 			tx = np.x
 			ty = np.y
@@ -1359,41 +1382,49 @@ func _set_dest_point(u: Ent, gx: int, gy: int) -> void:
 	_set_dest(u, gx, gy, tx, ty, tx, ty)
 
 
-## Group move: the first unit goes to the exact point, the others take the nearest open tiles
-## around it, ordered by distance to the goal and then by distance to the group's centroid (the
-## approach side). Everything is relative to the goal/centroid, so it is mirror-symmetric.
+## Group move: a single unit goes to the exact point. A group takes the open tiles nearest to the
+## exact point, ordered by (distance to the point, distance to the group's centroid, player-relative
+## tile index) and handed out in id order. Everything is measured from the exact point and the
+## centroid is computed as an offset from the map centre (integer truncation is odd-symmetric there),
+## so both players get mirror-identical formations on point-symmetric maps.
 func _group_move(ids: Array, gx: int, gy: int, ord: int) -> void:
+	var n := ids.size()
 	var sx := 0
 	var sy := 0
 	for id in ids:
 		sx += ents[id].x
 		sy += ents[id].y
-	var cx: int = sx / ids.size()
-	var cy: int = sy / ids.size()
+	var mx := W * MT / 2
+	var my := H * MT / 2
+	var cx: int = mx + (sx - n * mx) / n
+	var cy: int = my + (sy - n * my) / n
+	var owner: int = ents[ids[0]].owner
 	var gtx := clampi(gx / MT, 0, W - 1)
 	var gty := clampi(gy / MT, 0, H - 1)
 	if block[gty * W + gtx] != 0:
-		var np := _nearest_open_pt(gx, gy, cx, cy)
+		var np := _nearest_open_pt(gx, gy, cx, cy, owner)
 		if np.x >= 0:
 			gtx = np.x
 			gty = np.y
 			gx = gtx * MT + MT / 2
 			gy = gty * MT + MT / 2
 	var slots := PackedInt64Array()
-	if ids.size() > 1:
+	if n > 1:
 		var rad := 1
-		while (2 * rad + 1) * (2 * rad + 1) < ids.size() * 2 and rad < 6:
+		while (2 * rad + 1) * (2 * rad + 1) < n * 2 and rad < 6:
 			rad += 1
+		rad += 1
 		for yy in range(gty - rad, gty + rad + 1):
 			for xx in range(gtx - rad, gtx + rad + 1):
-				if (xx == gtx and yy == gty) or is_blocked(xx, yy):
+				if is_blocked(xx, yy):
 					continue
 				var ddx := xx * MT + MT / 2 - cx
 				var ddy := yy * MT + MT / 2 - cy
 				var gdx := xx * MT + MT / 2 - gx
 				var gdy := yy * MT + MT / 2 - gy
-				var dg := (gdx * gdx + gdy * gdy) / 1000
-				slots.append(((dg * 100000000 + (ddx * ddx + ddy * ddy) / 1000) << 13) | (yy * W + xx))
+				var dg := mini((gdx * gdx + gdy * gdy) / 1000, (1 << 20) - 1)
+				var dr := mini((ddx * ddx + ddy * ddy) / 1000, (1 << 23) - 1)
+				slots.append((dg << 39) | (dr << 16) | _midx(owner, yy * W + xx))
 		slots.sort()
 	var k := 0
 	for id in ids:
@@ -1401,35 +1432,74 @@ func _group_move(ids: Array, gx: int, gy: int, ord: int) -> void:
 		_clear_orders(u)
 		u.gnode = -1
 		u.order = ord
-		if k == 0 or k - 1 >= slots.size():
+		if n == 1 or k >= slots.size():
 			_set_dest_point(u, gx, gy)
 		else:
-			var t := int(slots[k - 1] & 0x1FFF)
+			var t := _midx(owner, int(slots[k] & 0xFFFF))
 			_set_dest_point(u, (t % W) * MT + MT / 2, (t / W) * MT + MT / 2)
 		u.ogx = u.gx
 		u.ogy = u.gy
 		k += 1
 
 
-## True if the straight segment between two points stays on open tiles (sampled every 0.3 tile).
+## True if every tile the segment touches is open (exact integer supercover walk; a segment running
+## along a tile edge or through a corner must have the tiles on both sides open).
 func _los(x0: int, y0: int, x1: int, y1: int) -> bool:
 	var dx := x1 - x0
 	var dy := y1 - y0
-	var n := maxi(absi(dx), absi(dy)) / 300 + 1
-	for i in range(1, n + 1):
-		if block[_tile_of(x0 + dx * i / n, y0 + dy * i / n)] != 0:
+	var sx := 1 if dx > 0 else (-1 if dx < 0 else 0)
+	var sy := 1 if dy > 0 else (-1 if dy < 0 else 0)
+	var adx := absi(dx)
+	var ady := absi(dy)
+	var tx := clampi(x0 / MT, 0, W - 1)
+	var ty := clampi(y0 / MT, 0, H - 1)
+	var ex := clampi(x1 / MT, 0, W - 1)
+	var ey := clampi(y1 / MT, 0, H - 1)
+	# start exactly on a vertical/horizontal tile edge -> also check the neighbour on the other side
+	if x0 % MT == 0 and tx > 0 and block[ty * W + tx - 1] != 0:
+		return false
+	if y0 % MT == 0 and ty > 0 and block[(ty - 1) * W + tx] != 0:
+		return false
+	if block[ty * W + tx] != 0:
+		return false
+	# distance (scaled by the other axis' delta) to the next x / y boundary
+	var nbx := ((tx + 1) * MT - x0) if sx > 0 else (x0 - tx * MT)
+	var nby := ((ty + 1) * MT - y0) if sy > 0 else (y0 - ty * MT)
+	var guard := 0
+	while (tx != ex or ty != ey) and guard < 4 * (W + H):
+		guard += 1
+		# compare nbx/adx vs nby/ady without division
+		var cx := nbx * ady if sx != 0 else 1 << 60
+		var cy := nby * adx if sy != 0 else 1 << 60
+		if cx < cy:
+			tx += sx
+			nbx += MT
+		elif cy < cx:
+			ty += sy
+			nby += MT
+		else:
+			# passes exactly through a corner: both side tiles must be open
+			if tx + sx < 0 or tx + sx >= W or ty + sy < 0 or ty + sy >= H:
+				return false
+			if block[ty * W + tx + sx] != 0 or block[(ty + sy) * W + tx] != 0:
+				return false
+			tx += sx
+			ty += sy
+			nbx += MT
+			nby += MT
+		if tx < 0 or ty < 0 or tx >= W or ty >= H or block[ty * W + tx] != 0:
 			return false
 	return true
 
 
 func _compute_path(u: Ent) -> void:
 	u.need_path = false
-	var st := _tile_of(u.x, u.y)
+	var st := _tile_of_p(u.x, u.y, u.owner)
 	if u.rx0 == u.rx1 and u.ry0 == u.ry1 and absi(u.gx - u.x) + absi(u.gy - u.y) <= 12 * MT and _los(u.x, u.y, u.gx, u.gy):
 		u.path = PackedInt32Array([u.gx, u.gy])
 		u.path_i = 0
 		return
-	var tiles := pf.find(block, st % W, st / W, u.rx0, u.ry0, u.rx1, u.ry1)
+	var tiles := pf.find(block, st % W, st / W, u.rx0, u.ry0, u.rx1, u.ry1, 5000, u.owner == 1)
 	var wp := PackedInt32Array()
 	var n := tiles.size()
 	var pdx := 0
@@ -1497,10 +1567,10 @@ func _advance(u: Ent) -> bool:
 		else:
 			nx = u.x + dx * rem / d
 			ny = u.y + dy * rem / d
-		var nt := _tile_of(nx, ny)
+		var nt := _tile_of_p(nx, ny, u.owner)
 		if block[nt] != 0:
 			# clipped a blocked corner: slide back to the centre of the current tile, then retry
-			var ct := _tile_of(u.x, u.y)
+			var ct := _tile_of_p(u.x, u.y, u.owner)
 			var cx := (ct % W) * MT + MT / 2
 			var cy := (ct / W) * MT + MT / 2
 			var ddx := cx - u.x
@@ -1512,10 +1582,9 @@ func _advance(u: Ent) -> bool:
 			else:
 				u.x += ddx * rem / dd
 				u.y += ddy * rem / dd
+			# re-path from here (A* paths from the current position never clip corners)
 			u.stuck += 1
-			if u.stuck > 30:
-				u.stuck = 0
-				u.need_path = true
+			u.need_path = true
 			return false
 		if d <= rem:
 			u.x = wx
@@ -1610,7 +1679,7 @@ func _engage(u: Ent, t: Ent) -> void:
 			_fire(u, t)
 		return
 	# chase
-	var tt := _tile_of(t.x, t.y)
+	var tt := _tile_of_p(t.x, t.y, u.owner)
 	if (u.chase_tile < 0 or _tile_far(u.chase_tile, tt, 1)) and tick >= u.repath_tick or (u.path_i >= u.path.size() and not u.need_path):
 		u.chase_tile = tt
 		u.repath_tick = tick + 20
@@ -1643,7 +1712,7 @@ func _acquire(u: Ent, radius: int, units_only: bool = false) -> Ent:
 					continue
 				if units_only and e.kind != K_UNIT:
 					continue
-				if vis[_tile_of(e.x, e.y)] == 0:
+				if vis[_tile_of_p(e.x, e.y, u.owner)] == 0:
 					continue
 				var d := _center_dist(u, e) if units_only else _dist_to(u, e)
 				if d > radius:
@@ -1660,7 +1729,10 @@ func _acquire(u: Ent, radius: int, units_only: bool = false) -> Ent:
 
 func _fire(u: Ent, t: Ent) -> void:
 	u.cd = u.cd_max
-	var dmg := u.dmg * (90 + rng.randi_range(0, 20)) / 100
+	var jit := int(rules.get("damage_jitter_pct", 10))
+	var dmg := u.dmg
+	if jit > 0:
+		dmg = u.dmg * (100 - jit + rng.randi_range(0, 2 * jit)) / 100
 	if dmg < 1:
 		dmg = 1
 	_event("shot", u.x, u.y, {"from": u.id, "to": t.id, "tx": float(t.x) / MT, "ty": float(t.y) / MT,
@@ -1679,10 +1751,9 @@ func _fire(u: Ent, t: Ent) -> void:
 	pr.slow_pct = u.slow_pct
 	pr.slow_ticks = u.slow_ticks
 	pr.utype = u.type
-	if u.proj_ticks <= 0:
-		_impact(pr)
-	else:
-		_projs.append(pr)
+	# even instant hits are resolved after every entity has acted this tick (simultaneous fire:
+	# a unit killed this tick still gets its shot off, so id order gives no first-shot advantage)
+	_projs.append(pr)
 
 
 func _update_projectiles() -> void:
@@ -2025,7 +2096,7 @@ func _ability(u: Ent) -> void:
 		_note(u.owner, "hijacked enemy worker %d" % t.id)
 		_clear_orders(u)
 		return
-	var tt := _tile_of(t.x, t.y)
+	var tt := _tile_of_p(t.x, t.y, u.owner)
 	if u.chase_tile != tt and tick >= u.repath_tick or (u.path_i >= u.path.size() and not u.need_path):
 		u.chase_tile = tt
 		u.repath_tick = tick + 20
@@ -2091,10 +2162,19 @@ func _separate() -> void:
 		return
 	keys.sort()
 	var maxr := 1100
+	# accumulate all pushes first, then apply: order-independent (mirror-symmetric)
+	var acc_x := PackedInt32Array()
+	var acc_y := PackedInt32Array()
+	acc_x.resize(list.size())
+	acc_y.resize(list.size())
+	acc_x.fill(0)
+	acc_y.fill(0)
 	for i in n:
-		var a: Ent = list[keys[i] & 0xFFFFF]
+		var ai := keys[i] & 0xFFFFF
+		var a: Ent = list[ai]
 		for j in range(i + 1, n):
-			var b: Ent = list[keys[j] & 0xFFFFF]
+			var bi := keys[j] & 0xFFFFF
+			var b: Ent = list[bi]
 			var dx := b.x - a.x
 			if dx > maxr:
 				break
@@ -2112,7 +2192,8 @@ func _separate() -> void:
 			var ux: int
 			var uy: int
 			if d == 0:
-				ux = 1000 if (a.id & 1) == 0 else -1000
+				# exact overlap: split along the axis pointing from the lower id to the higher id's owner side
+				ux = 1000 if a.id < b.id else -1000
 				uy = 0
 				d = 1000
 			else:
@@ -2124,8 +2205,13 @@ func _separate() -> void:
 			if wa + wb == 0:
 				wa = 1
 				wb = 1
-			_nudge(a, -ux * push * wa / 1000, -uy * push * wa / 1000)
-			_nudge(b, ux * push * wb / 1000, uy * push * wb / 1000)
+			acc_x[ai] -= ux * push * wa / 1000
+			acc_y[ai] -= uy * push * wa / 1000
+			acc_x[bi] += ux * push * wb / 1000
+			acc_y[bi] += uy * push * wb / 1000
+	for i in list.size():
+		if acc_x[i] != 0 or acc_y[i] != 0:
+			_nudge(list[i], clampi(acc_x[i], -120, 120), clampi(acc_y[i], -120, 120))
 
 
 func _nudge(e: Ent, dx: int, dy: int) -> void:
@@ -2133,7 +2219,7 @@ func _nudge(e: Ent, dx: int, dy: int) -> void:
 		return
 	var nx := clampi(e.x + dx, 1, W * MT - 1)
 	var ny := clampi(e.y + dy, 1, H * MT - 1)
-	if block[_tile_of(nx, ny)] == 0:
+	if block[_tile_of_p(nx, ny, e.owner)] == 0:
 		e.x = nx
 		e.y = ny
 
@@ -2165,7 +2251,7 @@ func _update_fog() -> void:
 			if not e.alive or e.owner != p.idx:
 				continue
 			var r := e.vision / MT
-			var ct := _tile_of(e.x, e.y)
+			var ct := _tile_of_p(e.x, e.y, p.idx)
 			var key := ct * 64 + r
 			if done.has(key):
 				continue
@@ -2195,7 +2281,7 @@ func _update_fog() -> void:
 		for id in p.known:
 			if not ents.has(id) or not ents[id].alive or ents[id].owner == p.idx:
 				var kb: Array = p.known[id]
-				if vis[_tile_of(kb[6], kb[7])] != 0:
+				if vis[_tile_of_p(kb[6], kb[7], p.idx)] != 0:
 					gone.append(id)
 		for id in gone:
 			p.known.erase(id)
@@ -2204,8 +2290,8 @@ func _update_fog() -> void:
 func _vis(p: int, e: Ent) -> bool:
 	var v: PackedByteArray = players[p].visible
 	if e.kind == K_UNIT:
-		return v[_tile_of(e.x, e.y)] != 0
-	if v[_tile_of(e.x, e.y)] != 0:
+		return v[_tile_of_p(e.x, e.y, p)] != 0
+	if v[_tile_of_p(e.x, e.y, p)] != 0:
 		return true
 	var x1 := e.tx + e.w - 1
 	var y1 := e.ty + e.h - 1

@@ -107,7 +107,9 @@ func _pop() -> int:
 
 ## Returns tile indices (y*w+x) from the first step after start to the goal (start excluded).
 ## Empty if the start is already in the goal rect. `block[i] != 0` means impassable.
-func find(block: PackedByteArray, sx: int, sy: int, x0: int, y0: int, x1: int, y1: int, max_expand: int = 5000) -> PackedInt32Array:
+## flip = true resolves the final tile-index tie-break as if the map were rotated 180 degrees
+## (used for player 1, so both players get mirror-identical paths on point-symmetric maps).
+func find(block: PackedByteArray, sx: int, sy: int, x0: int, y0: int, x1: int, y1: int, max_expand: int = 5000, flip: bool = false) -> PackedInt32Array:
 	var out := PackedInt32Array()
 	if sx >= x0 and sx <= x1 and sy >= y0 and sy <= y1:
 		return out
@@ -119,7 +121,8 @@ func find(block: PackedByteArray, sx: int, sy: int, x0: int, y0: int, x1: int, y
 	_open[start] = sid
 	_hn = 0
 	var hs := _heur(sx, sy, x0, y0, x1, y1)
-	_push((hs << 44) | (hs << 31) | (_e2(sx, sy, x0, y0, x1, y1) << 16) | start)
+	var nm1 := w * h - 1
+	_push((hs << 44) | (hs << 31) | (_e2(sx, sy, x0, y0, x1, y1) << 16) | (nm1 - start if flip else start))
 	var best := start
 	var best_h := hs
 	var best_g := 0
@@ -128,6 +131,8 @@ func find(block: PackedByteArray, sx: int, sy: int, x0: int, y0: int, x1: int, y
 	while _hn > 0:
 		var key := _pop()
 		var idx := key & 0xFFFF
+		if flip:
+			idx = nm1 - idx
 		if _closed[idx] == sid:
 			continue
 		_closed[idx] = sid
@@ -163,7 +168,7 @@ func find(block: PackedByteArray, sx: int, sy: int, x0: int, y0: int, x1: int, y
 				_g[n] = ng
 				_par[n] = idx
 				var nh := _heur(nx, ny, x0, y0, x1, y1)
-				_push(((ng + nh) << 44) | (nh << 31) | (_e2(nx, ny, x0, y0, x1, y1) << 16) | n)
+				_push(((ng + nh) << 44) | (nh << 31) | (_e2(nx, ny, x0, y0, x1, y1) << 16) | (nm1 - n if flip else n))
 	expansions_total += exp
 	var end := found if found >= 0 else best
 	var rev := PackedInt32Array()
