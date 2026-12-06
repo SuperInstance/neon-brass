@@ -482,7 +482,33 @@ func sync(view: Dictionary) -> void:
 			visuals[id].queue_free()
 			visuals.erase(id)
 	if fog_enabled:
-		_update_fog(view.get("visible", PackedByteArray()), view.get("explored", PackedByteArray()))
+		var vis: PackedByteArray = view.get("visible", PackedByteArray())
+		var expl: PackedByteArray = view.get("explored", PackedByteArray())
+		if vis.size() < W * H:
+			vis = _local_visibility(view.get("entities", []))
+			expl = _local_explored
+			_visible = vis
+		_update_fog(vis, expl)
+
+## Fallback when a sim's view() has no fog arrays: approximate vision from own entities.
+var _local_explored := PackedByteArray()
+func _local_visibility(ents: Array) -> PackedByteArray:
+	var vis := PackedByteArray()
+	vis.resize(W * H)
+	if _local_explored.size() != W * H:
+		_local_explored.resize(W * H)
+	for e in ents:
+		if int(e.get("owner", -1)) != local_player:
+			continue
+		var r := 9 if str(e.kind) == "building" else 7
+		var cx := int(float(e.x))
+		var cy := int(float(e.y))
+		for y in range(maxi(0, cy - r), mini(H, cy + r + 1)):
+			for x in range(maxi(0, cx - r), mini(W, cx + r + 1)):
+				if (x - cx) * (x - cx) + (y - cy) * (y - cy) <= r * r:
+					vis[y * W + x] = 1
+					_local_explored[y * W + x] = 1
+	return vis
 
 func _tile_visible(x: float, y: float) -> bool:
 	var i := clampi(int(y), 0, H - 1) * W + clampi(int(x), 0, W - 1)

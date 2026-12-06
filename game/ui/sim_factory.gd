@@ -115,3 +115,12 @@ static func model_catalog() -> Array:
 		{"id": "llama-server-local", "label": "llama-server (local GGUF)", "backend": "llama_server", "model": "local", "base_url": "http://127.0.0.1:8080"},
 		{"id": "mlx-local", "label": "MLX server (local)", "backend": "mlx", "model": "local", "base_url": "http://127.0.0.1:8081"},
 	]
+
+## A city map for decorative backdrops (menu): the real default map if present,
+## else the dev fake sim's procedural district.
+static func backdrop_map() -> Dictionary:
+	if FileAccess.file_exists(DEFAULT_MAP):
+		var d = JSON.parse_string(FileAccess.get_file_as_string(DEFAULT_MAP))
+		if d is Dictionary and d.has("tiles"):
+			return d
+	return load(FAKE_SIM_PATH).new({}).map_data

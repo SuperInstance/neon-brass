@@ -98,14 +98,17 @@ static func textures(id: String) -> Array:
 static func frame_textures(id: String) -> Array:
 	return frames(id).map(func(p): return res(p))
 
-static func font(id: String) -> Font:
-	var e := entry(id)
+## Fonts; "font.display" is a variable font: pass weight (400-900).
+static func font(id: String, weight: int = 700) -> Font:
 	var f := res(path(id)) as Font
 	if f and id == "font.display":
-		var fv := FontVariation.new()
-		fv.base_font = f
-		fv.variation_opentype = {"wght": 700}
-		return fv
+		var key := "fv_%s_%d" % [id, weight]
+		if not _cache.has(key):
+			var fv := FontVariation.new()
+			fv.base_font = f
+			fv.variation_opentype = {"wght": weight}
+			_cache[key] = fv
+		return _cache[key]
 	return f
 
 static func palette_color(key: String, fallback: Color) -> Color:

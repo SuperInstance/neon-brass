@@ -88,7 +88,7 @@ func set_resources_text(bb: String) -> void:
 func set_clock(tick: int, speed: float, paused: bool) -> void:
 	var s := tick / 20
 	_clock.text = "%02d:%02d" % [s / 60, s % 60]
-	_speed.text = ("%gx" % speed)
+	_speed.text = _fmt_speed(speed)
 	_pause_btn.text = "▶" if paused else "❚❚"
 	_paused_label.visible = paused
 
@@ -340,3 +340,6 @@ func show_end(title: String, color: Color, lines: Array) -> void:
 	_end_panel.visible = true
 	_end_panel.modulate.a = 0.0
 	_end_panel.create_tween().tween_property(_end_panel, "modulate:a", 1.0, 0.8)
+
+static func _fmt_speed(s: float) -> String:
+	return ("%dx" % int(s)) if is_equal_approx(s, roundf(s)) else ("%.2fx" % s).replace("0x", "x").replace(".50x", ".5x")

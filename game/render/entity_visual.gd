@@ -209,7 +209,7 @@ func _build_unit_sprite() -> bool:
 	if up_forward:
 		holder.rotation.y = -PI / 2.0
 	_body.add_child(holder)
-	var body := _sprite(holder, Art.texture(body_id), float(be.get("scale", 0.6)) * 1.1, true)
+	var body := _sprite(holder, Art.texture(body_id), float(be.get("scale", 0.6)) * (1.15 if type == "tank" else 1.7), true)
 	body.modulate = Color(0.95, 0.95, 1.0)
 	if turret_id != "" and Art.texture(turret_id):
 		var te := Art.entry(turret_id)
@@ -220,7 +220,7 @@ func _build_unit_sprite() -> bool:
 		th.rotation.y = -PI / 2.0
 		_turret.add_child(th)
 		var pv: Array = te.get("pivot", [0.5, 0.5])
-		_sprite(th, Art.texture(turret_id), float(te.get("scale", 0.8)) * 1.1, true, Vector2(pv[0], pv[1]))
+		_sprite(th, Art.texture(turret_id), float(te.get("scale", 0.8)) * 1.15, true, Vector2(pv[0], pv[1]))
 	match type:
 		"tank":
 			height = 0.6
@@ -250,10 +250,10 @@ func _build_resource_sprite() -> bool:
 	_body = _model_root
 	var e := Art.entry(id)
 	var sp := _sprite(_model_root, tex, float(e.get("scale", 0.8)) * 1.3, false, Vector2(0.5, 0.92))
-	sp.modulate = Color(1.0, 0.85, 0.55)
 	set_meta("stages", Art.paths(id) if not e.has("stages") else e.stages)
 	set_meta("sprite", sp)
-	_cyl(_model_root, 0.5, 0.55, 0.02, Mats.additive(Color(1.0, 0.6, 0.2, 0.25)), Vector3(0, 0.02, 0), Vector3.ZERO, 16, true)
+	_cyl(_model_root, 0.5, 0.55, 0.02, Mats.additive(Color(1.0, 0.6, 0.2, 0.08)), Vector3(0, 0.02, 0), Vector3.ZERO, 16, true)
+	_torus(_model_root, 0.5, 0.55, Mats.glow(Art.AMBER, 1.6), Vector3(0, 0.03, 0))
 	return true
 
 # --------------------------------------------------------------- units

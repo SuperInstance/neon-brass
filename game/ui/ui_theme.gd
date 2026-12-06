@@ -8,10 +8,10 @@ static func get_theme() -> Theme:
 	if _theme:
 		return _theme
 	var t := Theme.new()
-	var f := Art.font("font.ui")
+	var f := Art.font("font.display", 500)
 	if f:
 		t.default_font = f
-	t.default_font_size = 15
+	t.default_font_size = 14
 	t.set_color("font_color", "Label", Art.TEXT)
 	t.set_color("font_color", "Button", Art.TEXT)
 	t.set_color("font_hover_color", "Button", Color(1, 1, 1))
@@ -70,7 +70,7 @@ static func neon_label(text: String, size: int, color: Color) -> Label:
 	l.add_theme_constant_override("shadow_offset_x", 0)
 	l.add_theme_constant_override("shadow_offset_y", 0)
 	l.add_theme_constant_override("shadow_outline_size", 10)
-	var tf := Art.font("font.display")
+	var tf := Art.font("font.display_alt")
 	if tf:
 		l.add_theme_font_override("font", tf)
 	return l

@@ -39,18 +39,32 @@ var _last_alert_pos: Variant = null
 var _cmd_sig := ""
 var _ended := false
 
-func start(p_config: Dictionary) -> void:
-	config = p_config
+func start(p_config: Dictionary, run_args: PackedStringArray = PackedStringArray(["--ui"])) -> void:
+	driver = MatchDriver.new()
+	add_child(driver)
+	driver.start(p_config, run_args)
+	_begin()
+
+## Rendered replay playback (spec §13): spectate UI, thinking from the sidecar.
+func start_replay(path: String) -> void:
+	driver = MatchDriver.new()
+	add_child(driver)
+	driver.start_replay(path)
+	_begin()
+	hud.alert("REPLAY  " + path.get_file(), Art.CYAN, 4.0)
+
+func _begin() -> void:
+	config = driver.config
+	sim = driver.sim
 	var players: Array = config.get("players", [])
 	factions = []
 	local_player = -1
 	for p in 2:
 		var pc: Dictionary = players[p] if p < players.size() else {}
 		factions.append(str(pc.get("faction", "hackers" if p == 0 else "suits")))
-		if local_player == -1 and str(pc.get("controller", {}).get("type", "scripted")) == "human":
+		if local_player == -1 and driver.is_human(p):
 			local_player = p
 	spectate = local_player == -1
-	sim = SimFactory.create_sim(config)
 	var map := SimFactory.load_map(config, sim)
 	world = WorldView.new()
 	add_child(world)
@@ -62,16 +76,13 @@ func start(p_config: Dictionary) -> void:
 	hud.minimap.jump.connect(func(t): world.cam.focus(t))
 	hud.minimap.right_clicked.connect(func(t): _command_ground(t))
 	world.cam.key_block = func(): return _has_own_units_selected()
-	driver = MatchDriver.new()
-	add_child(driver)
-	driver.start(config, sim)
 	driver.events.connect(_on_events)
 	driver.decision.connect(func(p, r): hud.thinking.push(p, r))
 	driver.thinking_started.connect(func(p, t): hud.thinking.begin(p, t))
 	driver.human_result.connect(_on_human_result)
 	driver.game_over.connect(_on_game_over)
 	for p in 2:
-		if not driver.is_human(p):
+		if driver.replay_mode or not driver.is_human(p):
 			var cc: Dictionary = players[p].get("controller", {}) if p < players.size() else {}
 			var sub := str(cc.get("type", "scripted"))
 			if cc.has("model"):
@@ -89,11 +100,17 @@ func start(p_config: Dictionary) -> void:
 		world.cam.focus(Vector2(world.W * 0.5, world.H * 0.5 + 4))
 		world.cam._target_dist = 40.0
 		world.cam.dist = 40.0
+	var notes: PackedStringArray = []
 	if SimFactory.using_fake_sim():
-		hud.set_engine_note("DEV: running ui/dev/fake_sim.gd (SIM lane's res://sim/sim.gd not present)")
+		notes.append("DEV fake sim (res://sim/sim.gd not present)")
+	if not driver.using_runner():
+		notes.append("built-in loop (runner unavailable: %s)" % driver.error)
+	hud.set_engine_note("  ·  ".join(notes))
+	if local_player >= 0:
+		AudioManager.faction = factions[local_player]
 	_refresh_view()
 	_update_selection_hud()
-	AudioManager.music("battle")
+	AudioManager.music("spectate" if spectate else "battle")
 	AudioManager.ambience(["rain", "city_hum", "neon_buzz"])
 	hud.alert("Match start — destroy the enemy HQ", Art.CYAN, 4.0)
 
@@ -131,7 +148,7 @@ func _refresh_view() -> void:
 
 func _on_events(evs: Array) -> void:
 	world.play_events(evs, driver.speed)
-	AudioManager.on_events(evs, world.cam.focus_tile())
+	AudioManager.on_events(evs, world.cam.focus_tile(), factions)
 	for ev in evs:
 		var owner := int(ev.get("owner", -1))
 		var pos := Vector2(float(ev.get("x", 0)), float(ev.get("y", 0)))
@@ -486,7 +503,7 @@ func _speed_step(dir: int) -> void:
 		i = 2
 	i = clampi(i + dir, 0, SPEEDS.size() - 1)
 	driver.set_speed(SPEEDS[i])
-	hud.alert("Speed %gx" % SPEEDS[i], Art.CYAN, 0.8)
+	hud.alert("Speed " + Hud._fmt_speed(SPEEDS[i]), Art.CYAN, 0.8)
 
 func _on_hud_action(name: String, arg: Variant) -> void:
 	match name:
@@ -505,9 +522,15 @@ func _on_hud_action(name: String, arg: Variant) -> void:
 				_submit({"tool": "cancel", "building": b[0], "index": int(arg)})
 		"select_type":
 			_set_selection(selection.filter(func(i): return world.visuals.has(i) and world.visuals[i].type == str(arg)))
-		"quit_to_menu": exit_requested.emit(true)
-		"exit": exit_requested.emit(false)
-		"rematch": rematch_requested.emit(config)
+		"quit_to_menu":
+			driver.end_match()
+			exit_requested.emit(true)
+		"exit":
+			driver.end_match()
+			exit_requested.emit(false)
+		"rematch":
+			driver.end_match()
+			rematch_requested.emit(config)
 
 # ------------------------------------------------------------------ modes
 func _enter_mode(m: String) -> void:
