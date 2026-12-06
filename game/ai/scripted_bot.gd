@@ -44,9 +44,14 @@ var _last_attack_order := -100000
 var _targets_cleared: Array = []      # Vector2 positions found empty
 var _scout_sent := false
 var _hijack_ready: Dictionary = {}    # unit id -> tick
+var _hijack_targets: Array = []       # enemy worker ids we tried to hijack
+var _hijack_tries := 0
+var _hijack_wins := 0
 var _known_enemy_hq: Dictionary = {}  # last known enemy hq dict
 var _enemy_army_est := 0.0            # decaying max of visible enemy combat units
 var _regroup_until := -1              # tick until which the wave regroups before pushing
+var _cost_floor: Dictionary = {}      # learned minimum costs (orders that silently failed)
+var _train_probe: Dictionary = {}     # building id -> {"unit", "brass"} for trains issued into an empty queue
 
 
 func _init(p_player: int = 0, p_config: Dictionary = {}, p_faction: String = "") -> void:
@@ -125,7 +130,35 @@ static func _queued_of(b: Dictionary, unit_type: String) -> int:
 
 
 func _cost(id: String) -> int:
-	return _Rules.cost(id, faction if faction != "" else "hackers")
+	return max(_Rules.cost(id, faction if faction != "" else "hackers"), int(_cost_floor.get(id, 0)))
+
+
+## Results of submit() are not reported back to controllers, so learn from the next
+## observation: a train issued into an empty queue that is still empty means we could
+## not afford it -> raise our cost estimate above the brass we had.
+func _learn_costs(buildings: Array, tick: int) -> void:
+	for b in buildings:
+		var bid := int(b.id)
+		if _train_probe.has(bid):
+			var pr: Dictionary = _train_probe[bid]
+			var could_finish: bool = int(pr.front_left) >= 0 and int(pr.front_left) <= tick - int(pr.tick)
+			if _queue_len(b) <= int(pr.qlen) and not could_finish and int(pr.brass) + 1 > _cost(pr.unit):
+				_cost_floor[pr.unit] = min(int(pr.brass) + 1, 2000)
+	_train_probe.clear()
+
+
+static func _front_left(b: Dictionary) -> int:
+	var q: Array = b.get("queue", [])
+	if q.is_empty():
+		return -1
+	if typeof(q[0]) == TYPE_DICTIONARY and q[0].has("left_ticks"):
+		return int(q[0].left_ticks)
+	return 0  # unknown: assume it may have finished (no learning)
+
+
+func _train(cmds: Array, b: Dictionary, unit_t: String, brass: int, tick: int) -> void:
+	cmds.append({"tool": "train", "building": int(b.id), "unit": unit_t, "count": 1})
+	_train_probe[int(b.id)] = {"unit": unit_t, "brass": brass, "qlen": _queue_len(b), "front_left": _front_left(b), "tick": tick}
 
 
 # ---------------------------------------------------------------------------
@@ -150,6 +183,7 @@ func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:
 	for b in buildings:
 		if b.type == "hq":
 			hq = b
+	_learn_costs(buildings, tick)
 	var workers: Array = units.filter(func(u): return u.type == "worker")
 	var army: Array = units.filter(func(u): return ARMY_TYPES.has(u.type))
 	var enemies: Array = obs.get("visible_enemies", [])
@@ -286,7 +320,7 @@ func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:
 	# Workers (after deciding about the build so we can save).
 	if not hq.is_empty() and workers.size() + queued_workers < want_workers and _queue_len(hq) < int(P.queue_depth) \
 			and pop < pop_cap and brass - reserved_brass >= _cost("worker"):
-		cmds.append({"tool": "train", "building": int(hq.id), "unit": "worker", "count": 1})
+		_train(cmds, hq, "worker", brass, tick)
 		brass -= _cost("worker")
 		why.append("train worker (%d/%d)" % [workers.size() + queued_workers + 1, want_workers])
 	if not hq.is_empty() and not _rallied.has(int(hq.id)) and not nodes.is_empty():
@@ -308,7 +342,7 @@ func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:
 		var depth := int(P.queue_depth) + (2 if brass >= 600 and level != "easy" else 0)
 		if _queue_len(b) < depth and pop + _Rules.pop(unit_t, faction) <= pop_cap \
 				and brass - reserved_brass >= _cost(unit_t):
-			cmds.append({"tool": "train", "building": int(b.id), "unit": unit_t, "count": 1})
+			_train(cmds, b, unit_t, brass, tick)
 			brass -= _cost(unit_t)
 			pop += _Rules.pop(unit_t, faction)
 
@@ -396,14 +430,20 @@ func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:
 		else:
 			why.append("army %d/%d gathering at staging" % [army.size(), _wave_size])
 
-	# Hackers: hijack enemy workers in range.
-	if P.hijack and faction == "hackers":
+	# Hackers: hijack enemy workers in range. Give up if it never works (sim without abilities).
+	for id in _hijack_targets:
+		if units.any(func(u): return int(u.id) == int(id)):
+			_hijack_wins += 1
+	_hijack_targets.clear()
+	if P.hijack and faction == "hackers" and (_hijack_tries < 4 or _hijack_wins > 0):
 		for u in army:
 			if u.type != "infantry" or tick < int(_hijack_ready.get(int(u.id), 0)):
 				continue
 			for e in enemies:
-				if String(e.get("type", "")) == "worker" and _v(e).distance_to(_v(u)) <= 4.0:
+				if String(e.get("type", "")) == "worker" and _v(e).distance_to(_v(u)) <= 4.0 and not _hijack_targets.has(int(e.id)):
 					cmds.append({"tool": "use_ability", "unit": int(u.id), "ability": "hijack", "target": int(e.id)})
+					_hijack_targets.append(int(e.id))
+					_hijack_tries += 1
 					_hijack_ready[int(u.id)] = tick + HIJACK_COOLDOWN
 					why.append("hijack worker %d" % int(e.id))
 					break
