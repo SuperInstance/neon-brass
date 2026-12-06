@@ -66,16 +66,46 @@ func plan(obs: Dictionary) -> Array:
 				bd = d
 				best = r
 		cmds.append({"tool": "gather", "units": idle.map(func(i): return int(i)), "node": int(best["id"])})
-	# production
+	var train_av: Dictionary = obs.get("available", {}).get("train", {})
+	# production: any building that can train infantry does so; HQ makes workers (or infantry
+	# on sims where the HQ can train it)
+	var has_barracks := false
+	var barracks_ids: Array = []
+	for b in own.get("buildings", []):
+		if b.get("type") == "barracks":
+			has_barracks = true
+			if b.get("done", true) and b.get("queue", []).size() < 2:
+				barracks_ids.append(int(b["id"]))
+	for bid in barracks_ids:
+		if "infantry" in train_av.get(str(bid), []) and brass >= 70:
+			cmds.append({"tool": "train", "building": bid, "unit": "infantry", "count": 1})
+			brass -= 70
 	if not hq.is_empty() and hq.get("queue", []).size() < 2:
 		var want := "worker" if workers < 8 else "infantry"
-		var avail: Array = obs.get("available", {}).get("train", {}).get(str(int(hq["id"])), [])
+		var avail: Array = train_av.get(str(int(hq["id"])), [])
 		if want in avail and brass >= (50 if want == "worker" else 100):
 			cmds.append({"tool": "train", "building": int(hq["id"]), "unit": want, "count": 1})
-	# attack when we have a squad: mirror of own HQ (maps are symmetric)
+			brass -= 50
+	# one barracks once the economy runs, placed toward the map centre (cycle spots on failure)
+	if not has_barracks and workers >= 6 and brass >= 150 and "barracks" in obs.get("available", {}).get("build", []) and not hq.is_empty():
+		var builder := -1
+		for u in units:
+			if u.get("type") == "worker":
+				builder = int(u["id"])
+		var d := 1 if float(hq["x"]) < 32.0 else -1
+		var spots := [Vector2i(5, 1), Vector2i(1, 5), Vector2i(6, 4), Vector2i(4, 6), Vector2i(7, 0), Vector2i(0, 7)]
+		var s: Vector2i = spots[_n % spots.size()]
+		if builder != -1:
+			cmds.append({"tool": "build", "unit": builder, "building": "barracks",
+				"x": int(float(hq["x"])) + d * s.x, "y": int(float(hq["y"])) + d * s.y})
+	# attack when we have a squad: known enemy HQ, else map.enemy_start, else mirror of own HQ
 	if army.size() >= 5 and not hq.is_empty():
 		var tx := 63.0 - float(hq["x"])
 		var ty := 63.0 - float(hq["y"])
+		var es: Variant = obs.get("map", {}).get("enemy_start")
+		if es is Array and es.size() == 2:
+			tx = float(es[0])
+			ty = float(es[1])
 		var known: Array = obs.get("known_enemy_buildings", [])
 		if not known.is_empty():
 			tx = float(known[0]["x"])

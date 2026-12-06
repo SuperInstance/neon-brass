@@ -139,6 +139,15 @@ func _load_values() -> void:
 static func _extract_cost(e: Variant) -> int:
 	if not (e is Dictionary):
 		return 0
+	if not e.has("cost"):
+		# per-faction blocks, e.g. {"hackers": {"cost": 50}, "suits": {"cost": 55}} -> average
+		var tot2 := 0
+		var n2 := 0
+		for k in e:
+			if e[k] is Dictionary and (e[k].get("cost") is int or e[k].get("cost") is float):
+				tot2 += int(e[k]["cost"])
+				n2 += 1
+		return tot2 / n2 if n2 > 0 else 0
 	var c: Variant = e.get("cost", 0)
 	if c is Dictionary:
 		if c.has("brass"):
@@ -214,12 +223,20 @@ func advance_realtime(delta_sec: float) -> void:
 
 # ------------------------------------------------------------------ decisions
 func _snapshot(p: int) -> Dictionary:
-	return {
+	var st := _player_stats(p)
+	var snap := {
 		"tick": int(sim.tick),
-		"brass_gathered": int(_player_stats(p).get("resources_gathered", 0)),
+		"brass_gathered": int(st.get("resources_gathered", 0)),
 		"enemy_value_destroyed": _value_lost[1 - p],
 		"own_value_lost": _value_lost[p],
 	}
+	# Prefer the sim's own value accounting when it provides it (it knows per-faction costs,
+	# hijacks, buildings); fall back to death events x unit cost table.
+	var ost := _player_stats(1 - p)
+	if st.has("value_lost") and ost.has("value_lost"):
+		snap["own_value_lost"] = int(st["value_lost"])
+		snap["enemy_value_destroyed"] = int(ost["value_lost"])
+	return snap
 
 
 func _player_stats(p: int) -> Dictionary:
