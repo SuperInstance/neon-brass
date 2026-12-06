@@ -278,6 +278,8 @@ func step() -> void:
 		_separate()
 	if t % int(rules.get("fog_interval", 5)) == 0:
 		_update_fog()
+	if _winner == -1 and t % 100 == 99:
+		_check_elimination()
 	if _winner == -1 and t + 1 >= max_ticks:
 		_decide_by_hp()
 	if t % 100 == 0:
@@ -457,7 +459,13 @@ func debug_spawn(owner: int, type: String, tile_x: float, tile_y: float) -> int:
 		var b := _spawn_building(owner, type, int(tile_x), int(tile_y), true)
 		_update_fog()
 		return b.id
-	var u := _spawn_unit(owner, type, int(tile_x * MT), int(tile_y * MT))
+	var px := int(tile_x * MT)
+	var py := int(tile_y * MT)
+	if is_blocked(px / MT, py / MT):
+		var np := _nearest_open(px / MT, py / MT)
+		px = np.x * MT + MT / 2
+		py = np.y * MT + MT / 2
+	var u := _spawn_unit(owner, type, px, py)
 	_update_fog()
 	return u.id
 
@@ -637,6 +645,10 @@ func _spawn_building(owner: int, type: String, tx: int, ty: int, complete: bool)
 	b.cost = int(st.get("cost", 0))
 	b.btotal = maxi(1, int(st.get("build_ticks", 1)))
 	b.trains = bdata[type].get("trains", [])
+	b.dmg = int(st.get("dmg", 0))
+	b.rng = int(st.get("range", 0))
+	b.cd_max = int(st.get("cooldown", 0))
+	b.proj_ticks = int(st.get("projectile_ticks", 0))
 	b.done = complete
 	if complete:
 		b.hp = b.max_hp
@@ -691,23 +703,41 @@ func _evict_units(b: Ent) -> void:
 				e.need_path = true
 
 
-func _nearest_open(tx: int, ty: int) -> Vector2i:
-	for r in range(1, 12):
-		var best := Vector2i(-1, -1)
-		var bd := 1 << 30
+## Nearest open tile to (tx,ty) (tile coords; measured from that tile's centre).
+func _nearest_open(tx: int, ty: int, rx: int = -1, ry: int = -1) -> Vector2i:
+	return _nearest_open_pt(tx * MT + MT / 2, ty * MT + MT / 2, rx, ry)
+
+
+## Nearest open tile to the exact point (px,py) in milli-tiles, by continuous distance from the
+## point; ties go to the tile closest to the reference point (rx,ry) (e.g. the approaching group).
+## Using the exact point (not its floored tile) keeps the choice mirror-symmetric for both players.
+func _nearest_open_pt(px: int, py: int, rx: int = -1, ry: int = -1) -> Vector2i:
+	if rx < 0:
+		rx = px
+		ry = py
+	var tx := clampi(px / MT, 0, W - 1)
+	var ty := clampi(py / MT, 0, H - 1)
+	var best := Vector2i(-1, -1)
+	var bd := 1 << 62
+	var found_r := -1
+	for r in range(0, 14):
+		if found_r >= 0 and r > found_r + 1:
+			break
 		for yy in range(ty - r, ty + r + 1):
 			for xx in range(tx - r, tx + r + 1):
 				if absi(xx - tx) != r and absi(yy - ty) != r:
 					continue
 				if is_blocked(xx, yy):
 					continue
-				var d := (xx - tx) * (xx - tx) + (yy - ty) * (yy - ty)
+				var cx := xx * MT + MT / 2
+				var cy := yy * MT + MT / 2
+				var d := ((cx - px) * (cx - px) + (cy - py) * (cy - py)) / 1000 * 100000000 + ((cx - rx) * (cx - rx) + (cy - ry) * (cy - ry)) / 1000
 				if d < bd:
 					bd = d
 					best = Vector2i(xx, yy)
-		if best.x >= 0:
-			return best
-	return Vector2i(-1, -1)
+					if found_r < 0:
+						found_r = r
+	return best
 
 
 # ================================================================ math helpers
@@ -1282,7 +1312,7 @@ func _set_dest_point(u: Ent, gx: int, gy: int) -> void:
 	var tx := clampi(gx / MT, 0, W - 1)
 	var ty := clampi(gy / MT, 0, H - 1)
 	if block[ty * W + tx] != 0:
-		var np := _nearest_open(tx, ty)
+		var np := _nearest_open_pt(gx, gy, u.x, u.y)
 		if np.x >= 0:
 			tx = np.x
 			ty = np.y
@@ -1291,44 +1321,74 @@ func _set_dest_point(u: Ent, gx: int, gy: int) -> void:
 	_set_dest(u, gx, gy, tx, ty, tx, ty)
 
 
-const _SPIRAL := [[0, 0], [1, 0], [0, 1], [-1, 0], [0, -1], [1, 1], [-1, 1], [-1, -1], [1, -1],
-	[2, 0], [0, 2], [-2, 0], [0, -2], [2, 1], [1, 2], [-1, 2], [-2, 1], [-2, -1], [-1, -2], [1, -2], [2, -1],
-	[2, 2], [-2, 2], [-2, -2], [2, -2], [3, 0], [0, 3], [-3, 0], [0, -3], [3, 1], [1, 3], [-1, 3], [-3, 1],
-	[-3, -1], [-1, -3], [1, -3], [3, -1], [3, 2], [2, 3], [-2, 3], [-3, 2], [-3, -2], [-2, -3], [2, -3], [3, -2]]
-
-
+## Group move: the first unit goes to the exact point, the others take the nearest open tiles
+## around it, ordered by distance to the goal and then by distance to the group's centroid (the
+## approach side). Everything is relative to the goal/centroid, so it is mirror-symmetric.
 func _group_move(ids: Array, gx: int, gy: int, ord: int) -> void:
-	var ctx := clampi(gx / MT, 0, W - 1)
-	var cty := clampi(gy / MT, 0, H - 1)
+	var sx := 0
+	var sy := 0
+	for id in ids:
+		sx += ents[id].x
+		sy += ents[id].y
+	var cx: int = sx / ids.size()
+	var cy: int = sy / ids.size()
+	var gtx := clampi(gx / MT, 0, W - 1)
+	var gty := clampi(gy / MT, 0, H - 1)
+	if block[gty * W + gtx] != 0:
+		var np := _nearest_open_pt(gx, gy, cx, cy)
+		if np.x >= 0:
+			gtx = np.x
+			gty = np.y
+			gx = gtx * MT + MT / 2
+			gy = gty * MT + MT / 2
+	var slots := PackedInt64Array()
+	if ids.size() > 1:
+		var rad := 1
+		while (2 * rad + 1) * (2 * rad + 1) < ids.size() * 2 and rad < 6:
+			rad += 1
+		for yy in range(gty - rad, gty + rad + 1):
+			for xx in range(gtx - rad, gtx + rad + 1):
+				if (xx == gtx and yy == gty) or is_blocked(xx, yy):
+					continue
+				var ddx := xx * MT + MT / 2 - cx
+				var ddy := yy * MT + MT / 2 - cy
+				var gdx := xx * MT + MT / 2 - gx
+				var gdy := yy * MT + MT / 2 - gy
+				var dg := (gdx * gdx + gdy * gdy) / 1000
+				slots.append(((dg * 100000000 + (ddx * ddx + ddy * ddy) / 1000) << 13) | (yy * W + xx))
+		slots.sort()
 	var k := 0
-	var si := 0
 	for id in ids:
 		var u: Ent = ents[id]
 		_clear_orders(u)
 		u.gnode = -1
 		u.order = ord
-		if k == 0:
+		if k == 0 or k - 1 >= slots.size():
 			_set_dest_point(u, gx, gy)
 		else:
-			# spread followers over open tiles around the goal
-			var placed := false
-			while si < _SPIRAL.size():
-				var o: Array = _SPIRAL[si]
-				si += 1
-				var tx: int = ctx + o[0]
-				var ty: int = cty + o[1]
-				if (o[0] != 0 or o[1] != 0) and not is_blocked(tx, ty):
-					_set_dest_point(u, tx * MT + MT / 2, ty * MT + MT / 2)
-					placed = true
-					break
-			if not placed:
-				_set_dest_point(u, gx, gy)
+			var t := int(slots[k - 1] & 0x1FFF)
+			_set_dest_point(u, (t % W) * MT + MT / 2, (t / W) * MT + MT / 2)
 		k += 1
+
+
+## True if the straight segment between two points stays on open tiles (sampled every 0.3 tile).
+func _los(x0: int, y0: int, x1: int, y1: int) -> bool:
+	var dx := x1 - x0
+	var dy := y1 - y0
+	var n := maxi(absi(dx), absi(dy)) / 300 + 1
+	for i in range(1, n + 1):
+		if block[_tile_of(x0 + dx * i / n, y0 + dy * i / n)] != 0:
+			return false
+	return true
 
 
 func _compute_path(u: Ent) -> void:
 	u.need_path = false
 	var st := _tile_of(u.x, u.y)
+	if u.rx0 == u.rx1 and u.ry0 == u.ry1 and absi(u.gx - u.x) + absi(u.gy - u.y) <= 12 * MT and _los(u.x, u.y, u.gx, u.gy):
+		u.path = PackedInt32Array([u.gx, u.gy])
+		u.path_i = 0
+		return
 	var tiles := pf.find(block, st % W, st / W, u.rx0, u.ry0, u.rx1, u.ry1)
 	var wp := PackedInt32Array()
 	var n := tiles.size()
@@ -1475,6 +1535,30 @@ func _update_unit(u: Ent) -> void:
 			_ability(u)
 
 
+## Defensive fire for buildings with dmg > 0 (HQ security turret). Range is from the building centre.
+func _turret(b: Ent) -> void:
+	if b.cd > 0:
+		b.cd -= 1
+	var t: Ent = null
+	if b.target != -1:
+		t = ents.get(b.target)
+		if t == null or not t.alive or t.owner == b.owner or t.owner < 0 or not _vis(b.owner, t) or _center_dist(b, t) > b.rng:
+			t = null
+			b.target = -1
+	if t == null and (tick + b.id) % int(rules.get("scan_interval", 5)) == 0:
+		t = _acquire(b, b.rng, true)
+		if t != null:
+			b.target = t.id
+	if t != null and b.cd <= 0:
+		_fire(b, t)
+
+
+func _center_dist(a: Ent, b: Ent) -> int:
+	var dx := b.x - a.x
+	var dy := b.y - a.y
+	return maxi(0, isqrt(dx * dx + dy * dy) - b.radius)
+
+
 func _engage(u: Ent, t: Ent) -> void:
 	var d := _dist_to(u, t)
 	u.fx = t.x - u.x
@@ -1489,7 +1573,7 @@ func _engage(u: Ent, t: Ent) -> void:
 		return
 	# chase
 	var tt := _tile_of(t.x, t.y)
-	if u.chase_tile != tt and tick >= u.repath_tick or (u.path_i >= u.path.size() and not u.need_path):
+	if (u.chase_tile < 0 or _tile_far(u.chase_tile, tt, 1)) and tick >= u.repath_tick or (u.path_i >= u.path.size() and not u.need_path):
 		u.chase_tile = tt
 		u.repath_tick = tick + 20
 		if t.kind == K_UNIT:
@@ -1501,7 +1585,11 @@ func _engage(u: Ent, t: Ent) -> void:
 	u.state = S_MOVING
 
 
-func _acquire(u: Ent, radius: int) -> Ent:
+func _tile_far(a: int, b: int, lim: int) -> bool:
+	return absi(a % W - b % W) > lim or absi(a / W - b / W) > lim
+
+
+func _acquire(u: Ent, radius: int, units_only: bool = false) -> Ent:
 	var best: Ent = null
 	var best_score := 1 << 62
 	var pad := radius + 3000
@@ -1515,9 +1603,11 @@ func _acquire(u: Ent, radius: int) -> Ent:
 			for e: Ent in _cells[cy * _cw + cx]:
 				if e.owner == u.owner or not e.alive:
 					continue
+				if units_only and e.kind != K_UNIT:
+					continue
 				if vis[_tile_of(e.x, e.y)] == 0:
 					continue
-				var d := _dist_to(u, e)
+				var d := _center_dist(u, e) if units_only else _dist_to(u, e)
 				if d > radius:
 					continue
 				var prio := 2
@@ -1658,6 +1748,10 @@ func _cleanup() -> void:
 		ents.erase(e.id)
 	_dead.clear()
 	_order = _order.filter(func(x): return x.alive)
+	_check_hq_win()
+
+
+func _check_hq_win() -> void:
 	var a0: bool = players[0].hq_alive > 0
 	var a1: bool = players[1].hq_alive > 0
 	if not a0 and not a1:
@@ -1678,6 +1772,33 @@ func _hq_hp(p: int) -> int:
 
 func _hq_max_hp(p: int) -> int:
 	return int(bdata["hq"][players[p].faction]["hp"])
+
+
+## A player who has no units, nothing in production and cannot afford the cheapest unit can never
+## act again: they are eliminated (both at once -> decided by HQ hp %, like the tick cap).
+func _check_elimination() -> void:
+	var stuck := [true, true]
+	for e: Ent in _order:
+		if e.alive and e.owner >= 0 and stuck[e.owner]:
+			if e.kind == K_UNIT or (e.kind == K_BUILDING and (not e.queue.is_empty() or not e.done)):
+				stuck[e.owner] = false
+	for p in 2:
+		if stuck[p]:
+			var cheapest := 1 << 30
+			for e: Ent in _order:
+				if e.alive and e.owner == p and e.kind == K_BUILDING and e.done:
+					for ut in e.trains:
+						cheapest = mini(cheapest, int(udata[ut][e.faction]["cost"]))
+			if players[p].brass >= cheapest:
+				stuck[p] = false
+	if stuck[0] and stuck[1]:
+		_decide_by_hp()
+	elif stuck[0]:
+		_winner = 1
+	elif stuck[1]:
+		_winner = 0
+	if _winner != -1:
+		_event("alert", 0, 0, {"owner": -1, "reason": "elimination"})
 
 
 func _decide_by_hp() -> void:
@@ -1874,6 +1995,8 @@ func _update_building(b: Ent) -> void:
 	if not b.done:
 		b.state = S_CONSTRUCTING
 		return
+	if b.dmg > 0:
+		_turret(b)
 	if b.queue.is_empty():
 		b.state = S_IDLE
 		return
@@ -1973,15 +2096,16 @@ func _nudge(e: Ent, dx: int, dy: int) -> void:
 
 # ---------------------------------------------------------------- fog
 
+## Half-widths per row of a radius-r tile disc (row j <-> dy = j - r).
 func _circle(r: int) -> PackedInt32Array:
 	if _circles.has(r):
 		return _circles[r]
 	var o := PackedInt32Array()
 	for dy in range(-r, r + 1):
-		for dx in range(-r, r + 1):
-			if dx * dx + dy * dy <= r * r + r:
-				o.append(dx)
-				o.append(dy)
+		var hw := 0
+		while (hw + 1) * (hw + 1) + dy * dy <= r * r + r:
+			hw += 1
+		o.append(hw)
 	_circles[r] = o
 	return o
 
@@ -2004,18 +2128,19 @@ func _update_fog() -> void:
 			done[key] = true
 			var cx := ct % W
 			var cy := ct / W
-			var offs := _circle(r)
-			var m := offs.size()
-			var i := 0
-			while i < m:
-				var xx := cx + offs[i]
-				var yy := cy + offs[i + 1]
-				i += 2
-				if xx < 0 or yy < 0 or xx >= W or yy >= H:
+			var hws := _circle(r)
+			for j in hws.size():
+				var yy := cy - r + j
+				if yy < 0 or yy >= H:
 					continue
-				var k := yy * W + xx
-				vis[k] = 1
-				ex[k] = 1
+				var hw := hws[j]
+				var row := yy * W
+				var k := row + maxi(cx - hw, 0)
+				var kend := row + mini(cx + hw, W - 1)
+				while k <= kend:
+					vis[k] = 1
+					ex[k] = 1
+					k += 1
 		p.visible = vis
 		p.explored = ex
 		# remember enemy buildings
@@ -2198,7 +2323,7 @@ func _observe(p: int) -> Dictionary:
 			continue
 		if e.kind == K_RESOURCE:
 			if pl.explored[e.ty * W + e.tx] != 0:
-				resources.append({"id": e.id, "type": e.type, "x": e.tx, "y": e.ty, "amount": e.amount})
+				resources.append({"id": e.id, "type": e.type, "x": _f1(e.x), "y": _f1(e.y), "amount": e.amount})
 		elif e.owner == en and _vis(p, e):
 			var d := {"id": e.id, "type": e.type, "x": _f1(e.x), "y": _f1(e.y), "hp": e.hp, "max_hp": e.max_hp, "owner": e.owner}
 			if e.kind == K_BUILDING:

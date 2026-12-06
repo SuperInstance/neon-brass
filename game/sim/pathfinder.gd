@@ -2,7 +2,8 @@ extends RefCounted
 ## Deterministic 8-connected grid A* for the sim (integer costs 10 / 14, octile heuristic,
 ## no corner cutting). Goal is a tile rectangle; if unreachable, returns the path to the
 ## expanded tile closest to the goal. Tie-breaking is fully specified by the heap key
-## (f, h, tile index) so results never depend on insertion order quirks.
+## (f, h, squared euclidean distance to the goal rect, tile index): the euclidean term breaks most
+## octile ties in a mirror-symmetric way, so both players get equivalent paths on symmetric maps.
 
 var w := 0
 var h := 0
@@ -33,6 +34,20 @@ func setup(width: int, height: int) -> void:
 	_closed.fill(0)
 	_heap.resize(1024)
 	_sid = 0
+
+
+static func _e2(x: int, y: int, x0: int, y0: int, x1: int, y1: int) -> int:
+	var dx := 0
+	if x < x0:
+		dx = x0 - x
+	elif x > x1:
+		dx = x - x1
+	var dy := 0
+	if y < y0:
+		dy = y0 - y
+	elif y > y1:
+		dy = y - y1
+	return mini(dx * dx + dy * dy, 32767)
 
 
 static func _heur(x: int, y: int, x0: int, y0: int, x1: int, y1: int) -> int:
@@ -104,7 +119,7 @@ func find(block: PackedByteArray, sx: int, sy: int, x0: int, y0: int, x1: int, y
 	_open[start] = sid
 	_hn = 0
 	var hs := _heur(sx, sy, x0, y0, x1, y1)
-	_push((hs << 32) | (hs << 16) | start)
+	_push((hs << 44) | (hs << 31) | (_e2(sx, sy, x0, y0, x1, y1) << 16) | start)
 	var best := start
 	var best_h := hs
 	var best_g := 0
@@ -118,7 +133,7 @@ func find(block: PackedByteArray, sx: int, sy: int, x0: int, y0: int, x1: int, y
 		_closed[idx] = sid
 		var cx := idx % w
 		var cy := idx / w
-		var hh := (key >> 16) & 0xFFFF
+		var hh := (key >> 31) & 0x1FFF
 		var g := _g[idx]
 		if hh == 0:
 			found = idx
@@ -148,7 +163,7 @@ func find(block: PackedByteArray, sx: int, sy: int, x0: int, y0: int, x1: int, y
 				_g[n] = ng
 				_par[n] = idx
 				var nh := _heur(nx, ny, x0, y0, x1, y1)
-				_push(((ng + nh) << 32) | (nh << 16) | n)
+				_push(((ng + nh) << 44) | (nh << 31) | (_e2(nx, ny, x0, y0, x1, y1) << 16) | n)
 	expansions_total += exp
 	var end := found if found >= 0 else best
 	var rev := PackedInt32Array()

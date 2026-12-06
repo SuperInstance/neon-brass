@@ -1,10 +1,10 @@
 {
- "_doc": "Building stats per faction. w/h = footprint in tiles (top-left anchored). vision in milli-tiles. build_ticks = worker construction time. trains = unit ids this building produces. requires = building id that must be complete before this one can be placed.",
+ "_doc": "Building stats per faction. dmg/range/cooldown (optional) = defensive turret, range measured from the building centre. w/h = footprint in tiles (top-left anchored). vision in milli-tiles. build_ticks = worker construction time. trains = unit ids this building produces. requires = building id that must be complete before this one can be placed.",
  "hq": {
   "role": "win condition, trains worker, accepts brass",
   "w": 4, "h": 4, "trains": ["worker"], "requires": "", "buildable": false,
-  "hackers": {"name": "Signal Den", "hp": 1500, "armor": 2, "vision": 9000, "cost": 0, "build_ticks": 0},
-  "suits":   {"name": "Corporate Tower", "hp": 1700, "armor": 3, "vision": 9000, "cost": 0, "build_ticks": 0}
+  "hackers": {"name": "Signal Den", "hp": 2000, "armor": 2, "vision": 9000, "cost": 0, "build_ticks": 0, "dmg": 10, "range": 6500, "cooldown": 20},
+  "suits":   {"name": "Corporate Tower", "hp": 2200, "armor": 3, "vision": 9000, "cost": 0, "build_ticks": 0, "dmg": 10, "range": 6500, "cooldown": 20}
  },
  "barracks": {
   "role": "trains infantry",
