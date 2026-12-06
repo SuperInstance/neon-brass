@@ -50,7 +50,7 @@ const BUILD_TYPES := ["barracks", "factory"]
 const TOOLS := ["move", "attack", "attack_move", "stop", "gather", "build", "train", "cancel", "set_rally", "use_ability", "group", "wait", "note"]
 
 const DATA_DIR := "res://data/"
-const PATH_BUDGET_PER_TICK := 8
+const PATH_BUDGET_PER_TICK := 4    # A* searches per player per tick (per player, so id order gives no side an edge)
 
 
 class Ent:
@@ -90,6 +90,9 @@ class Ent:
 	var carrying := 0
 	var order := 0
 	var target := -1
+	var ox := 0                # position at the start of the tick: what other entities read this tick
+	var oy := 0
+	var seq := 0               # per-owner spawn index: mirror twins share it (used for staggering)
 	var gx := 0
 	var gy := 0
 	var ogx := 0          # move / attack_move order goal (gx/gy get overwritten while chasing)
@@ -149,6 +152,7 @@ class Player:
 	var last_decision := {"cost_ticks": 0, "cost_ms": 0, "thinking_tokens": 0}
 	var notes: Array = []      # [tick, String] human-readable recent happenings for observe()
 	var last_alert := -100000
+	var spawned := 0         # entities created for this player (Ent.seq source)
 	var ability_ready := 0   # player-wide ability cooldown (e.g. hijack is shared by all Cutouts)
 	var start_x := 0
 	var start_y := 0
@@ -204,7 +208,7 @@ var _projs: Array = []
 var _dead: Array = []
 var _winner := -1
 var pf: Pathfinder
-var _budget := 0
+var _budget := PackedInt32Array([0, 0])
 var rules := {}
 var udata := {}
 var bdata := {}
@@ -223,6 +227,10 @@ static var _json_cache := {}
 func _init(cfg: Dictionary = {}) -> void:
 	config = cfg
 	rules = _load_json(DATA_DIR + "rules.json")
+	if cfg.get("rules") is Dictionary:
+		# per-match overrides (tests / experiments), e.g. {"damage_jitter_pct": 0}
+		rules = rules.duplicate()
+		rules.merge(cfg["rules"], true)
 	udata = _load_json(DATA_DIR + "units.json")
 	bdata = _load_json(DATA_DIR + "buildings.json")
 	seed_value = int(cfg.get("seed", 0))
@@ -263,9 +271,16 @@ func step() -> void:
 	if _winner != -1:
 		return
 	var t := tick
+	# Start-of-tick snapshot. Every read of ANOTHER entity's position during the update loop uses
+	# (ox, oy), so an entity processed earlier in id order (mostly player 0's) cannot be seen at its
+	# already-moved position by one processed later (sequential-update bias).
+	for e: Ent in _order:
+		e.ox = e.x
+		e.oy = e.y
 	_apply_due(t)
 	_build_cells()
-	_budget = PATH_BUDGET_PER_TICK
+	_budget[0] = PATH_BUDGET_PER_TICK
+	_budget[1] = PATH_BUDGET_PER_TICK
 	var n := _order.size()
 	for i in n:
 		var e: Ent = _order[i]
@@ -281,6 +296,9 @@ func step() -> void:
 		_cleanup()
 	if (t & 1) == 0:
 		_separate()
+	for e: Ent in _order:
+		e.ox = e.x
+		e.oy = e.y
 	if t % int(rules.get("fog_interval", 5)) == 0:
 		_update_fog()
 	if _winner == -1 and t % 100 == 99:
@@ -573,6 +591,11 @@ func _setup_start() -> void:
 
 
 func _add_ent(e: Ent) -> void:
+	e.ox = e.x
+	e.oy = e.y
+	if e.owner >= 0:
+		e.seq = players[e.owner].spawned
+		players[e.owner].spawned += 1
 	ents[e.id] = e
 	_order.append(e)
 
@@ -699,13 +722,15 @@ func _evict_units(b: Ent) -> void:
 	for e: Ent in _order:
 		if not e.alive or e.kind != K_UNIT:
 			continue
-		var t := _tile_of(e.x, e.y)
+		var t := _tile_of_p(e.x, e.y, e.owner)
 		if block[t] == 0:
 			continue
 		var np := _nearest_open(t % W, t / W, -1, -1, e.owner)
 		if np.x >= 0:
 			e.x = np.x * MT + MT / 2
 			e.y = np.y * MT + MT / 2
+			e.ox = e.x
+			e.oy = e.y
 			if e.order != O_IDLE:
 				e.need_path = true
 
@@ -797,8 +822,8 @@ func _tile_of(x: int, y: int) -> int:
 ## Distance from unit u's centre to entity e (edge distance for buildings/resources, minus radius for units).
 func _dist_to(u: Ent, e: Ent) -> int:
 	if e.kind == K_UNIT:
-		var dx := e.x - u.x
-		var dy := e.y - u.y
+		var dx := e.ox - u.x
+		var dy := e.oy - u.y
 		return maxi(0, isqrt(dx * dx + dy * dy) - e.radius)
 	var x0 := e.tx * MT
 	var y0 := e.ty * MT
@@ -810,9 +835,16 @@ func _dist_to(u: Ent, e: Ent) -> int:
 
 
 static func _f1(v: int) -> float:
-	# milli-tiles -> tiles rounded to 0.1
+	# milli-tiles -> tiles rounded to 0.1, ties to even. Round-half-up would turn x.x5 into x.x+0.1 for
+	# both players, i.e. opposite directions on a 180-degree mirrored map; half-to-even is symmetric
+	# (v -> W*1000 - v) because every map width in tenths of a tile is even.
 	var s := 1 if v >= 0 else -1
-	return float(s * ((absi(v) + 50) / 100)) / 10.0
+	var a := absi(v)
+	var q := a / 100
+	var r := a % 100
+	if r > 50 or (r == 50 and (q & 1) == 1):
+		q += 1
+	return float(s * q) / 10.0
 
 
 func _err(code: String, detail: String = "") -> Dictionary:
@@ -1375,8 +1407,9 @@ func _set_dest(u: Ent, gx: int, gy: int, x0: int, y0: int, x1: int, y1: int) -> 
 
 
 func _set_dest_point(u: Ent, gx: int, gy: int) -> void:
-	var tx := clampi(gx / MT, 0, W - 1)
-	var ty := clampi(gy / MT, 0, H - 1)
+	var gt := _tile_of_p(gx, gy, u.owner)
+	var tx := gt % W
+	var ty := gt / W
 	if block[ty * W + tx] != 0:
 		var np := _nearest_open_pt(gx, gy, u.x, u.y, u.owner)
 		if np.x >= 0:
@@ -1404,8 +1437,9 @@ func _group_move(ids: Array, gx: int, gy: int, ord: int) -> void:
 	var cx: int = mx + (sx - n * mx) / n
 	var cy: int = my + (sy - n * my) / n
 	var owner: int = ents[ids[0]].owner
-	var gtx := clampi(gx / MT, 0, W - 1)
-	var gty := clampi(gy / MT, 0, H - 1)
+	var gt0 := _tile_of_p(gx, gy, owner)
+	var gtx := gt0 % W
+	var gty := gt0 / W
 	if block[gty * W + gtx] != 0:
 		var np := _nearest_open_pt(gx, gy, cx, cy, owner)
 		if np.x >= 0:
@@ -1539,10 +1573,10 @@ func _compute_path(u: Ent) -> void:
 ## Follow the current path. Returns true when the destination has been reached (or no path).
 func _advance(u: Ent) -> bool:
 	if u.need_path:
-		if _budget <= 0:
+		if _budget[u.owner] <= 0:
 			u.state = S_MOVING
 			return false
-		_budget -= 1
+		_budget[u.owner] -= 1
 		_compute_path(u)
 	if u.path_i >= u.path.size():
 		return true
@@ -1627,7 +1661,7 @@ func _update_unit(u: Ent) -> void:
 			_engage(u, t)
 			return
 	# --- auto-acquire
-	if u.dmg > 0 and (u.order == O_IDLE or u.order == O_AMOVE) and (tick + u.id) % int(rules.get("scan_interval", 5)) == 0:
+	if u.dmg > 0 and (u.order == O_IDLE or u.order == O_AMOVE) and (tick + u.seq) % int(rules.get("scan_interval", 5)) == 0:
 		var radius := u.vision if u.order == O_AMOVE else u.rng + 1500
 		var t := _acquire(u, radius)
 		if t != null:
@@ -1657,7 +1691,7 @@ func _turret(b: Ent) -> void:
 		if t == null or not t.alive or t.owner == b.owner or t.owner < 0 or not _vis(b.owner, t) or _center_dist(b, t) > b.rng:
 			t = null
 			b.target = -1
-	if t == null and (tick + b.id) % int(rules.get("scan_interval", 5)) == 0:
+	if t == null and (tick + b.seq) % int(rules.get("scan_interval", 5)) == 0:
 		t = _acquire(b, b.rng, true)
 		if t != null:
 			b.target = t.id
@@ -1666,15 +1700,15 @@ func _turret(b: Ent) -> void:
 
 
 func _center_dist(a: Ent, b: Ent) -> int:
-	var dx := b.x - a.x
-	var dy := b.y - a.y
+	var dx := b.ox - a.x
+	var dy := b.oy - a.y
 	return maxi(0, isqrt(dx * dx + dy * dy) - b.radius)
 
 
 func _engage(u: Ent, t: Ent) -> void:
 	var d := _dist_to(u, t)
-	u.fx = t.x - u.x
-	u.fy = t.y - u.y
+	u.fx = t.ox - u.x
+	u.fy = t.oy - u.y
 	if d <= u.rng:
 		u.path = PackedInt32Array()
 		u.path_i = 0
@@ -1684,12 +1718,12 @@ func _engage(u: Ent, t: Ent) -> void:
 			_fire(u, t)
 		return
 	# chase
-	var tt := _tile_of_p(t.x, t.y, u.owner)
+	var tt := _tile_of_p(t.ox, t.oy, u.owner)
 	if (u.chase_tile < 0 or _tile_far(u.chase_tile, tt, 1)) and tick >= u.repath_tick or (u.path_i >= u.path.size() and not u.need_path):
 		u.chase_tile = tt
 		u.repath_tick = tick + 20
 		if t.kind == K_UNIT:
-			_set_dest(u, t.x, t.y, tt % W, tt / W, tt % W, tt / W)
+			_set_dest(u, t.ox, t.oy, tt % W, tt / W, tt % W, tt / W)
 		else:
 			var rt := maxi(0, u.rng / MT - 1)
 			_set_dest(u, t.x, t.y, t.tx - 1 - rt, t.ty - 1 - rt, t.tx + t.w + rt, t.ty + t.h + rt)
@@ -1717,7 +1751,7 @@ func _acquire(u: Ent, radius: int, units_only: bool = false) -> Ent:
 					continue
 				if units_only and e.kind != K_UNIT:
 					continue
-				if vis[_tile_of_p(e.x, e.y, u.owner)] == 0:
+				if vis[_tile_of_p(e.ox, e.oy, u.owner)] == 0:
 					continue
 				var d := _center_dist(u, e) if units_only else _dist_to(u, e)
 				if d > radius:
@@ -1740,15 +1774,15 @@ func _fire(u: Ent, t: Ent) -> void:
 		dmg = u.dmg * (100 - jit + rng.randi_range(0, 2 * jit)) / 100
 	if dmg < 1:
 		dmg = 1
-	_event("shot", u.x, u.y, {"from": u.id, "to": t.id, "tx": float(t.x) / MT, "ty": float(t.y) / MT,
+	_event("shot", u.x, u.y, {"from": u.id, "to": t.id, "tx": float(t.ox) / MT, "ty": float(t.oy) / MT,
 		"unit_type": u.type, "owner": u.owner, "travel_ticks": u.proj_ticks})
 	var pr := Proj.new()
 	pr.impact = tick + u.proj_ticks
 	pr.owner = u.owner
 	pr.src = u.id
 	pr.target = t.id
-	pr.x = t.x
-	pr.y = t.y
+	pr.x = t.ox
+	pr.y = t.oy
 	pr.dmg = dmg
 	pr.splash = u.splash
 	pr.splash_pct = u.splash_pct
@@ -2088,8 +2122,8 @@ func _ability(u: Ent) -> void:
 		return
 	var d := _dist_to(u, t)
 	if d <= u.ab_range:
-		u.fx = t.x - u.x
-		u.fy = t.y - u.y
+		u.fx = t.ox - u.x
+		u.fy = t.oy - u.y
 		var old := t.owner
 		_note(old, "worker %d was hijacked!" % t.id)
 		t.owner = u.owner
@@ -2102,11 +2136,11 @@ func _ability(u: Ent) -> void:
 		_note(u.owner, "hijacked enemy worker %d" % t.id)
 		_clear_orders(u)
 		return
-	var tt := _tile_of_p(t.x, t.y, u.owner)
+	var tt := _tile_of_p(t.ox, t.oy, u.owner)
 	if u.chase_tile != tt and tick >= u.repath_tick or (u.path_i >= u.path.size() and not u.need_path):
 		u.chase_tile = tt
 		u.repath_tick = tick + 20
-		_set_dest(u, t.x, t.y, tt % W, tt / W, tt % W, tt / W)
+		_set_dest(u, t.ox, t.oy, tt % W, tt / W, tt % W, tt / W)
 	_advance(u)
 
 
@@ -2198,8 +2232,11 @@ func _separate() -> void:
 			var ux: int
 			var uy: int
 			if d == 0:
-				# exact overlap: split along the axis pointing from the lower id to the higher id's owner side
+				# exact overlap: the lower id goes -x, the higher +x; flipped when both belong to
+				# player 1 so the split is the 180-degree mirror of player 0's
 				ux = 1000 if a.id < b.id else -1000
+				if a.owner == 1 and b.owner == 1:
+					ux = -ux
 				uy = 0
 				d = 1000
 			else:
@@ -2296,7 +2333,7 @@ func _update_fog() -> void:
 func _vis(p: int, e: Ent) -> bool:
 	var v: PackedByteArray = players[p].visible
 	if e.kind == K_UNIT:
-		return v[_tile_of_p(e.x, e.y, p)] != 0
+		return v[_tile_of_p(e.ox, e.oy, p)] != 0
 	if v[_tile_of_p(e.x, e.y, p)] != 0:
 		return true
 	var x1 := e.tx + e.w - 1
