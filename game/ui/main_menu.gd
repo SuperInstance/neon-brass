@@ -99,7 +99,7 @@ func _build_main() -> void:
 		b.add_theme_font_size_override("font_size", 19)
 		b.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 		v.add_child(b)
-	var ver := UiTheme.label("v0.1 · Godot %s · %s" % [Engine.get_version_info().string, "dev sim" if SimFactory.using_fake_sim() else "sim"], 11, Art.TEXT_DIM)
+	var ver := UiTheme.label("v0.1 · Godot %s" % Engine.get_version_info().string, 11, Art.TEXT_DIM)
 	ver.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
 	ver.offset_left = -360
 	ver.offset_top = -28

@@ -8,8 +8,8 @@ uniform sampler2D fog_tex : filter_linear;
 uniform vec2 map_size = vec2(64.0, 64.0);
 uniform float fog_enabled = 1.0;
 uniform float time_scale = 1.0;
-uniform vec3 asphalt = vec3(0.07, 0.075, 0.095);
-uniform vec3 sidewalk = vec3(0.14, 0.13, 0.13);
+uniform vec3 asphalt = vec3(0.095, 0.1, 0.125);
+uniform vec3 sidewalk = vec3(0.19, 0.18, 0.18);
 uniform vec3 mark = vec3(0.55, 0.45, 0.2);
 uniform vec3 dead_zone = vec3(0.05, 0.25, 0.4);
 
@@ -75,7 +75,7 @@ void fragment() {
 	float fog = mix(1.0, texture(fog_tex, uv).r, fog_enabled);
 	float vis = smoothstep(0.6, 0.95, fog);
 	float expl = smoothstep(0.15, 0.45, fog);
-	float k = mix(0.08, mix(0.35, 1.0, vis), expl);
+	float k = mix(0.08, mix(0.45, 1.0, vis), expl);
 	ALBEDO = col * k;
 	ROUGHNESS = mix(1.0, rough, expl);
 	SPECULAR = spec * mix(0.0, mix(0.25, 1.0, vis), expl);

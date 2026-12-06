@@ -12,6 +12,10 @@ extends Node
 ##   --seed= --p0= --p1= --f0= --f1= --speed=   overrides (same syntax as runner/cli.gd)
 ##   --ui-selftest[=<png>]    DEV: drive the UI with synthetic input, print pass/fail JSON
 ##   --screenshot=<png> [--shot-after=<sec>] [--cam=x,y[,dist]]  save a frame and quit (verification)
+##   --movie                   video capture mode for --replay / --spectate (see docs/video.md):
+##        [--movie-cam=follow|overview|x,y[,dist]] [--movie-speed=4] [--movie-duration=<sec>]
+##        [--movie-start=auto|<tick>] [--intro=3] [--outro=3] [--title=<text>]
+##        [--movie-hud=cinematic|full|none]   combine with Godot --write-movie <out.avi>
 
 var _screen: Node
 var _args: PackedStringArray
@@ -47,12 +51,22 @@ func _ready() -> void:
 		_start_match(MatchSetup.quick_config(str(opts.get("f0", "hackers")), str(opts.get("f1", "suits"))), _args)
 	else:
 		_show_menu()
+	if opts.has("movie") and _screen is GameScreen:
+		var mm := MovieMode.new()
+		_screen.add_child(mm)
+		mm.setup(_screen, {
+			"cam": str(opts.get("movie-cam", "follow")), "speed": float(opts.get("movie-speed", 4.0)),
+			"duration": float(opts.get("movie-duration", 0.0)), "start": str(opts.get("movie-start", "auto")),
+			"intro": float(opts.get("intro", 3.0)), "outro": float(opts.get("outro", 3.0)),
+			"title": str(opts.get("title", "")) if opts.has("title") else "",
+			"hud": str(opts.get("movie-hud", "cinematic"))})
 	if opts.has("debug") and _screen is GameScreen:
 		(_screen as GameScreen).hud.toggle_debug()
 	if opts.has("ui-selftest"):
 		var t: Node = load("res://ui/dev/ui_selftest.gd").new()
 		if str(opts["ui-selftest"]) != "true":
 			t.out_png = str(opts["ui-selftest"])
+		t.e2e = opts.has("ui-e2e")
 		add_child(t)
 
 func _opts() -> Dictionary:

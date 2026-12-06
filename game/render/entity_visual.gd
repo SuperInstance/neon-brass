@@ -170,11 +170,11 @@ func _torus(parent: Node3D, inner: float, outer: float, mat: Material, pos: Vect
 	return _mesh(parent, m, mat, pos, rot, glow)
 
 # --------------------------------------------------------------- ASSETS sprites
-func _sprite(parent: Node3D, tex: Texture2D, scale_px: float, flat: bool, pivot: Vector2 = Vector2(0.5, 0.5)) -> Sprite3D:
+func _sprite(parent: Node3D, tex: Texture2D, scale_px: float, flat: bool, pivot: Vector2 = Vector2(0.5, 0.5), shaded: bool = true) -> Sprite3D:
 	var sp := Sprite3D.new()
 	sp.texture = tex
 	sp.pixel_size = scale_px / 64.0
-	sp.shaded = true
+	sp.shaded = shaded
 	sp.alpha_cut = SpriteBase3D.ALPHA_CUT_DISCARD
 	sp.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	if flat:
@@ -209,8 +209,8 @@ func _build_unit_sprite() -> bool:
 	if up_forward:
 		holder.rotation.y = -PI / 2.0
 	_body.add_child(holder)
-	var body := _sprite(holder, Art.texture(body_id), float(be.get("scale", 0.6)) * (1.15 if type == "tank" else 1.7), true)
-	body.modulate = Color(0.95, 0.95, 1.0)
+	var body := _sprite(holder, Art.texture(body_id), float(be.get("scale", 0.6)) * (1.25 if type == "tank" else 1.75), true, Vector2(0.5, 0.5), false)
+	body.modulate = Color(0.86, 0.88, 0.96)
 	if turret_id != "" and Art.texture(turret_id):
 		var te := Art.entry(turret_id)
 		_turret = Node3D.new()
@@ -220,21 +220,22 @@ func _build_unit_sprite() -> bool:
 		th.rotation.y = -PI / 2.0
 		_turret.add_child(th)
 		var pv: Array = te.get("pivot", [0.5, 0.5])
-		_sprite(th, Art.texture(turret_id), float(te.get("scale", 0.8)) * 1.15, true, Vector2(pv[0], pv[1]))
+		var tsp := _sprite(th, Art.texture(turret_id), float(te.get("scale", 0.8)) * 1.25, true, Vector2(pv[0], pv[1]), false)
+		tsp.modulate = Color(0.86, 0.88, 0.96)
 	match type:
 		"tank":
 			height = 0.6
-			footprint = 1.3
+			footprint = 1.4
 		"infantry":
 			height = 0.5
-			footprint = 0.7
+			footprint = 0.85
 		_:
 			height = 0.45
-			footprint = 0.6
-	# neon team ring + carry glow
-	var team_glow := Mats.glow(_team, 2.0)
-	_torus(_model_root, footprint * 0.36, footprint * 0.36 + 0.035, team_glow, Vector3(0, 0.03, 0))
-	var under := _cyl(_model_root, footprint * 0.42, footprint * 0.42, 0.01, Mats.additive(Color(_team.r, _team.g, _team.b, 0.22)), Vector3(0, 0.015, 0), Vector3.ZERO, 16, true)
+			footprint = 0.75
+	# neon team ring + soft team-coloured pool underneath (reads at any zoom)
+	var team_glow := Mats.glow(_team, 3.2)
+	_torus(_model_root, footprint * 0.4, footprint * 0.4 + 0.05, team_glow, Vector3(0, 0.03, 0))
+	var under := _cyl(_model_root, footprint * 0.5, footprint * 0.5, 0.01, Mats.additive(Color(_team.r, _team.g, _team.b, 0.38)), Vector3(0, 0.015, 0), Vector3.ZERO, 20, true)
 	under.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	if type == "worker":
 		_carry = _sphere(_body, 0.09, Mats.glow(Art.AMBER, 1.8), Vector3(-0.18, 0.15, 0), true)
@@ -250,6 +251,7 @@ func _build_resource_sprite() -> bool:
 	_body = _model_root
 	var e := Art.entry(id)
 	var sp := _sprite(_model_root, tex, float(e.get("scale", 0.8)) * 1.3, false, Vector2(0.5, 0.92))
+	sp.modulate = Color(1.25, 0.95, 0.55)
 	set_meta("stages", Art.paths(id) if not e.has("stages") else e.stages)
 	set_meta("sprite", sp)
 	_cyl(_model_root, 0.5, 0.55, 0.02, Mats.additive(Color(1.0, 0.6, 0.2, 0.08)), Vector3(0, 0.02, 0), Vector3.ZERO, 16, true)

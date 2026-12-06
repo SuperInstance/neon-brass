@@ -58,7 +58,7 @@ static func default_map() -> String:
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_catalog = SimFactory.model_catalog()
+	_catalog = SimFactory.model_choices()
 	var p := PanelContainer.new()
 	p.add_theme_stylebox_override("panel", UiTheme.panel(Art.CYAN.darkened(0.4)))
 	p.set_anchors_preset(Control.PRESET_CENTER)
@@ -155,7 +155,7 @@ func _slot_card(i: int) -> Control:
 	mb.add_child(_lbl("Model"))
 	var model := OptionButton.new()
 	for e in _catalog:
-		model.add_item(str(e.get("label", e.get("name", e.get("id", "?")))))
+		model.add_item(str(e.label))
 	model.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	mb.add_child(model)
 	v.add_child(mb)
@@ -198,8 +198,7 @@ func _refresh() -> void:
 		s.remote_box.visible = c.type == "remote_api"
 		s.note.text = ""
 		if c.type == "llm" and s.model.selected >= 0 and s.model.selected < _catalog.size():
-			var e: Dictionary = _catalog[s.model.selected]
-			s.note.text = "backend %s · %s%s" % [e.get("backend", "?"), e.get("model", e.get("id", "")), ("  ·  " + str(e.get("description", e.get("note", "")))) if e.has("description") or e.has("note") else ""]
+			s.note.text = str(_catalog[s.model.selected].note)
 		if c.type == "human":
 			humans += 1
 	var w: PackedStringArray = []
@@ -207,8 +206,11 @@ func _refresh() -> void:
 		w.append("Two humans share one screen: only Player 1 can be controlled in this build.")
 	if humans == 0:
 		w.append("No human: spectate mode (free camera, both thinking panels, F2 cycles vision).")
-	if not ResourceLoader.exists("res://ai/controller_factory.gd"):
-		w.append("AI lane controllers not merged yet: LLM/remote slots run the dev bot.")
+	for s in _slots:
+		var c: Dictionary = CONTROLLERS[s.ctrl.selected][1]
+		if c.type == "llm":
+			w.append("Local LLM slots need the model served first (ollama pull <tag>, or llama-server with the GGUF).")
+			break
 	_warn.text = "  ".join(w)
 
 func build_config() -> Dictionary:
@@ -220,14 +222,7 @@ func build_config() -> Dictionary:
 		match str(base.type):
 			"llm":
 				if s.model.selected >= 0 and s.model.selected < _catalog.size():
-					var e: Dictionary = _catalog[s.model.selected]
-					for k in e:
-						if k in ["label", "description", "note", "size_mb", "hf_repo", "files"]:
-							continue
-						base[k] = e[k]
-					if e.has("id") and not base.has("model_id"):
-						base["model_id"] = e.id
-				base["think_ms_per_tick"] = 50
+					base.merge(_catalog[s.model.selected].controller, true)
 				base["max_think_ms"] = 20000
 			"remote_api":
 				base["model"] = s.remote_model.text.strip_edges()

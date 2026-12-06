@@ -42,16 +42,39 @@ var _ended := false
 func start(p_config: Dictionary, run_args: PackedStringArray = PackedStringArray(["--ui"])) -> void:
 	driver = MatchDriver.new()
 	add_child(driver)
-	driver.start(p_config, run_args)
+	if not driver.start(p_config, run_args):
+		_fail(driver.error)
+		return
 	_begin()
 
 ## Rendered replay playback (spec §13): spectate UI, thinking from the sidecar.
 func start_replay(path: String) -> void:
 	driver = MatchDriver.new()
 	add_child(driver)
-	driver.start_replay(path)
+	if not driver.start_replay(path):
+		_fail(driver.error)
+		return
 	_begin()
 	hud.alert("REPLAY  " + path.get_file(), Art.CYAN, 4.0)
+
+## Setup failed (bad config, missing replay): tell the user, then return to the menu.
+func _fail(msg: String) -> void:
+	var layer := CanvasLayer.new()
+	add_child(layer)
+	var p := UiTheme.panel(Color(1, 0.3, 0.3))
+	var pc := PanelContainer.new()
+	pc.add_theme_stylebox_override("panel", p)
+	pc.set_anchors_preset(Control.PRESET_CENTER)
+	pc.position = Vector2(500, 380)
+	pc.custom_minimum_size = Vector2(600, 0)
+	layer.add_child(pc)
+	var v := VBoxContainer.new()
+	pc.add_child(v)
+	v.add_child(UiTheme.neon_label("CAN'T START MATCH", 22, Color(1, 0.35, 0.35)))
+	var l := UiTheme.label(msg, 14, Art.TEXT)
+	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	v.add_child(l)
+	v.add_child(UiTheme.button("Main menu", func(): exit_requested.emit(true)))
 
 func _begin() -> void:
 	config = driver.config
@@ -79,6 +102,7 @@ func _begin() -> void:
 	driver.events.connect(_on_events)
 	driver.decision.connect(func(p, r): hud.thinking.push(p, r))
 	driver.thinking_started.connect(func(p, t): hud.thinking.begin(p, t))
+	driver.thinking_partial.connect(func(p, text): hud.thinking.partial(p, text))
 	driver.human_result.connect(_on_human_result)
 	driver.game_over.connect(_on_game_over)
 	for p in 2:
@@ -100,12 +124,7 @@ func _begin() -> void:
 		world.cam.focus(Vector2(world.W * 0.5, world.H * 0.5 + 4))
 		world.cam._target_dist = 40.0
 		world.cam.dist = 40.0
-	var notes: PackedStringArray = []
-	if SimFactory.using_fake_sim():
-		notes.append("DEV fake sim (res://sim/sim.gd not present)")
-	if not driver.using_runner():
-		notes.append("built-in loop (runner unavailable: %s)" % driver.error)
-	hud.set_engine_note("  ·  ".join(notes))
+	hud.set_engine_note("")
 	if local_player >= 0:
 		AudioManager.faction = factions[local_player]
 	_refresh_view()
@@ -132,8 +151,8 @@ func _process(delta: float) -> void:
 		_update_selection_hud()
 	_update_hover()
 	if hud.debug_visible():
-		hud.set_debug("fps %d · tick %d · entities %d · speed %s · %s · %s" % [Engine.get_frames_per_second(), int(sim.tick), world.visuals.size(), Hud._fmt_speed(driver.speed),
-			"runner" if driver.using_runner() else "built-in loop", "fake sim" if SimFactory.using_fake_sim() else "sim"])
+		hud.set_debug("fps %d · tick %d · entities %d · speed %s · %s" % [Engine.get_frames_per_second(), int(sim.tick), world.visuals.size(), Hud._fmt_speed(driver.speed),
+			"replay" if driver.replay_mode else "runner"])
 
 func _exit_tree() -> void:
 	UiTheme.set_cursor("ui.cursor.default")
@@ -578,6 +597,8 @@ func _ghost_tile(sp: Vector2) -> Variant:
 	return Vector2i(int(floor(t.x - fp * 0.5 + 0.5)), int(floor(t.y - fp * 0.5 + 0.5)))
 
 func _placement_ok(tile: Vector2i) -> bool:
+	if local_player >= 0 and sim.has_method("placement_error"):
+		return str(sim.placement_error(local_player, build_type, tile.x, tile.y)) == ""
 	var fp := GameData.footprint(build_type)
 	if tile.x < 0 or tile.y < 0 or tile.x + fp > world.W or tile.y + fp > world.H:
 		return false

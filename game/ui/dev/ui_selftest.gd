@@ -6,6 +6,9 @@ extends Node
 
 var g: GameScreen
 var out_png := ""
+## --ui-e2e: after the input checks, play on (HQ/barracks train via Q, army attack-moves at
+## the enemy HQ every 20 s game time) at 16x until the match ends; check end screen + replay/trace on disk.
+var e2e := false
 var checks := {}
 var submitted: Array = []
 
@@ -68,6 +71,46 @@ func _sp(id: int) -> Vector2:
 
 func _tools() -> Array:
 	return submitted.map(func(s): return str(s.cmd.tool) + (":ok" if s.r.get("ok", false) else ":" + str(s.r.get("error", "?"))))
+
+func _play_to_end() -> void:
+	g.driver.set_speed(16.0)
+	var enemy_hq := Vector2(56, 56)
+	var starts: Array = g.world.map.get("starts", [])
+	if starts.size() > 1 - g.local_player:
+		enemy_hq = Vector2(float(starts[1 - g.local_player].x), float(starts[1 - g.local_player].y))
+	var t_end := Time.get_ticks_msec() + 300000
+	var next_push := 0
+	var pushes := 0
+	while not g._ended and Time.get_ticks_msec() < t_end:
+		if int(g.sim.tick) >= next_push:
+			next_push = int(g.sim.tick) + 400
+			# human macro through the same UI paths: HQ -> Q (worker), army -> attack-move
+			var hq := _own("hq")
+			if not hq.is_empty():
+				g.selection = [hq[0]]
+				await _key(KEY_Q)
+			var army: Array = []
+			for id in g.world.visuals:
+				var v: EntityVisual = g.world.visuals[id]
+				if v.owner_id == g.local_player and v.kind == "unit" and v.type != "worker":
+					army.append(id)
+			for b in _own("barracks"):
+				g.selection = [b]
+				await _key(KEY_Q)
+			if not army.is_empty():
+				g.selection = army
+				g.world.set_selected(army)
+				# same submit path the A + click handler uses (target off-screen, so no click)
+				g._submit({"tool": "attack_move", "units": army, "x": enemy_hq.x, "y": enemy_hq.y})
+				pushes += 1
+		await _wait(0.25)
+	checks["match_ended"] = g._ended
+	checks["end_screen_visible"] = g.hud._end_panel.visible
+	var rp: String = g.driver.runner.replay_path
+	checks["replay_written"] = FileAccess.file_exists(rp)
+	checks["trace_written"] = FileAccess.file_exists(g.driver.runner.trace_path)
+	print(JSON.stringify({"ui_e2e": {"winner": int(g.sim.winner()), "ticks": int(g.sim.tick), "army_pushes": pushes, "replay": rp, "trace": g.driver.runner.trace_path}}))
+	await _wait(1.0)
 
 func _run() -> void:
 	await _wait(1.0)
@@ -167,6 +210,8 @@ func _run() -> void:
 	checks["unpause_advances"] = int(g.sim.tick) > t0
 	await _key(KEY_1)
 	await _wait(0.3)
+	if e2e:
+		await _play_to_end()
 	if out_png != "":
 		get_viewport().get_texture().get_image().save_png(out_png)
 	var ok := checks.values().all(func(v): return v)

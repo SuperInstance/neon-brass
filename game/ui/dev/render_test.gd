@@ -1,5 +1,5 @@
 extends SceneTree
-## Dev: render the world with the fake sim, run some ticks of scripted combat,
+## Dev: render the world with the real Sim (+ a staged fight), run some ticks of scripted combat,
 ## save a screenshot. godot --path game -s res://ui/dev/render_test.gd -- --out=/tmp/x.png
 
 var world: WorldView
@@ -24,25 +24,27 @@ func _initialize() -> void:
 			nofog = true
 		elif a.begins_with("--dist="):
 			dist = float(a.substr(7))
-	sim = load("res://ui/dev/fake_sim.gd").new({"seed": 7, "players": [{"faction": "hackers"}, {"faction": "suits"}]})
-	# spawn armies near the middle for a fight
+	sim = Sim.new({"seed": 7, "players": [{"faction": "hackers"}, {"faction": "suits"}]})
+	# DEV ONLY: spawn armies near the middle for a fight (private sim helpers, not gameplay)
 	for i in 6:
-		sim._spawn("unit", 0, "infantry", 26.0 + i * 0.7, 26.0 + (i % 2), {})
-		sim._spawn("unit", 1, "infantry", 33.0 + i * 0.7, 31.0 + (i % 2), {})
-	sim._spawn("unit", 0, "tank", 25.0, 28.5, {})
-	sim._spawn("unit", 1, "tank", 35.0, 33.0, {})
-	sim._spawn("building", 0, "barracks", 13.5, 9.5, {})
-	sim._spawn("building", 0, "factory", 9.5, 14.5, {"progress": 0.5})
-	var ids: Array = []
+		sim._spawn_unit(0, "infantry", 28000 + i * 700, 28000 + (i % 2) * 700)
+		sim._spawn_unit(1, "infantry", 34000 + i * 700, 33000 + (i % 2) * 700)
+	sim._spawn_unit(0, "tank", 27000, 30500)
+	sim._spawn_unit(1, "tank", 36000, 35000)
+	sim._spawn_building(0, "barracks", 12, 4, true)
+	sim._spawn_building(0, "factory", 4, 12, false)
+	var node := -1
+	for e in sim.view(-1).entities:
+		if e.kind == "resource" and node < 0:
+			node = int(e.id)
 	for e in sim.view(-1).entities:
 		if e.kind == "unit" and e.type != "worker":
-			sim.submit(e.owner, {"tool": "attack_move", "units": [e.id], "x": 30.0, "y": 30.0})
-	for e in sim.view(-1).entities:
-		if e.type == "worker" and e.owner == 0:
-			sim.submit(0, {"tool": "gather", "units": [e.id], "node": 1})
+			sim.submit(e.owner, {"tool": "attack_move", "units": [e.id], "x": 31.0, "y": 31.0})
+		elif e.type == "worker" and e.owner == 0 and node >= 0:
+			sim.submit(0, {"tool": "gather", "units": [e.id], "node": node})
 	world = WorldView.new()
 	root.add_child(world)
-	world.setup(sim.map_data, ["hackers", "suits"], 0, not nofog)
+	world.setup(sim._map_data, ["hackers", "suits"], 0, not nofog)
 	world.cam.dist = dist
 	world.cam.focus(focus)
 
