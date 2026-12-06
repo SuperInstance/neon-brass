@@ -226,7 +226,7 @@ func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:
 				_attack_active = false
 		var hostile_army := threats.filter(func(e): return String(e.get("type", "")) != "worker")
 		# Pull workers only against a small raid without armour (never into tanks).
-		if P.pull_workers and army.size() < hostile_army.size() and hostile_army.size() <= 3 \
+		if P.pull_workers and _Rules.can_attack("worker", faction) and army.size() < hostile_army.size() and hostile_army.size() <= 3 \
 				and not hostile_army.any(func(e): return String(e.get("type", "")) == "tank"):
 			var pulled: Array = []
 			for w in workers:

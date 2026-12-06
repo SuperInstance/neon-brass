@@ -87,17 +87,19 @@ The sim does not feed back the results of `submit`, so the bot infers failures f
 |---|---|---|---|---|---|
 | easy | 40 ticks | 8 | 1 | 8 units at 6:00 | no regroup |
 | normal | 20 ticks | 12 | 2 | 8 at 4:00 | regroup, focus HQ |
-| hard | 10 ticks | 16 | 3 (+2 factories) | 10 at 3:00 | hijack, worker pulls, attacks with a 1.2× advantage |
+| hard | 10 ticks | 16 | 3 (+2 factories) | 10 at 3:00 | hijack, worker pulls (only if workers can fight), attacks with a 1.2× advantage |
 
-Results on the real sim (`district_one`, runner `--match=default`, seeds 1–2, both faction seats, 28 matches):
+Results on the real sim, after merging lead `7207de6` (`district_one` map, runner `--match=default`, seeds 1–2, both faction seats):
 
 | Matchup | Result |
 |---|---|
-| hard vs normal | hard won 7 of 8 |
+| hard vs normal | hard won 8 of 8 |
 | hard vs easy | hard won 8 of 8 |
-| normal vs easy | normal won 8 of 8 (one of these runs returned no output once; its rerun was fine) |
-| Rejected commands | 1 `bad_args` across all 28 matches |
+| normal vs easy | normal won 8 of 8 |
+| Rejected commands | 0 after the worker-pull fix (hard vs hard and hard vs normal, 12 matches) |
 | Replays | `--verify-replay` reproduces the final hash |
+
+Hard pulls workers to defend only if the data says workers deal damage. In the current `units.json` they don't (`dmg: 0`).
 
 ## LLM path
 

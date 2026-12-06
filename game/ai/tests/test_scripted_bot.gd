@@ -117,7 +117,11 @@ func run(t) -> bool:
 	no_army.own.units = no_army.own.units.filter(func(u): return u.type == "worker")
 	no_army.visible_enemies = no_army.visible_enemies.filter(func(e): return e.type != "tank")
 	var d8: Dictionary = await Bot.new(0, {"level": "hard"}, "hackers").decide(no_army, CTX)
-	t.check(tools_of(d8, "attack").any(func(c): return c.target == 90 or c.target == 92), "hard: pulls workers vs bigger army")
+	var pulls: bool = tools_of(d8, "attack").any(func(c): return c.target == 90 or c.target == 92)
+	if preload("res://ai/game_rules.gd").can_attack("worker", "hackers"):
+		t.check(pulls, "hard: pulls workers vs bigger army")
+	else:
+		t.check(not pulls, "hard: never pulls workers that deal no damage (units.json dmg 0)")
 
 	# --- grouped units (spec §9 > 30 units) -------------------------------------
 	var grouped: Dictionary = Fixtures.load_fixture("mid_game")
