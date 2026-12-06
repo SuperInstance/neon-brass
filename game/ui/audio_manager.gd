@@ -13,6 +13,8 @@ const ALIAS := {
 	"ui.click": "sfx.ui.click", "ui.error": "sfx.ui.error", "ui.hover": "sfx.ui.hover",
 	"ui.open": "sfx.ui.open", "ui.close": "sfx.ui.close", "ui.confirm": "sfx.ui.confirm", "ui.select": "sfx.ui.select",
 	"ack.select": "voice.%s.select", "ack.move": "voice.%s.move", "ack.attack": "voice.%s.attack",
+	"ack.under_attack": "voice.%s.under_attack", "announce.victory": "voice.announcer.victory",
+	"announce.defeat": "voice.announcer.defeat", "announce.draw": "voice.announcer.draw",
 }
 
 ## Faction of the local player, for voice lines.
@@ -29,6 +31,11 @@ var _pool: Array[AudioStreamPlayer] = []
 var _amb: Dictionary = {}
 var _last_play: Dictionary = {}
 var _rng := RandomNumberGenerator.new()
+## Diagnostics (dev/playtest): plays per id, ids that resolved to no file, and the loudest
+## output level seen per bus (real mixer peaks, so "it played" means audio left the mixer).
+var stats := {"played": {}, "missing": {}, "throttled": 0, "peak_db": {}, "frames_audible": {}}
+var meter := false
+var _duck := 0.0
 
 static func install(root: Node) -> void:
 	if _inst and is_instance_valid(_inst):
@@ -39,6 +46,44 @@ static func install(root: Node) -> void:
 
 static func is_live() -> bool:
 	return _inst != null and is_instance_valid(_inst) and _inst.is_inside_tree()
+
+## Dev: start sampling bus output levels every frame.
+static func start_meter() -> void:
+	if is_live():
+		_inst.meter = true
+
+## Dev: {played: {id: n}, missing: {id: n}, throttled, peak_db: {bus: dB}, frames_audible: {bus: n}}
+static func report() -> Dictionary:
+	return _inst.stats.duplicate(true) if is_live() else {}
+
+## Briefly lower the music under a big moment (HQ alarm, big explosion).
+static func duck(amount_db: float = 8.0, secs: float = 1.2) -> void:
+	if is_live():
+		_inst._duck = maxf(_inst._duck, secs)
+		_inst._duck_db = amount_db
+
+var _duck_db := 8.0
+var _fading := false
+
+func _process(delta: float) -> void:
+	if _duck > 0.0:
+		_duck = maxf(0.0, _duck - delta)
+	var mi := AudioServer.get_bus_index("Music")
+	if mi >= 0:
+		# Music bus volume is the user's setting; ducking rides on the players instead
+		var target := -_duck_db if _duck > 0.0 else 0.0
+		for mp in [_music_a, _music_b]:
+			if mp.playing and not _fading:
+				mp.volume_db = move_toward(mp.volume_db, target, delta * 30.0)
+	if meter:
+		for b in ["Master"] + BUSES:
+			var i := AudioServer.get_bus_index(b)
+			if i < 0:
+				continue
+			var pk := maxf(AudioServer.get_bus_peak_volume_left_db(i, 0), AudioServer.get_bus_peak_volume_right_db(i, 0))
+			stats.peak_db[b] = maxf(float(stats.peak_db.get(b, -200.0)), pk)
+			if pk > -60.0:
+				stats.frames_audible[b] = int(stats.frames_audible.get(b, 0)) + 1
 
 func _ready() -> void:
 	for b in BUSES:
@@ -117,7 +162,11 @@ static func on_events(events: Array, listener: Vector2, factions: Array = [], he
 		var vol := -18.0 * clampf(d / hear_radius, 0.0, 1.0)
 		if t in ["gather", "deposit", "hit"]:
 			vol -= 8.0
+		elif t == "shot":
+			vol -= 4.0   # the most frequent sound; keep it under deaths and voices
 		_inst._play_sfx(id, vol, 0.1)
+		if t == "hq_destroyed" or (id == "sfx.explosion_big" and d < hear_radius * 0.5):
+			duck(9.0 if t == "hq_destroyed" else 5.0, 2.5 if t == "hq_destroyed" else 0.8)
 
 static func event_sfx(ev: Dictionary, factions: Array) -> String:
 	var t := str(ev.get("type", ""))
@@ -168,7 +217,11 @@ func _start_track() -> void:
 	_music_a.stream = s
 	_music_a.volume_db = -30.0
 	_music_a.play()
-	create_tween().tween_property(_music_a, "volume_db", 0.0, 1.5)
+	stats.played["music." + _playlist_name] = int(stats.played.get("music." + _playlist_name, 0)) + 1
+	_fading = true
+	var tw := create_tween()
+	tw.tween_property(_music_a, "volume_db", 0.0, 1.5)
+	tw.tween_callback(func(): _fading = false)
 
 func _next_track() -> void:
 	if _playlist.is_empty() or not bool(Art.entry("music." + _playlist_name).get("loop", true)):
@@ -179,11 +232,13 @@ func _next_track() -> void:
 func _play_sfx(id: String, volume_db: float, pitch_var: float) -> void:
 	var paths := Art.paths(id)
 	if paths.is_empty():
+		stats.missing[id] = int(stats.missing.get(id, 0)) + 1
 		return
 	var now := Time.get_ticks_msec()
 	var lp: Array = _last_play.get(id, [])
 	lp = lp.filter(func(t): return now - t < 120)
-	if lp.size() >= 4:
+	if lp.size() >= 3:
+		stats.throttled += 1
 		return
 	lp.append(now)
 	_last_play[id] = lp
@@ -201,6 +256,7 @@ func _play_sfx(id: String, volume_db: float, pitch_var: float) -> void:
 	best.volume_db = volume_db
 	best.pitch_scale = 1.0 + _rng.randf_range(-pitch_var, pitch_var)
 	best.play()
+	stats.played[id] = int(stats.played.get(id, 0)) + 1
 
 func _set_ambience(ids: Array) -> void:
 	for k in _amb.keys():
@@ -212,6 +268,7 @@ func _set_ambience(ids: Array) -> void:
 			continue
 		var paths := Art.paths("ambience." + id)
 		if paths.is_empty():
+			stats.missing["ambience." + id] = int(stats.missing.get("ambience." + id, 0)) + 1
 			continue
 		var s := _load_stream(paths[_rng.randi() % paths.size()])
 		if s == null:
@@ -221,3 +278,4 @@ func _set_ambience(ids: Array) -> void:
 		p.play()
 		p.finished.connect(p.play)
 		_amb[id] = p
+		stats.played["ambience." + id] = int(stats.played.get("ambience." + id, 0)) + 1

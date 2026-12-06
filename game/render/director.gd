@@ -22,6 +22,11 @@ var fixed_dist := 30.0
 var hold_sec := 2.5
 ## Screen-space centre of the area the HUD leaves free (pixels in the 1600x900 canvas).
 var free_center := Vector2(590, 450)
+## Screen area the "overview" shot must fit the whole map into (1600x900 canvas pixels).
+var free_rect := Rect2(20, 50, 1150, 830)
+## User wheel zoom while following: multiplies the director's framing distance.
+var zoom_bias := 1.0
+var _overview_dist := -1.0
 var enabled := true
 
 var _points: Array = []         # [pos: Vector2, w: float, tick: int]
@@ -121,7 +126,9 @@ func update(delta: float, tick: int) -> void:
 	match mode:
 		"overview":
 			_target = Vector2(world.W * 0.5, world.H * 0.5)
-			_target_dist = maxf(world.W, world.H) * 0.78
+			if _overview_dist < 0.0:
+				_overview_dist = _fit_whole_map()
+			_target_dist = _overview_dist
 		"fixed":
 			_target = fixed_focus
 			_target_dist = fixed_dist
@@ -131,7 +138,8 @@ func update(delta: float, tick: int) -> void:
 	var k := 1.0 - exp(-delta * 2.2)
 	_focus = _focus.lerp(_target, k) if _have_focus else _target
 	_have_focus = true
-	world.cam._target_dist = lerpf(world.cam._target_dist, _target_dist, 1.0 - exp(-delta * 1.4))
+	var want := clampf(_target_dist * zoom_bias, world.cam.min_dist, world.cam.max_dist)
+	world.cam._target_dist = lerpf(world.cam._target_dist, want, 1.0 - exp(-delta * 1.4))
 	world.cam.focus(_focus + _screen_offset())
 
 func _follow(delta: float, tick: int) -> void:
@@ -166,6 +174,16 @@ func _follow(delta: float, tick: int) -> void:
 		_target = cand   # cut to new action (smoothed pan)
 		_target_dist = cand_dist
 		_hold = 0.0
+
+## Distance that shows all four map corners inside free_rect (+4% margin).
+func _fit_whole_map() -> float:
+	var vp := world.get_viewport()
+	var sz := vp.get_visible_rect().size if vp else Vector2(1600, 900)
+	var k := sz / Vector2(1600, 900)
+	var r := Rect2(free_rect.position * k, free_rect.size * k)
+	# fit around the screen centre with the free rect's size; _screen_offset() then moves it into place
+	var centred := Rect2(sz * 0.5 - r.size * 0.5, r.size)
+	return world.cam.fit_dist(Vector2(world.W * 0.5, world.H * 0.5), centred) * 1.04
 
 func _screen_offset() -> Vector2:
 	var vp := world.get_viewport()

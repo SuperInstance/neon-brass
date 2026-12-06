@@ -5,10 +5,11 @@ extends Node3D
 ## Zoom: wheel. Screen shake via add_shake().
 
 signal moved
+signal zoomed(factor: float)   # wheel zoom by the user (follow-cam scales its framing by it)
 
 @export var pitch_deg := 56.0
 @export var min_dist := 9.0
-@export var max_dist := 52.0
+@export var max_dist := 96.0
 @export var pan_speed := 22.0
 @export var edge_margin := 6
 var bounds := Rect2(0, 0, 64, 64)
@@ -48,8 +49,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed:
 			_target_dist = clampf(_target_dist * 0.88, min_dist, max_dist)
+			zoomed.emit(0.88)
 		elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and mb.pressed:
 			_target_dist = clampf(_target_dist * 1.12, min_dist, max_dist)
+			zoomed.emit(1.12)
 		elif mb.button_index == MOUSE_BUTTON_MIDDLE:
 			_drag = mb.pressed
 			_drag_last = mb.position
@@ -95,8 +98,43 @@ func _process(delta: float) -> void:
 	_apply()
 
 func _clamp() -> void:
+	# zoomed far out the pivot may sit past the bottom edge so the whole map fits above the HUD
+	var extra := maxf(0.0, dist - 40.0) * 0.6
 	position.x = clampf(position.x, bounds.position.x, bounds.end.x)
-	position.z = clampf(position.z, bounds.position.y + 2.0, bounds.end.y + 4.0)
+	position.z = clampf(position.z, bounds.position.y + 2.0, bounds.end.y + 4.0 + extra)
+
+## Smallest distance at which the whole bounds rect, viewed from `center`, projects inside
+## `screen_rect` (viewport pixels). Restores the current pose afterwards.
+func fit_dist(center: Vector2, screen_rect: Rect2) -> float:
+	var saved_pos := position
+	var saved_dist := dist
+	var corners := [bounds.position, Vector2(bounds.end.x, bounds.position.y), bounds.end, Vector2(bounds.position.x, bounds.end.y)]
+	var lo := min_dist
+	var hi := max_dist
+	position = Vector3(center.x, 0, center.y)
+	for i in 18:
+		var mid := (lo + hi) * 0.5
+		dist = mid
+		_apply_pose()
+		var ok := true
+		for c in corners:
+			if not screen_rect.has_point(camera.unproject_position(Vector3(c.x, 0, c.y))):
+				ok = false
+				break
+		if ok:
+			hi = mid
+		else:
+			lo = mid
+	position = saved_pos
+	dist = saved_dist
+	_apply()
+	return hi
+
+func _apply_pose() -> void:
+	var p := deg_to_rad(pitch_deg)
+	camera.position = Vector3(0, sin(p) * dist, cos(p) * dist)
+	camera.rotation = Vector3(-p, 0, 0)
+	camera.force_update_transform()
 
 func _apply() -> void:
 	if camera == null:

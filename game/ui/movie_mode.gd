@@ -49,6 +49,7 @@ func setup(game: GameScreen, o: Dictionary) -> void:
 	if hud_mode == "none":
 		g.hud.visible = false
 	g.set_auto_cam(false, false)   # MovieMode runs its own Director
+	g.show_cam_label = false
 	g.set_process_unhandled_input(false)
 	g.set_process_input(false)
 	g.world.cam.edge_scroll = false
@@ -65,6 +66,7 @@ func setup(game: GameScreen, o: Dictionary) -> void:
 		director.fixed_dist = float(p[2]) if p.size() > 2 else 26.0
 	if hud_mode == "none":
 		director.free_center = Vector2(800, 450)
+		director.free_rect = Rect2(20, 20, 1560, 860)
 	g.driver.events.connect(func(evs): director.on_events(evs, int(g.sim.tick)))
 	# start point (replays)
 	var st := str(o.get("start", "auto" if g.driver.replay_mode else "0"))
