@@ -1,0 +1,68 @@
+{
+  "_doc": "Maps art/audio ids -> asset paths under res://assets/. Missing or empty entries fall back to procedural visuals (render/) or silence (AudioManager). ASSETS lane: fill paths here as assets land; keep ids stable. Model entries may be .glb/.gltf/.tscn scenes (scaled to fit the footprint) or textures (.png) used as billboards. Per-faction overrides use '<id>@<faction>' e.g. 'unit.tank@suits'.",
+  "models": {
+    "unit.worker": "",
+    "unit.infantry": "",
+    "unit.tank": "",
+    "building.hq": "",
+    "building.barracks": "",
+    "building.factory": "",
+    "resource.brass_node": "",
+    "prop.block": "",
+    "prop.pipe": "",
+    "prop.vent": ""
+  },
+  "textures": {
+    "ground.albedo": "",
+    "ground.normal": "",
+    "block.albedo": "",
+    "icon.worker": "",
+    "icon.infantry": "",
+    "icon.tank": "",
+    "icon.hq": "",
+    "icon.barracks": "",
+    "icon.factory": "",
+    "icon.brass": "",
+    "icon.pop": ""
+  },
+  "fonts": {
+    "ui": "",
+    "title": "",
+    "mono": ""
+  },
+  "music": {
+    "menu": [],
+    "battle": [],
+    "victory": [],
+    "defeat": []
+  },
+  "sfx": {
+    "shot.worker": [],
+    "shot.infantry": [],
+    "shot.tank": [],
+    "hit": [],
+    "death.unit": [],
+    "death.tank": [],
+    "death.building": [],
+    "build_start": [],
+    "build_done": [],
+    "train_done": [],
+    "gather": [],
+    "deposit": [],
+    "ability": [],
+    "hq_destroyed": [],
+    "alert": [],
+    "ui.click": [],
+    "ui.hover": [],
+    "ui.error": [],
+    "ack.move": [],
+    "ack.attack": [],
+    "ack.select": []
+  },
+  "ambience": {
+    "rain": [],
+    "city_hum": [],
+    "neon_buzz": [],
+    "steam": []
+  }
+}
