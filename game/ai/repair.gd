@@ -7,6 +7,10 @@ extends RefCounted
 ##   gather  missing node                    -> visible brass node nearest to the units
 ##   gather/attack/move: unit ids that are not ours are dropped (if any remain)
 ##   attack  target:"hq"/"enemy hq"          -> visible or last-known enemy hq id
+##   train   building that cannot train unit -> a building whose available.train lists it
+##   build   x,y not in available.build_spots -> nearest suggested spot of that footprint
+
+const _Rules = preload("res://ai/game_rules.gd")
 
 
 static func _own_units(obs: Dictionary) -> Array:
@@ -79,7 +83,9 @@ static func repair(call: Variant, obs: Dictionary) -> Dictionary:
 				if not best.is_empty():
 					args["building"] = int(best.id)
 					reps.append("train.building '%s' -> %d" % [want, int(best.id)])
+			_fix_train_building(args, obs, buildings, reps)
 		"build":
+			_snap_build_spot(args, obs, reps)
 			var u: Variant = args.get("unit", args.get("worker", null))
 			if u == null or not (_num(u) and own_ids.has(int(float(u))) and own_ids[int(float(u))].get("type", "") == "worker"):
 				var pick := -1
@@ -143,3 +149,67 @@ static func repair(call: Variant, obs: Dictionary) -> Dictionary:
 	else:
 		c = args
 	return {"call": c, "repairs": reps}
+
+
+## train at a building that cannot make that unit (e.g. worker at a barracks) ->
+## the building whose obs.available.train lists the unit (shortest queue).
+static func _fix_train_building(args: Dictionary, obs: Dictionary, buildings: Array, reps: Array) -> void:
+	var avail: Variant = obs.get("available", {}).get("train", null)
+	var b: Variant = args.get("building", null)
+	var unit := String(args.get("unit", args.get("type", "")))
+	if typeof(avail) != TYPE_DICTIONARY or avail.is_empty() or not _num(b) or unit == "":
+		return
+	var bid := int(float(b))
+	var lst: Variant = avail.get(str(bid), null)
+	if typeof(lst) == TYPE_ARRAY and lst.has(unit):
+		return
+	var known := false
+	for bd in buildings:
+		if int(bd.get("id", -1)) == bid:
+			known = true
+	if not known:
+		return
+	var best := -1
+	var best_q := 1 << 30
+	for k in avail:
+		if typeof(avail[k]) == TYPE_ARRAY and avail[k].has(unit):
+			var q := 0
+			for bd in buildings:
+				if int(bd.get("id", -1)) == int(k):
+					q = bd.get("queue", []).size()
+			if q < best_q:
+				best_q = q
+				best = int(k)
+	if best >= 0 and best != bid:
+		args["building"] = best
+		reps.append("train.building %d cannot train %s -> %d" % [bid, unit, best])
+
+
+## build at x,y that the sim did not suggest -> nearest obs.available.build_spots entry
+## for that footprint (only when spots are given; otherwise the call is left alone).
+static func _snap_build_spot(args: Dictionary, obs: Dictionary, reps: Array) -> void:
+	var spots: Variant = obs.get("available", {}).get("build_spots", null)
+	var bt := String(args.get("building", ""))
+	if typeof(spots) != TYPE_DICTIONARY or bt == "" or not _num(args.get("x")) or not _num(args.get("y")):
+		return
+	var fp := _Rules.footprint(bt, String(obs.get("faction", "hackers")))
+	var lst: Variant = spots.get("%dx%d" % [fp.x, fp.y], null)
+	if typeof(lst) != TYPE_ARRAY or lst.is_empty():
+		return
+	var x := int(float(args.x))
+	var y := int(float(args.y))
+	var best: Array = []
+	var bd := INF
+	for s in lst:
+		if typeof(s) != TYPE_ARRAY or s.size() < 2:
+			continue
+		if int(s[0]) == x and int(s[1]) == y:
+			return
+		var d := Vector2(x, y).distance_to(Vector2(float(s[0]), float(s[1])))
+		if d < bd:
+			bd = d
+			best = s
+	if not best.is_empty():
+		args["x"] = int(best[0])
+		args["y"] = int(best[1])
+		reps.append("build (%d,%d) -> suggested spot (%d,%d)" % [x, y, int(best[0]), int(best[1])])

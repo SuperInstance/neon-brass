@@ -83,6 +83,14 @@ func run(t) -> bool:
 	var d4: Dictionary = await hb.decide(obs, CTX)
 	check_commands(t, obs, d4, "mid/hard")
 	t.check(tools_of(d4, "build").any(func(c): return c.building == "factory"), "mid/hard: builds factory")
+	# sim-suggested placements (obs.available.build_spots) win over our own search
+	var spotted: Dictionary = obs.duplicate(true)
+	if typeof(spotted.get("available")) != TYPE_DICTIONARY:
+		spotted["available"] = {}
+	spotted.available["build_spots"] = {"3x3": [[27, 5]]}
+	var d_spot: Dictionary = await Bot.new(0, {"level": "hard"}, "hackers").decide(spotted, CTX)
+	var fb: Array = tools_of(d_spot, "build")
+	t.check(fb.size() == 1 and fb[0].x == 27 and fb[0].y == 5, "mid/hard: uses obs.available.build_spots")
 	var late: Dictionary = obs.duplicate(true)
 	late.tick = 5000
 	late.visible_enemies = []
@@ -109,7 +117,11 @@ func run(t) -> bool:
 	no_army.own.units = no_army.own.units.filter(func(u): return u.type == "worker")
 	no_army.visible_enemies = no_army.visible_enemies.filter(func(e): return e.type != "tank")
 	var d8: Dictionary = await Bot.new(0, {"level": "hard"}, "hackers").decide(no_army, CTX)
-	t.check(tools_of(d8, "attack").any(func(c): return c.target == 90 or c.target == 92), "hard: pulls workers vs bigger army")
+	var pulls: bool = tools_of(d8, "attack").any(func(c): return c.target == 90 or c.target == 92)
+	if preload("res://ai/game_rules.gd").can_attack("worker", "hackers"):
+		t.check(pulls, "hard: pulls workers vs bigger army")
+	else:
+		t.check(not pulls, "hard: never pulls workers that deal no damage (units.json dmg 0)")
 
 	# --- grouped units (spec §9 > 30 units) -------------------------------------
 	var grouped: Dictionary = Fixtures.load_fixture("mid_game")

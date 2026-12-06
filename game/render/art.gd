@@ -23,7 +23,7 @@ const TEXT := Color(0.9, 0.93, 1.0)
 const TEXT_DIM := Color(0.55, 0.6, 0.72)
 
 ## Render option: draw units with ASSETS sprites (true) or procedural 3D models.
-static var use_unit_sprites := true
+static var use_unit_sprites := false
 
 static var _manifest: Dictionary = {}
 static var _loaded := false

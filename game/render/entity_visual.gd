@@ -68,6 +68,9 @@ func update_from(e: Dictionary) -> void:
 		var p := float(e.get("progress", 1.0))
 		_scaffold.visible = p < 1.0
 		_model_root.scale = Vector3(1, clampf(0.15 + 0.85 * p, 0.15, 1.0), 1)
+		var bp := _scaffold.get_node_or_null("buildplane")
+		if bp:
+			bp.position.y = 0.1 + height * clampf(0.15 + 0.85 * p, 0.15, 1.0)
 	if kind == "resource":
 		var amt := float(e.get("amount", 3000))
 		if has_meta("sprite"):
@@ -106,14 +109,24 @@ func interpolate(alpha: float, delta: float, target_pos: Variant) -> void:
 			var s := 1.0 + sin(_t * 5.0) * 0.04
 			_ring.scale = Vector3(s, 1, s)
 
+func _process(delta: float) -> void:
+	if _spin and not last_known:
+		_spin.rotation.y += delta * 0.8
+
 func on_fire() -> void:
 	_recoil = 1.0
 
 func muzzle_world() -> Vector3:
 	match type:
-		"tank": return global_position + Vector3(0, 0.55, 0) + Vector3(cos(_facing), 0, sin(_facing)) * 0.9
-		"infantry": return global_position + Vector3(0, 0.5, 0) + Vector3(cos(_facing), 0, sin(_facing)) * 0.35
-		_: return global_position + Vector3(0, 0.35, 0)
+		"tank":
+			if _turret:
+				var fwd := _turret.global_transform.basis.x.normalized()
+				return _turret.global_position + Vector3(0, 0.17 * _body.scale.y, 0) + fwd * footprint * 0.85
+			return global_position + Vector3(0, height * 0.6, 0) + Vector3(cos(_facing), 0, sin(_facing)) * footprint * 0.8
+		"infantry":
+			var fwd2 := _model_root.global_transform.basis.x.normalized()
+			return global_position + Vector3(0, height * 0.55, 0) + fwd2 * footprint * 0.62
+		_: return global_position + Vector3(0, height * 0.45, 0)
 
 func set_last_known(v: bool) -> void:
 	if v == last_known:
@@ -232,11 +245,7 @@ func _build_unit_sprite() -> bool:
 		_:
 			height = 0.45
 			footprint = 0.75
-	# neon team ring + soft team-coloured pool underneath (reads at any zoom)
-	var team_glow := Mats.glow(_team, 3.2)
-	_torus(_model_root, footprint * 0.4, footprint * 0.4 + 0.05, team_glow, Vector3(0, 0.03, 0))
-	var under := _cyl(_model_root, footprint * 0.5, footprint * 0.5, 0.01, Mats.additive(Color(_team.r, _team.g, _team.b, 0.38)), Vector3(0, 0.015, 0), Vector3.ZERO, 20, true)
-	under.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_team_base(footprint)
 	if type == "worker":
 		_carry = _sphere(_body, 0.09, Mats.glow(Art.AMBER, 1.8), Vector3(-0.18, 0.15, 0), true)
 	return true
@@ -259,188 +268,273 @@ func _build_resource_sprite() -> bool:
 	return true
 
 # --------------------------------------------------------------- units
+## Visual scale per unit type (sim radius is ~0.3 tiles; models are drawn ~2x for readability).
+const UNIT_SCALE := {"worker": 1.55, "infantry": 1.6, "tank": 1.4}
+
+## Procedural 3D units: distinct silhouettes (short worker with pack, tall rifleman, wide tank
+## with a rotating turret), team-coloured fresnel outline + neon ground ring.
 func _build_unit() -> void:
 	_body = Node3D.new()
 	_model_root.add_child(_body)
 	var hack := faction == "hackers"
 	var brass := Mats.metal(Art.BRASS, 0.35, 0.9)
-	var dark := Mats.metal(Art.IRON, 0.55, 0.6)
-	var cloth := Mats.matte(Color(0.08, 0.09, 0.12) if hack else Color(0.13, 0.12, 0.14))
-	var team_glow := Mats.glow(_team, 2.2)
-	var acc := Mats.glow(Art.faction_accent(faction), 1.8)
+	var brass_d := Mats.metal(Art.BRASS_DARK, 0.4, 0.85)
+	var dark := Mats.metal(Color(0.22, 0.23, 0.27), 0.5, 0.6)
+	var cloth := Mats.matte(Color(0.2, 0.22, 0.28) if hack else Color(0.26, 0.25, 0.28))
+	var team_glow := Mats.glow(_team, 2.6)
+	var acc := Mats.glow(Art.faction_accent(faction), 2.2)
 	match type:
 		"worker":
-			height = 0.7
-			_cyl(_body, 0.13, 0.17, 0.36, brass if not hack else dark, Vector3(0, 0.26, 0))
-			_sphere(_body, 0.12, dark if hack else brass, Vector3(0, 0.52, 0))
-			_box(_body, Vector3(0.05, 0.05, 0.2), team_glow, Vector3(0.1, 0.53, 0), true)
-			_box(_body, Vector3(0.16, 0.22, 0.2), dark, Vector3(-0.15, 0.3, 0))  # pack
-			_cyl(_body, 0.015, 0.015, 0.3, brass, Vector3(-0.17, 0.55, 0.06))   # antenna
-			_sphere(_body, 0.03, acc, Vector3(-0.17, 0.71, 0.06), true)
-			_cyl(_body, 0.05, 0.05, 0.12, dark, Vector3(0, 0.06, 0.08))
-			_cyl(_body, 0.05, 0.05, 0.12, dark, Vector3(0, 0.06, -0.08))
-			_carry = _box(_body, Vector3(0.18, 0.12, 0.16), Mats.glow(Art.AMBER, 1.6), Vector3(-0.16, 0.48, 0), true)
-			footprint = 0.6
-		"infantry":
-			height = 0.95
-			var r := 0.14 if hack else 0.18
-			_cyl(_body, r, r * 0.85, 0.42, cloth, Vector3(0, 0.38, 0))
-			_cyl(_body, r * 0.5, r * 0.6, 0.2, dark, Vector3(0, 0.1, 0.07))
-			_cyl(_body, r * 0.5, r * 0.6, 0.2, dark, Vector3(0, 0.1, -0.07))
-			if hack:
-				var hood := _cyl(_body, 0.02, 0.13, 0.24, cloth, Vector3(0, 0.71, 0))
-				hood.rotation.z = 0.0
-				_box(_body, Vector3(0.04, 0.035, 0.16), team_glow, Vector3(0.1, 0.66, 0), true)
-				_box(_body, Vector3(0.42, 0.05, 0.05), dark, Vector3(0.2, 0.47, 0.1))
-				_box(_body, Vector3(0.3, 0.02, 0.02), acc, Vector3(0.22, 0.5, 0.1), true)
-				_box(_body, Vector3(0.02, 0.3, 0.02), team_glow, Vector3(-0.15, 0.4, 0), true)
-			else:
-				_sphere(_body, 0.13, brass, Vector3(0, 0.7, 0))
-				_box(_body, Vector3(0.06, 0.04, 0.2), team_glow, Vector3(0.11, 0.7, 0), true)
-				_box(_body, Vector3(0.26, 0.1, 0.42), brass, Vector3(0, 0.58, 0))   # pauldrons
-				_box(_body, Vector3(0.5, 0.08, 0.08), dark, Vector3(0.24, 0.45, 0.13))
-				_cyl(_body, 0.05, 0.05, 0.14, brass, Vector3(0.05, 0.45, 0.13), Vector3(0, 0, PI / 2))
-				_box(_body, Vector3(0.12, 0.03, 0.03), acc, Vector3(0.44, 0.47, 0.13), true)
+			height = 0.75
 			footprint = 0.7
-		"tank":
 			if hack:
-				height = 0.9
-				_box(_body, Vector3(1.1, 0.26, 0.7), Mats.metal(Color(0.3, 0.2, 0.12), 0.7, 0.5), Vector3(0, 0.3, 0))
-				for wx in [-0.38, 0.0, 0.38]:
-					for wz in [-0.38, 0.38]:
-						_cyl(_body, 0.15, 0.15, 0.1, dark, Vector3(wx, 0.15, wz), Vector3(PI / 2, 0, 0))
-				_box(_body, Vector3(1.05, 0.03, 0.03), team_glow, Vector3(0, 0.44, 0.36), true)
-				_box(_body, Vector3(1.05, 0.03, 0.03), team_glow, Vector3(0, 0.44, -0.36), true)
-				_cyl(_body, 0.05, 0.07, 0.4, brass, Vector3(-0.45, 0.6, 0.22))  # exhaust
-				_turret = Node3D.new()
-				_turret.position = Vector3(0.05, 0.45, 0)
-				_body.add_child(_turret)
-				_cyl(_turret, 0.2, 0.25, 0.18, brass, Vector3(0, 0.05, 0))
-				_cyl(_turret, 0.04, 0.12, 0.32, dark, Vector3(0, 0.3, 0))      # tesla coil
-				_sphere(_turret, 0.1, Mats.glow(Art.LIME, 2.0), Vector3(0, 0.5, 0), true)
-				_cyl(_turret, 0.045, 0.045, 0.6, dark, Vector3(0.38, 0.1, 0), Vector3(0, 0, PI / 2))
-				footprint = 1.3
+				_cyl(_body, 0.05, 0.06, 0.16, dark, Vector3(0.0, 0.08, 0.08))
+				_cyl(_body, 0.05, 0.06, 0.16, dark, Vector3(0.0, 0.08, -0.08))
+				_cyl(_body, 0.15, 0.18, 0.3, cloth, Vector3(0, 0.3, 0))
+				_sphere(_body, 0.12, cloth, Vector3(0.02, 0.54, 0))
+				_box(_body, Vector3(0.05, 0.05, 0.18), team_glow, Vector3(0.12, 0.55, 0), true)
+				_box(_body, Vector3(0.2, 0.28, 0.26), brass, Vector3(-0.19, 0.36, 0))           # pack
+				_cyl(_body, 0.05, 0.05, 0.2, Mats.glow(Art.LIME, 2.0), Vector3(-0.19, 0.6, 0), Vector3.ZERO, 8, true)
+				_box(_body, Vector3(0.3, 0.05, 0.05), brass, Vector3(0.2, 0.3, 0.12))            # wrench arm
+				_box(_body, Vector3(0.06, 0.1, 0.1), brass_d, Vector3(0.36, 0.3, 0.12))
 			else:
-				height = 1.05
-				_box(_body, Vector3(1.4, 0.4, 0.95), brass, Vector3(0, 0.38, 0))
-				_box(_body, Vector3(1.5, 0.22, 0.24), dark, Vector3(0, 0.14, 0.42))
-				_box(_body, Vector3(1.5, 0.22, 0.24), dark, Vector3(0, 0.14, -0.42))
-				_box(_body, Vector3(1.42, 0.04, 0.04), team_glow, Vector3(0, 0.55, 0.48), true)
-				_box(_body, Vector3(1.42, 0.04, 0.04), team_glow, Vector3(0, 0.55, -0.48), true)
-				_cyl(_body, 0.07, 0.09, 0.5, dark, Vector3(-0.55, 0.75, 0.3))   # chimney
-				_turret = Node3D.new()
-				_turret.position = Vector3(0.05, 0.6, 0)
+				_box(_body, Vector3(0.36, 0.1, 0.08), dark, Vector3(0, 0.05, 0.12))             # treads
+				_box(_body, Vector3(0.36, 0.1, 0.08), dark, Vector3(0, 0.05, -0.12))
+				_box(_body, Vector3(0.3, 0.3, 0.3), brass_d, Vector3(0, 0.27, 0))
+				_box(_body, Vector3(0.2, 0.14, 0.22), brass, Vector3(0.02, 0.5, 0))
+				_box(_body, Vector3(0.04, 0.05, 0.18), team_glow, Vector3(0.12, 0.51, 0), true)
+				_box(_body, Vector3(0.22, 0.16, 0.06), dark, Vector3(0.04, 0.22, 0.2))          # briefcase
+				_cyl(_body, 0.015, 0.015, 0.22, brass, Vector3(-0.06, 0.66, 0))
+				_sphere(_body, 0.035, acc, Vector3(-0.06, 0.78, 0), true)
+			_carry = _box(_body, Vector3(0.18, 0.14, 0.18), Mats.glow(Art.AMBER, 2.0), Vector3(-0.2, 0.6, 0), true)
+		"infantry":
+			height = 1.1
+			footprint = 0.75
+			var r := 0.13 if hack else 0.16
+			_cyl(_body, 0.05, 0.06, 0.3, dark, Vector3(0, 0.15, 0.07))
+			_cyl(_body, 0.05, 0.06, 0.3, dark, Vector3(0, 0.15, -0.07))
+			_cyl(_body, r, r * 0.8, 0.4, cloth, Vector3(0, 0.5, 0))
+			if hack:
+				_cyl(_body, 0.02, 0.14, 0.26, cloth, Vector3(0, 0.83, 0))                   # hood
+				_box(_body, Vector3(0.04, 0.04, 0.16), team_glow, Vector3(0.1, 0.79, 0), true)
+				_box(_body, Vector3(0.03, 0.34, 0.03), team_glow, Vector3(-0.13, 0.5, 0), true) # spine light
+				_box(_body, Vector3(0.6, 0.06, 0.06), dark, Vector3(0.25, 0.58, 0.11))       # rifle
+				_box(_body, Vector3(0.42, 0.025, 0.025), acc, Vector3(0.28, 0.62, 0.11), true)
+			else:
+				_sphere(_body, 0.13, brass, Vector3(0, 0.82, 0))                            # helmet
+				_box(_body, Vector3(0.06, 0.045, 0.2), team_glow, Vector3(0.11, 0.82, 0), true)
+				_box(_body, Vector3(0.24, 0.1, 0.46), brass, Vector3(0, 0.7, 0))             # pauldrons
+				_box(_body, Vector3(0.64, 0.08, 0.08), dark, Vector3(0.26, 0.56, 0.14))      # rifle
+				_cyl(_body, 0.05, 0.05, 0.16, brass, Vector3(0.06, 0.56, 0.14), Vector3(0, 0, PI / 2))
+				_box(_body, Vector3(0.14, 0.03, 0.03), acc, Vector3(0.5, 0.58, 0.14), true)
+				_box(_body, Vector3(0.04, 0.3, 0.3), dark, Vector3(-0.15, 0.5, 0))           # back plate
+		"tank":
+			_turret = Node3D.new()
+			if hack:
+				height = 1.0
+				footprint = 1.2
+				_box(_body, Vector3(1.1, 0.28, 0.72), Mats.metal(Color(0.42, 0.28, 0.16), 0.6, 0.5), Vector3(0, 0.32, 0))
+				_box(_body, Vector3(0.4, 0.18, 0.6), Mats.metal(Color(0.35, 0.24, 0.14), 0.6, 0.5), Vector3(0.45, 0.28, 0))
+				for wx in [-0.38, 0.0, 0.38]:
+					for wz in [-0.4, 0.4]:
+						_cyl(_body, 0.16, 0.16, 0.1, dark, Vector3(wx, 0.16, wz), Vector3(PI / 2, 0, 0))
+				_box(_body, Vector3(1.08, 0.035, 0.035), team_glow, Vector3(0, 0.47, 0.37), true)
+				_box(_body, Vector3(1.08, 0.035, 0.035), team_glow, Vector3(0, 0.47, -0.37), true)
+				_cyl(_body, 0.05, 0.07, 0.45, brass, Vector3(-0.48, 0.66, 0.24))             # exhaust
+				_turret.position = Vector3(0.0, 0.47, 0)
 				_body.add_child(_turret)
-				_box(_turret, Vector3(0.6, 0.26, 0.55), Mats.metal(Art.BRASS_DARK, 0.4, 0.9), Vector3(0, 0.12, 0))
-				_cyl(_turret, 0.07, 0.07, 0.9, dark, Vector3(0.7, 0.14, 0), Vector3(0, 0, PI / 2))
-				_cyl(_turret, 0.1, 0.1, 0.12, brass, Vector3(1.12, 0.14, 0), Vector3(0, 0, PI / 2))
-				_box(_turret, Vector3(0.05, 0.08, 0.3), team_glow, Vector3(0.3, 0.2, 0), true)
-				footprint = 1.6
+				_cyl(_turret, 0.22, 0.27, 0.2, brass, Vector3(0, 0.08, 0))
+				_cyl(_turret, 0.05, 0.13, 0.34, dark, Vector3(-0.05, 0.34, 0))              # tesla coil
+				_torus(_turret, 0.1, 0.14, Mats.glow(Art.LIME, 2.2), Vector3(-0.05, 0.36, 0))
+				_sphere(_turret, 0.11, Mats.glow(Art.LIME, 2.6), Vector3(-0.05, 0.56, 0), true)
+				_cyl(_turret, 0.05, 0.05, 0.7, dark, Vector3(0.42, 0.1, 0), Vector3(0, 0, PI / 2))
+				_sphere(_turret, 0.06, acc, Vector3(0.78, 0.1, 0), true)
+			else:
+				height = 1.15
+				footprint = 1.4
+				_box(_body, Vector3(1.4, 0.42, 0.9), brass, Vector3(0, 0.4, 0))
+				_box(_body, Vector3(0.3, 0.3, 0.86), brass_d, Vector3(0.7, 0.36, 0))
+				_box(_body, Vector3(1.5, 0.26, 0.24), dark, Vector3(0, 0.15, 0.48))           # treads
+				_box(_body, Vector3(1.5, 0.26, 0.24), dark, Vector3(0, 0.15, -0.48))
+				_box(_body, Vector3(1.42, 0.045, 0.045), team_glow, Vector3(0, 0.62, 0.46), true)
+				_box(_body, Vector3(1.42, 0.045, 0.045), team_glow, Vector3(0, 0.62, -0.46), true)
+				_cyl(_body, 0.08, 0.1, 0.55, dark, Vector3(-0.55, 0.85, 0.28))               # chimney
+				_cyl(_body, 0.08, 0.1, 0.55, dark, Vector3(-0.55, 0.85, -0.28))
+				_turret.position = Vector3(0.05, 0.62, 0)
+				_body.add_child(_turret)
+				_box(_turret, Vector3(0.66, 0.3, 0.6), brass_d, Vector3(0, 0.15, 0))
+				_box(_turret, Vector3(0.3, 0.12, 0.4), brass, Vector3(-0.1, 0.35, 0))
+				_cyl(_turret, 0.075, 0.075, 1.0, dark, Vector3(0.78, 0.17, 0), Vector3(0, 0, PI / 2))
+				_cyl(_turret, 0.11, 0.11, 0.14, brass, Vector3(1.26, 0.17, 0), Vector3(0, 0, PI / 2))
+				_box(_turret, Vector3(0.05, 0.08, 0.34), team_glow, Vector3(0.34, 0.24, 0), true)
 		_:
 			height = 0.6
 			_sphere(_body, 0.25, team_glow, Vector3(0, 0.3, 0), true)
-	# team underglow decal
-	var under := _cyl(_model_root, footprint * 0.35, footprint * 0.35, 0.01, Mats.additive(Color(_team.r, _team.g, _team.b, 0.18)), Vector3(0, 0.015, 0), Vector3.ZERO, 16, true)
+	var sc := float(UNIT_SCALE.get(type, 1.5))
+	_body.scale = Vector3.ONE * sc
+	height *= sc
+	footprint *= sc
+	# team outline (fresnel rim) on every solid part
+	var rim := Mats.rim(_team, 0.7)
+	for mi in _body.find_children("*", "MeshInstance3D", true, false):
+		if not mi.has_meta("glow"):
+			(mi as MeshInstance3D).material_overlay = rim
+	_team_base(footprint)
+
+## Neon ring + soft team-coloured pool under a unit.
+func _team_base(fp: float) -> void:
+	var ring := _torus(_model_root, fp * 0.42, fp * 0.42 + 0.06, Mats.glow(_team, 2.2), Vector3(0, 0.03, 0))
+	ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var under := _cyl(_model_root, fp * 0.52, fp * 0.52, 0.01, Mats.additive(Color(_team.r, _team.g, _team.b, 0.16)), Vector3(0, 0.015, 0), Vector3.ZERO, 20, true)
 	under.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 # --------------------------------------------------------------- buildings
+## Local positions (in _model_root space) of steam vents; WorldView puffs steam from them.
+var vents: Array = []
+var _spin: Node3D
+
+## Team neon outline around a w x d rectangle at height y.
+func _trim(y: float, w: float, d: float, mat: Material, t := 0.05) -> void:
+	_box(_model_root, Vector3(w, t, t), mat, Vector3(0, y, d * 0.5), true)
+	_box(_model_root, Vector3(w, t, t), mat, Vector3(0, y, -d * 0.5), true)
+	_box(_model_root, Vector3(t, t, d), mat, Vector3(w * 0.5, y, 0), true)
+	_box(_model_root, Vector3(t, t, d), mat, Vector3(-w * 0.5, y, 0), true)
+
+## Brass pipe run with flanges, along x at (y, z).
+func _pipe(x0: float, x1: float, y: float, z: float, r: float, mat: Material) -> void:
+	_cyl(_model_root, r, r, absf(x1 - x0), mat, Vector3((x0 + x1) * 0.5, y, z), Vector3(0, 0, PI / 2), 8)
+	for x in [x0, (x0 + x1) * 0.5, x1]:
+		_cyl(_model_root, r * 1.5, r * 1.5, 0.05, mat, Vector3(x, y, z), Vector3(0, 0, PI / 2), 8)
+
+func _stack(pos: Vector3, r: float, h: float, mat: Material, cap: Material) -> void:
+	_cyl(_model_root, r * 0.85, r, h, mat, pos + Vector3(0, h * 0.5, 0), Vector3.ZERO, 10)
+	_cyl(_model_root, r * 1.15, r * 1.15, 0.08, cap, pos + Vector3(0, h, 0), Vector3.ZERO, 10)
+	vents.append(pos + Vector3(0, h + 0.1, 0))
+
+## Distinct silhouettes: HQ = tall tower, barracks = low arched hall + banner,
+## factory = sawtooth works with chimneys and crane. Team neon trim on base + roofline.
 func _build_building() -> void:
 	_body = _model_root
 	var s := footprint
 	var hack := faction == "hackers"
-	var brass := Mats.metal(Art.BRASS, 0.35, 0.9)
-	var brass_d := Mats.metal(Art.BRASS_DARK, 0.45, 0.85)
-	var dark := Mats.metal(Art.IRON, 0.6, 0.5)
-	var concrete := Mats.matte(Color(0.12, 0.12, 0.14), 0.85)
-	var glass := Mats.emissive(_team, 0.35, Color(0.03, 0.05, 0.08))
-	var team_glow := Mats.glow(_team, 2.4)
-	var acc := Mats.glow(Art.faction_accent(faction), 2.0)
-	_box(_model_root, Vector3(s * 0.96, 0.18, s * 0.96), concrete, Vector3(0, 0.09, 0))
-	_box(_model_root, Vector3(s * 0.98, 0.04, 0.04), team_glow, Vector3(0, 0.19, s * 0.48), true)
-	_box(_model_root, Vector3(s * 0.98, 0.04, 0.04), team_glow, Vector3(0, 0.19, -s * 0.48), true)
-	_box(_model_root, Vector3(0.04, 0.04, s * 0.98), team_glow, Vector3(s * 0.48, 0.19, 0), true)
-	_box(_model_root, Vector3(0.04, 0.04, s * 0.98), team_glow, Vector3(-s * 0.48, 0.19, 0), true)
+	var brass := Mats.metal(Art.BRASS, 0.3, 0.9)
+	var brass_d := Mats.metal(Art.BRASS_DARK, 0.4, 0.85)
+	var iron := Mats.metal(Color(0.24, 0.25, 0.29), 0.5, 0.6)
+	var concrete := Mats.matte(Color(0.3, 0.29, 0.32), 0.85)
+	var wall := Mats.metal(Color(0.4, 0.29, 0.2), 0.75, 0.35) if hack else Mats.matte(Color(0.42, 0.42, 0.48), 0.45)
+	var roof := Mats.metal(Color(0.2, 0.21, 0.25), 0.6, 0.5)
+	var glass := Mats.emissive(_team, 0.55, Color(0.04, 0.07, 0.1))
+	var team_glow := Mats.glow(_team, 2.6)
+	var acc := Mats.glow(Art.faction_accent(faction), 2.2)
+	# plinth / footprint pad with neon edge
+	_box(_model_root, Vector3(s * 0.98, 0.16, s * 0.98), concrete, Vector3(0, 0.08, 0))
+	_trim(0.17, s * 0.98, s * 0.98, team_glow, 0.06)
 	match type:
 		"hq":
 			if hack:
-				height = 3.2
-				_box(_model_root, Vector3(s * 0.7, 1.2, s * 0.7), dark, Vector3(0, 0.8, 0))
-				_box(_model_root, Vector3(s * 0.72, 0.1, s * 0.72), brass, Vector3(0, 1.45, 0))
-				_box(_model_root, Vector3(s * 0.5, 0.7, s * 0.5), glass, Vector3(0, 1.85, 0))
-				_cyl(_model_root, 0.05, 0.1, 1.6, brass, Vector3(0.3, 2.9, 0.3))     # mast
-				var dish := _cyl(_model_root, 0.45, 0.05, 0.18, brass_d, Vector3(-0.4, 2.45, -0.3), Vector3(0.6, 0, 0.4))
-				dish.name = "dish"
-				_sphere(_model_root, 0.09, acc, Vector3(0.3, 3.75, 0.3), true)
-				_torus(_model_root, 0.55, 0.62, team_glow, Vector3(0, 2.25, 0))
-				for i in 4:
-					var a := i * PI / 2 + PI / 4
-					_cyl(_model_root, 0.03, 0.03, 1.1, Mats.glow(Art.LIME, 1.4), Vector3(cos(a) * s * 0.36, 0.75, sin(a) * s * 0.36), Vector3.ZERO, 6, true)
-				_sign(Vector3(0, 1.2, s * 0.36), Vector2(1.3, 0.35), team_glow)
+				height = 3.6
+				_box(_model_root, Vector3(s * 0.78, 1.3, s * 0.78), wall, Vector3(0, 0.81, 0))
+				_trim(1.47, s * 0.78, s * 0.78, team_glow)
+				_box(_model_root, Vector3(s * 0.46, 1.5, s * 0.46), iron, Vector3(0, 2.2, 0))       # server spire
+				for side in [-1, 1]:
+					_box(_model_root, Vector3(0.05, 1.3, s * 0.3), team_glow, Vector3(side * s * 0.235, 2.2, 0), true)
+					_box(_model_root, Vector3(s * 0.3, 1.3, 0.05), team_glow, Vector3(0, 2.2, side * s * 0.235), true)
+				_box(_model_root, Vector3(s * 0.5, 0.1, s * 0.5), brass, Vector3(0, 2.98, 0))
+				_cyl(_model_root, 0.05, 0.1, 1.5, brass, Vector3(0.35, 3.7, 0.35))              # mast
+				_sphere(_model_root, 0.11, acc, Vector3(0.35, 4.48, 0.35), true)
+				_cyl(_model_root, 0.6, 0.06, 0.2, brass_d, Vector3(-0.45, 3.35, -0.35), Vector3(0.7, 0, 0.5))  # dish
+				_spin = Node3D.new()
+				_spin.position = Vector3(0, 3.25, 0)
+				_model_root.add_child(_spin)
+				var holo := _torus(_spin, 0.75, 0.82, team_glow, Vector3.ZERO, Vector3(0.35, 0, 0))
+				holo.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				_sign(Vector3(0, 1.0, s * 0.395), Vector2(1.6, 0.42), acc)
+				_pipe(-s * 0.38, s * 0.38, 0.45, s * 0.41, 0.07, brass)
+				_stack(Vector3(-s * 0.3, 1.47, s * 0.28), 0.12, 0.6, brass, iron)
+				_stack(Vector3(s * 0.3, 1.47, -s * 0.28), 0.1, 0.5, brass, iron)
 			else:
-				height = 4.2
-				_box(_model_root, Vector3(s * 0.8, 0.6, s * 0.8), brass_d, Vector3(0, 0.48, 0))
-				_box(_model_root, Vector3(s * 0.55, 3.0, s * 0.55), glass, Vector3(0, 2.2, 0))
-				for y in [1.0, 1.8, 2.6, 3.4]:
-					_box(_model_root, Vector3(s * 0.58, 0.07, s * 0.58), brass, Vector3(0, y, 0))
-				_box(_model_root, Vector3(s * 0.3, 0.5, s * 0.3), brass, Vector3(0, 3.95, 0))
-				_cyl(_model_root, 0.02, 0.06, 0.8, brass, Vector3(0, 4.6, 0))
-				_sphere(_model_root, 0.07, Mats.glow(Color(1, 0.15, 0.1), 3.0), Vector3(0, 5.0, 0), true)
-				_box(_model_root, Vector3(0.05, 3.0, 0.05), team_glow, Vector3(s * 0.28, 2.2, s * 0.28), true)
-				_box(_model_root, Vector3(0.05, 3.0, 0.05), team_glow, Vector3(-s * 0.28, 2.2, s * 0.28), true)
-				_sign(Vector3(0, 0.6, s * 0.41), Vector2(1.6, 0.3), Mats.glow(Art.AMBER, 2.2))
+				height = 4.8
+				_box(_model_root, Vector3(s * 0.86, 0.8, s * 0.86), brass_d, Vector3(0, 0.56, 0))
+				_trim(0.97, s * 0.86, s * 0.86, team_glow)
+				_box(_model_root, Vector3(s * 0.56, 3.0, s * 0.56), glass, Vector3(0, 2.45, 0))
+				for y in [1.4, 2.1, 2.8, 3.5]:
+					_box(_model_root, Vector3(s * 0.59, 0.08, s * 0.59), brass, Vector3(0, y, 0))
+				for cx in [-1, 1]:
+					for cz in [-1, 1]:
+						_box(_model_root, Vector3(0.06, 3.0, 0.06), team_glow, Vector3(cx * s * 0.285, 2.45, cz * s * 0.285), true)
+				_box(_model_root, Vector3(s * 0.38, 0.6, s * 0.38), brass, Vector3(0, 4.2, 0))
+				_trim(4.5, s * 0.38, s * 0.38, team_glow)
+				_cyl(_model_root, 0.02, 0.08, 1.0, brass, Vector3(0, 5.0, 0))
+				_sphere(_model_root, 0.09, Mats.glow(Color(1, 0.15, 0.1), 3.0), Vector3(0, 5.5, 0), true)
+				_sign(Vector3(0, 0.62, s * 0.435), Vector2(2.0, 0.34), Mats.glow(Art.AMBER, 2.4))
+				_pipe(-s * 0.4, s * 0.4, 0.3, -s * 0.44, 0.08, brass)
+				_stack(Vector3(-s * 0.33, 0.97, -s * 0.3), 0.12, 0.7, brass, iron)
 			var l := OmniLight3D.new()
 			l.light_color = _team
-			l.light_energy = 2.0
-			l.omni_range = 6.0
+			l.light_energy = 2.4
+			l.omni_range = 7.0
 			l.position = Vector3(0, 2.5, 0)
 			_model_root.add_child(l)
 		"barracks":
-			height = 1.8
+			height = 1.9
+			_box(_model_root, Vector3(s * 0.86, 0.9, s * 0.72), wall, Vector3(0, 0.61, 0))
+			var arch := _cyl(_model_root, s * 0.36, s * 0.36, s * 0.86, roof, Vector3(0, 1.06, 0), Vector3(0, 0, PI / 2), 14)
+			arch.scale = Vector3(1, 1, 0.55)
+			_trim(1.07, s * 0.86, s * 0.72, team_glow)
+			# big lit door + banner pole
+			_box(_model_root, Vector3(1.1, 0.7, 0.05), Mats.emissive(_team, 1.4), Vector3(0, 0.52, s * 0.365), true)
+			_cyl(_model_root, 0.03, 0.03, 1.8, brass, Vector3(s * 0.38, 1.05, s * 0.3))
+			_box(_model_root, Vector3(0.5, 0.32, 0.03), team_glow, Vector3(s * 0.38 - 0.27, 1.75, s * 0.3), true)
 			if hack:
-				_box(_model_root, Vector3(s * 0.8, 1.0, s * 0.7), Mats.metal(Color(0.2, 0.16, 0.13), 0.8, 0.3), Vector3(0, 0.68, 0))
-				_box(_model_root, Vector3(s * 0.84, 0.08, s * 0.74), dark, Vector3(0, 1.22, 0))
-				_box(_model_root, Vector3(0.8, 0.6, 0.04), Mats.emissive(_team, 1.2), Vector3(0, 0.5, s * 0.36), true)
-				_box(_model_root, Vector3(0.5, 0.3, 0.5), dark, Vector3(0.5, 1.4, -0.3))      # rooftop AC
-				_cyl(_model_root, 0.18, 0.18, 0.05, Mats.glow(Art.LIME, 1.2), Vector3(0.5, 1.56, -0.3), Vector3.ZERO, 12, true)
-				_sign(Vector3(-0.6, 1.05, s * 0.36), Vector2(0.6, 0.25), acc)
+				_box(_model_root, Vector3(0.5, 0.3, 0.5), iron, Vector3(-0.5, 1.4, -0.25))     # rooftop rig
+				_cyl(_model_root, 0.18, 0.18, 0.05, Mats.glow(Art.LIME, 1.6), Vector3(-0.5, 1.57, -0.25), Vector3.ZERO, 12, true)
+				_sign(Vector3(-0.75, 0.95, s * 0.365), Vector2(0.6, 0.25), acc)
 			else:
-				_box(_model_root, Vector3(s * 0.85, 1.3, s * 0.75), Mats.matte(Color(0.2, 0.2, 0.23), 0.5), Vector3(0, 0.83, 0))
-				_box(_model_root, Vector3(s * 0.87, 0.1, s * 0.77), brass, Vector3(0, 1.5, 0))
-				_box(_model_root, Vector3(1.4, 0.7, 0.04), glass, Vector3(0, 0.55, s * 0.38))
-				for x in [-0.8, 0.8]:
-					_cyl(_model_root, 0.1, 0.1, 1.3, brass, Vector3(x, 0.83, s * 0.38))
-				_sign(Vector3(0, 1.3, s * 0.38), Vector2(1.2, 0.2), Mats.glow(Art.AMBER, 2.0))
-			_cyl(_model_root, 0.12, 0.15, 1.2, dark, Vector3(-s * 0.3, 1.8, -s * 0.25))
+				for x in [-0.75, 0.75]:
+					_cyl(_model_root, 0.09, 0.09, 0.9, brass, Vector3(x, 0.61, s * 0.37))
+				_sign(Vector3(0, 1.0, s * 0.37), Vector2(1.1, 0.2), Mats.glow(Art.AMBER, 2.2))
+			_pipe(-s * 0.42, s * 0.42, 0.35, -s * 0.37, 0.06, brass)
+			_stack(Vector3(-s * 0.3, 1.06, -s * 0.22), 0.1, 0.55, brass, iron)
 		"factory":
-			height = 2.0
-			var wallm := Mats.metal(Color(0.22, 0.18, 0.14), 0.7, 0.4) if hack else brass_d
-			_box(_model_root, Vector3(s * 0.88, 1.2, s * 0.8), wallm, Vector3(0, 0.78, 0))
+			height = 2.6
+			_box(_model_root, Vector3(s * 0.9, 1.1, s * 0.82), wall, Vector3(0, 0.71, 0))
+			_trim(1.27, s * 0.9, s * 0.82, team_glow)
 			for i in 3:
 				var z := -s * 0.27 + i * s * 0.27
-				var roof := _box(_model_root, Vector3(s * 0.88, 0.08, s * 0.3), dark, Vector3(0, 1.5, z))
-				roof.rotation.x = -0.45
-				_box(_model_root, Vector3(s * 0.86, 0.22, 0.03), Mats.emissive(Art.AMBER, 1.0), Vector3(0, 1.48, z - s * 0.12), true)
-			_box(_model_root, Vector3(1.3, 0.8, 0.04), Mats.emissive(Color(1.0, 0.45, 0.1), 1.6), Vector3(0, 0.6, s * 0.405), true)
-			_cyl(_model_root, 0.14, 0.18, 1.6, brass, Vector3(s * 0.32, 2.0, -s * 0.28))
-			_cyl(_model_root, 0.14, 0.18, 1.3, brass, Vector3(s * 0.1, 1.85, -s * 0.3))
-			var gear := _cyl(_model_root, 0.45, 0.45, 0.08, brass, Vector3(-s * 0.445, 1.0, 0.2), Vector3(0, 0, PI / 2), 10)
+				var tooth := _box(_model_root, Vector3(s * 0.9, 0.06, s * 0.3), roof, Vector3(0, 1.42, z))
+				tooth.rotation.x = -0.5
+				_box(_model_root, Vector3(s * 0.88, 0.26, 0.03), Mats.emissive(Art.AMBER, 1.4), Vector3(0, 1.42, z - s * 0.13), true)
+			_box(_model_root, Vector3(1.3, 0.85, 0.05), Mats.emissive(Color(1.0, 0.45, 0.1), 2.0), Vector3(0, 0.6, s * 0.415), true)
+			_box(_model_root, Vector3(1.4, 0.06, 0.06), team_glow, Vector3(0, 1.06, s * 0.42), true)
+			_stack(Vector3(s * 0.3, 1.27, -s * 0.28), 0.17, 1.5, brass, iron)
+			_stack(Vector3(s * 0.08, 1.27, -s * 0.3), 0.14, 1.15, brass, iron)
+			# gantry crane
+			_box(_model_root, Vector3(0.08, 1.7, 0.08), brass_d, Vector3(-s * 0.42, 0.95, s * 0.36))
+			_box(_model_root, Vector3(0.08, 1.7, 0.08), brass_d, Vector3(-s * 0.42, 0.95, -s * 0.36))
+			_box(_model_root, Vector3(0.1, 0.1, s * 0.8), brass, Vector3(-s * 0.42, 1.8, 0))
+			_box(_model_root, Vector3(0.03, 0.5, 0.03), iron, Vector3(-s * 0.42, 1.5, 0.1))
+			var gear := _cyl(_model_root, 0.42, 0.42, 0.08, brass, Vector3(s * 0.455, 0.8, 0.2), Vector3(0, 0, PI / 2), 10)
 			gear.name = "gear"
-			_box(_model_root, Vector3(0.04, 0.04, s * 0.8), team_glow, Vector3(s * 0.44, 1.38, 0), true)
+			_pipe(-s * 0.4, s * 0.4, 0.35, s * 0.42, 0.06, brass)
+			if hack:
+				_sign(Vector3(-0.85, 1.0, s * 0.415), Vector2(0.55, 0.22), acc)
 		_:
 			height = 1.5
-			_box(_model_root, Vector3(s * 0.8, 1.2, s * 0.8), dark, Vector3(0, 0.7, 0))
-	# construction scaffold (neon wireframe)
+			_box(_model_root, Vector3(s * 0.8, 1.2, s * 0.8), wall, Vector3(0, 0.7, 0))
+	# construction scaffold (amber neon wireframe) — model rises with progress
 	_scaffold = Node3D.new()
 	add_child(_scaffold)
-	var wire := Mats.glow(Art.AMBER, 1.5)
+	var wire := Mats.glow(Art.AMBER, 1.8)
 	for cx in [-1, 1]:
 		for cz in [-1, 1]:
-			_box(_scaffold, Vector3(0.05, height, 0.05), wire, Vector3(cx * s * 0.45, height * 0.5, cz * s * 0.45), true)
+			_box(_scaffold, Vector3(0.06, height, 0.06), wire, Vector3(cx * s * 0.47, height * 0.5, cz * s * 0.47), true)
 	for y in [height * 0.33, height * 0.66, height]:
-		_box(_scaffold, Vector3(s * 0.9, 0.04, 0.04), wire, Vector3(0, y, s * 0.45), true)
-		_box(_scaffold, Vector3(s * 0.9, 0.04, 0.04), wire, Vector3(0, y, -s * 0.45), true)
-		_box(_scaffold, Vector3(0.04, 0.04, s * 0.9), wire, Vector3(s * 0.45, y, 0), true)
-		_box(_scaffold, Vector3(0.04, 0.04, s * 0.9), wire, Vector3(-s * 0.45, y, 0), true)
+		_box(_scaffold, Vector3(s * 0.94, 0.04, 0.04), wire, Vector3(0, y, s * 0.47), true)
+		_box(_scaffold, Vector3(s * 0.94, 0.04, 0.04), wire, Vector3(0, y, -s * 0.47), true)
+		_box(_scaffold, Vector3(0.04, 0.04, s * 0.94), wire, Vector3(s * 0.47, y, 0), true)
+		_box(_scaffold, Vector3(0.04, 0.04, s * 0.94), wire, Vector3(-s * 0.47, y, 0), true)
+	var bp := _box(_scaffold, Vector3(s * 0.94, 0.03, s * 0.94), Mats.additive(Color(1.0, 0.6, 0.2, 0.35)), Vector3(0, 0.1, 0), true)
+	bp.name = "buildplane"
 	_scaffold.visible = false
 
 func _sign(pos: Vector3, size: Vector2, mat: Material) -> void:

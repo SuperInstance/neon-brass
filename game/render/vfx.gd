@@ -5,7 +5,10 @@ extends Node3D
 
 signal shake(amount: float)
 
-const MAX_LIGHTS := 6
+## Camera focus (tiles) so shake falls off with distance from what we're looking at.
+var focus := Vector3.ZERO
+
+const MAX_LIGHTS := 12
 var _lights_live := 0
 var _quad: QuadMesh
 var _spark_mesh: QuadMesh
@@ -78,15 +81,24 @@ func bolt(a: Vector3, b: Vector3, color: Color, style: String = "laser") -> void
 	var f := _fx(a, maxf(0.05, dist / speed))
 	var core := MeshInstance3D.new()
 	var box := BoxMesh.new()
-	var thick := 0.05 if style == "laser" else (0.14 if style == "shell" else 0.08)
-	var length := 0.7 if style == "laser" else (0.35 if style == "shell" else 0.5)
+	var thick := 0.08 if style == "laser" else (0.17 if style == "shell" else 0.1)
+	var length := 1.1 if style == "laser" else (0.45 if style == "shell" else 0.8)
 	box.size = Vector3(length, thick, thick)
 	core.mesh = box
-	var hot := color.lerp(Color.WHITE, 0.55)
-	core.material_override = Mats.glow(hot, 2.5)
+	var hot := color.lerp(Color.WHITE, 0.6)
+	core.material_override = Mats.glow(hot, 4.0)
 	core.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	f.add_child(core)
-	var halo := _billboard(f, Color(color.r, color.g, color.b, 0.9), 0.55 if style != "shell" else 0.9)
+	# additive trail streak behind the bolt
+	var trail := MeshInstance3D.new()
+	var tb := BoxMesh.new()
+	tb.size = Vector3(length * 2.2, thick * 2.2, thick * 2.2)
+	trail.mesh = tb
+	trail.material_override = Mats.additive(Color(color.r, color.g, color.b, 0.35))
+	trail.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	core.add_child(trail)
+	trail.position = Vector3(-length * 0.9, 0, 0)
+	var halo := _billboard(f, Color(color.r, color.g, color.b, 1.0), 0.75 if style != "shell" else 1.1)
 	var dir := (b - a).normalized()
 	if dir.length() > 0.01:
 		core.look_at_from_position(Vector3.ZERO, dir if absf(dir.y) < 0.99 else Vector3.FORWARD, Vector3.UP)
@@ -101,15 +113,28 @@ func bolt(a: Vector3, b: Vector3, color: Color, style: String = "laser") -> void
 		impact(b, color, 0.6 if style != "shell" else 1.0)
 
 func muzzle(pos: Vector3, color: Color, size: float = 0.5) -> void:
-	var f := _fx(pos, 0.09)
-	var b := _billboard(f, color.lerp(Color.WHITE, 0.4), size)
-	var l := _flash_light(f, color, 2.5 * size, 3.0 + size * 2.0)
+	var f := _fx(pos, 0.1)
+	var b := _billboard(f, color.lerp(Color.WHITE, 0.5), size * 1.3)
+	var tex := Art.texture("vfx.muzzle_flash_soft")
+	var sp: Sprite3D = null
+	if tex:
+		sp = Sprite3D.new()
+		sp.texture = tex
+		sp.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		sp.shaded = false
+		sp.modulate = color.lerp(Color.WHITE, 0.4) * 1.6
+		sp.pixel_size = size * 1.6 / float(maxi(1, tex.get_width()))
+		sp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		f.add_child(sp)
+	var l := _flash_light(f, color, 4.0 * size, 3.5 + size * 3.0)
 	f.on_update = func(_n: Fx, k: float, _d: float) -> void:
-		b.scale = Vector3.ONE * size * (1.0 + k * 0.8)
+		b.scale = Vector3.ONE * size * 1.3 * (1.0 + k * 0.8)
 		var m: StandardMaterial3D = b.material_override
 		m.albedo_color.a = 1.0 - k
+		if sp:
+			sp.modulate.a = 1.0 - k
 		if l:
-			l.light_energy = 2.5 * size * (1.0 - k)
+			l.light_energy = 4.0 * size * (1.0 - k)
 
 func impact(pos: Vector3, color: Color, size: float = 0.6) -> void:
 	sparks(pos, color, int(8 * size * quality) + 2, 3.5 * size)
@@ -173,6 +198,88 @@ func flipbook(id: String, pos: Vector3, size: float, life: float, additive := tr
 		sp.texture = frames[mini(frames.size() - 1, int(k * frames.size()))]
 		sp.modulate.a = tint.a * (1.0 - maxf(0.0, k - 0.7) / 0.3)
 
+## Flipbook lying on the street (top-down asset art such as vfx.explosion).
+func ground_flipbook(id: String, pos: Vector3, size: float, life: float) -> void:
+	var frames := Art.frame_textures(id)
+	if frames.is_empty():
+		var t := Art.texture(id)
+		if t == null:
+			return
+		frames = [t]
+	var f := _fx(pos + Vector3(0, 0.05, 0), life)
+	var sp := Sprite3D.new()
+	sp.texture = frames[0]
+	sp.axis = Vector3.AXIS_Y
+	sp.shaded = false
+	sp.pixel_size = size / float(maxi(1, frames[0].get_width()))
+	sp.rotation.y = randf() * TAU
+	sp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	f.add_child(sp)
+	f.on_update = func(_n: Fx, k: float, _d: float) -> void:
+		sp.texture = frames[mini(frames.size() - 1, int(k * frames.size()))]
+		sp.modulate.a = 1.0 - maxf(0.0, k - 0.6) / 0.4
+
+## Unit death: small blast + team-coloured burst + debris; tanks leave a burning wreck.
+func death(pos: Vector3, unit_type: String, team: Color) -> void:
+	match unit_type:
+		"tank":
+			explosion(pos, 1.5, team)
+			burn(pos, 1.0, 3.5)
+		"hq", "barracks", "factory":
+			explosion(pos, 2.6, team)
+			burn(pos + Vector3(0.6, 0, -0.4), 1.6, 6.0)
+			burn(pos + Vector3(-0.7, 0, 0.5), 1.2, 5.0)
+		_:
+			explosion(pos, 0.6, team)
+			pulse(pos, team, 1.2, 0.45)
+			var deb := Art.texture("vfx.debris")
+			if deb:
+				ground_flipbook("vfx.debris", pos, 1.2, 1.6)
+
+## Flickering fire billboard (vfx.fire) with a light, then smoke.
+func burn(pos: Vector3, size: float, life: float) -> void:
+	var tex := Art.texture("vfx.fire")
+	var f := _fx(pos + Vector3(0, 0.35 * size, 0), life)
+	var sp: Sprite3D = null
+	if tex:
+		sp = Sprite3D.new()
+		sp.texture = tex
+		sp.billboard = BaseMaterial3D.BILLBOARD_FIXED_Y
+		sp.shaded = false
+		sp.modulate = Color(1.0, 0.6, 0.25, 0.95)
+		sp.pixel_size = size * 1.1 / float(maxi(1, tex.get_width()))
+		sp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		f.add_child(sp)
+	var l := _flash_light(f, Color(1.0, 0.5, 0.2), 1.5 * size, 3.0 + 2.0 * size)
+	f.on_update = func(n: Fx, k: float, _d: float) -> void:
+		var fl := 0.8 + 0.2 * sin(n.age * 23.0) * sin(n.age * 7.0)
+		if sp:
+			sp.modulate.a = 0.95 * (1.0 - k * k) * fl
+			sp.scale = Vector3.ONE * (0.9 + 0.15 * fl)
+		if l:
+			l.light_energy = 1.5 * size * (1.0 - k) * fl
+	smoke(pos, size * 0.8)
+
+## One rising puff of steam from the ASSETS flipbook (vfx.steam); soft dot fallback.
+func steam_puff(pos: Vector3, size: float = 0.9) -> void:
+	var frames := Art.frame_textures("vfx.steam")
+	var f := _fx(pos, 1.6)
+	var sp := Sprite3D.new()
+	sp.texture = frames[0] if not frames.is_empty() else Mats.soft_dot_texture()
+	sp.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	sp.shaded = false
+	sp.modulate = Color(0.85, 0.88, 0.95, 0.0)
+	sp.pixel_size = size / float(maxi(1, sp.texture.get_width()))
+	sp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	f.add_child(sp)
+	var drift := Vector3(randf_range(-0.2, 0.2), 0, randf_range(-0.2, 0.2))
+	f.on_update = func(n: Fx, k: float, d: float) -> void:
+		if not frames.is_empty():
+			sp.texture = frames[mini(frames.size() - 1, int(k * frames.size()))]
+		sp.modulate.a = 0.45 * sin(k * PI)
+		sp.scale = Vector3.ONE * (0.7 + k * 1.2)
+		n.position += (Vector3(0, 0.9, 0) + drift) * d
+
 ## Burn mark left on the street; fades slowly.
 func scorch(pos: Vector3, size: float) -> void:
 	var texs := Art.textures("vfx.scorch")
@@ -197,7 +304,7 @@ func explosion(pos: Vector3, size: float = 1.0, tint: Color = Color(1.0, 0.55, 0
 	var fire := _billboard(f, Color(1.0, 0.75, 0.35, 1.0), size)
 	var core := _billboard(f, Color(1.0, 0.95, 0.8, 1.0), size * 0.5)
 	var neon := _billboard(f, Color(tint.r, tint.g, tint.b, 0.8), size * 1.4)
-	var l := _flash_light(f, Color(1.0, 0.6, 0.25), 5.0 * size, 5.0 + 4.0 * size)
+	var l := _flash_light(f, Color(1.0, 0.6, 0.25), 7.0 * size, 6.0 + 5.0 * size)
 	# shockwave ring
 	var ring := MeshInstance3D.new()
 	var tm := TorusMesh.new()
@@ -227,13 +334,16 @@ func explosion(pos: Vector3, size: float = 1.0, tint: Color = Color(1.0, 0.55, 0
 		ring.scale = Vector3(rs, 0.25, rs)
 		rm.albedo_color.a = (1.0 - k) * (1.0 - k) * 0.7
 		if l:
-			l.light_energy = 5.0 * size * (1.0 - k) * (1.0 - k)
-	flipbook("vfx.fireball", pos + Vector3(0, 0.5 * size, 0), 1.8 * size, 0.6 + 0.2 * size, false, Color(1, 1, 1, 0.95))
+			l.light_energy = 7.0 * size * (1.0 - k) * (1.0 - k)
+	flipbook("vfx.fireball", pos + Vector3(0, 0.5 * size, 0), 2.0 * size, 0.6 + 0.2 * size, false, Color(1, 1, 1, 0.95))
+	flipbook("vfx.flash", pos + Vector3(0, 0.6 * size, 0), 2.4 * size, 0.25, true, Color(1.0, 0.9, 0.7, 0.9))
+	ground_flipbook("vfx.explosion", pos, 2.2 * size, 0.5 + 0.15 * size)
 	scorch(pos, size)
 	sparks(pos + Vector3(0, 0.3, 0), Color(1.0, 0.6, 0.2), int(28 * size * quality) + 4, 6.0 * size)
 	sparks(pos + Vector3(0, 0.3, 0), tint, int(10 * size * quality) + 2, 4.0 * size)
 	smoke(pos, size)
-	shake.emit(0.25 * size)
+	var d := Vector2(pos.x - focus.x, pos.z - focus.z).length()
+	shake.emit(0.3 * size * clampf(1.2 - d / 28.0, 0.0, 1.0))
 
 func smoke(pos: Vector3, size: float = 1.0) -> void:
 	var p := CPUParticles3D.new()

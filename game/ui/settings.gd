@@ -23,4 +23,4 @@ static func apply() -> void:
 	for bus in ["Master", "Music", "SFX", "Ambience"]:
 		if _c().has_section_key("audio", bus):
 			AudioManager.set_volume(bus, float(_c().get_value("audio", bus)))
-	Art.use_unit_sprites = bool(get_value("render", "unit_sprites", true))
+	Art.use_unit_sprites = bool(get_value("render", "unit_sprites_v2", false))

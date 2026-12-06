@@ -87,8 +87,20 @@ static func pop(id: String, faction: String) -> int:
 	return int(DEFAULT_POP.get(id, 1))
 
 
+## False only when the data says the unit deals no damage (e.g. workers with "dmg": 0).
+static func can_attack(id: String, faction: String) -> bool:
+	var e := _entry(id, faction)
+	for k in ["dmg", "damage", "attack"]:
+		var v: Variant = e.get(k, null)
+		if typeof(v) in [TYPE_INT, TYPE_FLOAT]:
+			return float(v) > 0.0
+	return true
+
+
 static func footprint(id: String, faction: String = "hackers") -> Vector2i:
 	var e := _entry(id, faction)
+	if e.has("w") and e.has("h"):
+		return Vector2i(int(e.w), int(e.h))
 	for k in ["footprint", "size"]:
 		var f: Variant = e.get(k, null)
 		if typeof(f) == TYPE_ARRAY and f.size() >= 2:

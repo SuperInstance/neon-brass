@@ -85,6 +85,8 @@ func chat(messages: Array, tools: Array, opts: Dictionary = {}) -> Dictionary:
 		payload["reasoning_effort"] = extra.reasoning_effort
 	if backend == "llama_server":
 		payload["reasoning_format"] = String(extra.get("reasoning_format", "auto"))
+	if backend in ["llama_server", "mlx"] and extra.get("think", null) == false:
+		payload["chat_template_kwargs"] = {"enable_thinking": false}
 	var st := {"thinking": "", "content": "", "usage": {}, "sse": false}
 	var acc: Dictionary = {}  # tool call index -> {name, args}
 	var on_thinking: Callable = opts.get("on_thinking", Callable())
