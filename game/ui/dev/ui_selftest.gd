@@ -155,7 +155,12 @@ func _run() -> void:
 	checks["right_click_gather"] = submitted.any(func(s): return s.cmd.tool == "gather" and s.r.get("ok", false))
 	# 3) control group: ctrl+1, deselect, 1 recalls
 	await _key(KEY_1, true)
-	var empty := g.world.cam.tile_to_screen(g.world.cam.focus_tile() + Vector2(-5, -3))
+	var empty := Vector2(300, 500)
+	for off in [Vector2(-5, -3), Vector2(-6, 2), Vector2(4, 4), Vector2(-3, 5), Vector2(6, -2)]:
+		var sp: Vector2 = g.world.cam.tile_to_screen(g.world.cam.focus_tile() + off)
+		if sp.x > 20 and sp.x < 1150 and sp.y > 60 and sp.y < 640 and g.world.entity_at_screen(sp) < 0:
+			empty = sp
+			break
 	await _click(empty)
 	var cleared := g.selection.is_empty()
 	await _key(KEY_1)

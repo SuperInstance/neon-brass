@@ -114,7 +114,7 @@ func bolt(a: Vector3, b: Vector3, color: Color, style: String = "laser") -> void
 
 func muzzle(pos: Vector3, color: Color, size: float = 0.5) -> void:
 	var f := _fx(pos, 0.1)
-	var b := _billboard(f, color.lerp(Color.WHITE, 0.5), size * 1.3)
+	var b := _billboard(f, color.lerp(Color.WHITE, 0.2), size * 1.3)
 	var tex := Art.texture("vfx.muzzle_flash_soft")
 	var sp: Sprite3D = null
 	if tex:
@@ -122,11 +122,11 @@ func muzzle(pos: Vector3, color: Color, size: float = 0.5) -> void:
 		sp.texture = tex
 		sp.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 		sp.shaded = false
-		sp.modulate = color.lerp(Color.WHITE, 0.4) * 1.6
+		sp.modulate = color.lerp(Color.WHITE, 0.15) * 1.5
 		sp.pixel_size = size * 1.6 / float(maxi(1, tex.get_width()))
 		sp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		f.add_child(sp)
-	var l := _flash_light(f, color, 4.0 * size, 3.5 + size * 3.0)
+	var l := _flash_light(f, color, 2.6 * size, 3.0 + size * 2.5)
 	f.on_update = func(_n: Fx, k: float, _d: float) -> void:
 		b.scale = Vector3.ONE * size * 1.3 * (1.0 + k * 0.8)
 		var m: StandardMaterial3D = b.material_override
@@ -134,7 +134,7 @@ func muzzle(pos: Vector3, color: Color, size: float = 0.5) -> void:
 		if sp:
 			sp.modulate.a = 1.0 - k
 		if l:
-			l.light_energy = 4.0 * size * (1.0 - k)
+			l.light_energy = 2.6 * size * (1.0 - k)
 
 func impact(pos: Vector3, color: Color, size: float = 0.6) -> void:
 	sparks(pos, color, int(8 * size * quality) + 2, 3.5 * size)

@@ -11,6 +11,7 @@ extends Node
 ##   --replay=<replay.json>    rendered replay playback (thinking from the sidecar)
 ##   --seed= --p0= --p1= --f0= --f1= --speed=   overrides (same syntax as runner/cli.gd)
 ##   --ui-selftest[=<png>]    DEV: drive the UI with synthetic input, print pass/fail JSON
+##   --playtest=<dir> [--playtest-speed=4]   DEV: play a full match through the UI, screenshots + JSON
 ##   --screenshot=<png> [--shot-after=<sec>] [--cam=x,y[,dist]]  save a frame and quit (verification)
 ##   --movie                   video capture mode for --replay / --spectate (see docs/video.md):
 ##        [--movie-cam=follow|overview|x,y[,dist]] [--movie-speed=4] [--movie-duration=<sec>]
@@ -62,6 +63,11 @@ func _ready() -> void:
 			"hud": str(opts.get("movie-hud", "cinematic"))})
 	if opts.has("debug") and _screen is GameScreen:
 		(_screen as GameScreen).hud.toggle_debug()
+	if opts.has("playtest") and _screen is GameScreen:
+		var pt: Node = load("res://ui/dev/playtest.gd").new()
+		pt.out_dir = str(opts.playtest) if str(opts.playtest) != "true" else ""
+		pt.speed = float(opts.get("playtest-speed", 4.0))
+		add_child(pt)
 	if opts.has("ui-selftest"):
 		var t: Node = load("res://ui/dev/ui_selftest.gd").new()
 		if str(opts["ui-selftest"]) != "true":

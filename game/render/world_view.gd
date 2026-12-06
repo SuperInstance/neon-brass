@@ -589,21 +589,43 @@ func play_events(events: Array, sim_speed: float = 1.0) -> void:
 				cam.add_shake(1.0)
 
 # ------------------------------------------------------------------ picking
+## Picking: units / brass by a screen radius around their body, buildings by their projected
+## box. A click near a unit's centre beats the building behind it; elsewhere on the building
+## the building wins (so a unit parked at a door doesn't steal clicks on the building).
 func entity_at_screen(sp: Vector2) -> int:
 	var best := -1
-	var bd := 1e9
+	var best_s := 1e9
 	for id in visuals:
 		var v: EntityVisual = visuals[id]
-		if v.last_known:
+		if v.last_known or cam.camera.is_position_behind(v.global_position):
 			continue
-		var c := cam.camera.unproject_position(v.global_position + Vector3(0, v.height * 0.4, 0))
-		if cam.camera.is_position_behind(v.global_position):
-			continue
-		var r := 18.0 * v.footprint * 22.0 / maxf(cam.dist, 1.0)
-		r = maxf(r, 14.0)
-		var d := c.distance_to(sp)
-		if d < r and d < bd:
-			bd = d
+		var gp := v.global_position
+		var score := 1e9
+		if v.kind == "building":
+			var h := maxf(v.height, 0.5)
+			var half := v.footprint * 0.5
+			# silhouette of the footprint box = convex hull of its 8 projected corners
+			var pts := PackedVector2Array()
+			for cx in [-half, half]:
+				for cz in [-half, half]:
+					for cy in [0.0, h]:
+						pts.append(cam.camera.unproject_position(gp + Vector3(cx, cy, cz)))
+			var hull := Geometry2D.convex_hull(pts)
+			if Geometry2D.is_point_in_polygon(sp, hull):
+				var rect := Rect2(pts[0], Vector2.ZERO)
+				for q in pts:
+					rect = rect.expand(q)
+				var d := sp.distance_to(rect.get_center()) / maxf(rect.size.length() * 0.5, 1.0)
+				score = 0.6 + 0.4 * d
+		else:
+			var c := cam.camera.unproject_position(gp + Vector3(0, v.height * 0.4, 0))
+			var ppt := cam.camera.unproject_position(gp).distance_to(cam.camera.unproject_position(gp + Vector3(1, 0, 0)))
+			var r := maxf(14.0, ppt * maxf(v.footprint, 0.8) * 0.7)
+			var d := c.distance_to(sp)
+			if d < r:
+				score = d / r
+		if score < best_s:
+			best_s = score
 			best = id
 	return best
 
