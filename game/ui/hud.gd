@@ -32,6 +32,21 @@ var _cmd_panel: PanelContainer
 var _top_buttons: Array = []
 var cinematic := false
 
+const HELP_ROWS := [
+	["L-click", "select", "drag", "box select (Shift adds)"],
+	["R-click", "move / attack / gather", "dbl-click", "all of that type on screen"],
+	["A", "attack-move, then click", "S", "stop"],
+	["B / F", "build barracks / factory", "Q", "train (building selected)"],
+	["R", "set rally point", "H", "hijack (Hacker infantry)"],
+	["Ctrl+0-9", "set group", "0-9", "recall (twice: jump)"],
+	[".", "next idle worker", "Home", "jump to HQ"],
+	["Space", "jump to last alert", "Alt", "show all health bars"],
+	["WASD/arrows", "pan (edge / middle-drag)", "wheel", "zoom"],
+	["minimap", "click: jump, R-click: move", "Tab", "thinking panels"],
+	["P", "pause", "+ / -", "game speed"],
+	["C", "spectate: follow action", "F2", "spectate: vision"],
+]
+
 func build(world: WorldView, spectate: bool) -> void:
 	layer = 5
 	root = Control.new()
@@ -262,6 +277,9 @@ func _build_side() -> void:
 	thinking.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_think_scroll.add_child(thinking)
 
+func thinking_visible() -> bool:
+	return _think_scroll.visible and not thinking.cards.is_empty()
+
 func toggle_thinking() -> void:
 	_think_scroll.visible = not _think_scroll.visible
 
@@ -302,27 +320,32 @@ func _build_overlays() -> void:
 	_paused_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_paused_label.visible = false
 	root.add_child(_paused_label)
-	_help = _center_panel(560, 520)
+	_help = _center_panel(640, 430)
 	var hv := VBoxContainer.new()
+	hv.add_theme_constant_override("separation", 8)
 	_help.add_child(hv)
-	hv.add_child(UiTheme.neon_label("CONTROLS", 24, Art.CYAN))
-	var txt := RichTextLabel.new()
-	txt.bbcode_enabled = true
-	txt.custom_minimum_size = Vector2(520, 430)
-	txt.add_theme_font_size_override("normal_font_size", 14)
-	txt.text = """[color=#ffb347]Camera[/color]  Arrows / WASD*, screen edge, middle-drag, wheel zoom, minimap click
-[color=#ffb347]Select[/color]  Left-click, drag box, Shift add, double-click = all of type on screen
-[color=#ffb347]Command[/color]  Right-click: move / attack / gather / rally
-[color=#ffb347]A[/color] attack-move (then click)   [color=#ffb347]S[/color] stop   [color=#ffb347]H[/color] hijack (Hacker infantry)
-[color=#ffb347]B[/color] build barracks   [color=#ffb347]F[/color] build factory  (worker selected, Shift = keep placing)
-[color=#ffb347]Q[/color] train (building selected)   [color=#ffb347]R[/color] set rally
-[color=#ffb347]Ctrl+0-9[/color] set group   [color=#ffb347]0-9[/color] recall (twice = jump)
-[color=#ffb347].[/color] idle worker   [color=#ffb347]Home[/color] jump to HQ   [color=#ffb347]Space[/color] last alert
-[color=#ffb347]P[/color] pause   [color=#ffb347]+ / -[/color] speed   [color=#ffb347]Tab[/color] thinking panels   [color=#ffb347]Alt[/color] all health bars
-[color=#ffb347]F2[/color] vision: all / P1 / P2 (spectate)   [color=#ffb347]Esc[/color] cancel / menu
-
-* A and S act as hotkeys while units are selected; arrows always pan."""
-	hv.add_child(txt)
+	var hh := HBoxContainer.new()
+	hh.add_child(UiTheme.neon_label("CONTROLS", 22, Art.CYAN))
+	var hint := UiTheme.label("   F1 / Esc to close", 12, Art.TEXT_DIM)
+	hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hh.add_child(hint)
+	hv.add_child(hh)
+	var grid := GridContainer.new()
+	grid.columns = 4
+	grid.add_theme_constant_override("h_separation", 14)
+	grid.add_theme_constant_override("v_separation", 5)
+	hv.add_child(grid)
+	for row in HELP_ROWS:
+		for i in 2:
+			var k := UiTheme.label(str(row[i * 2]), 13, Art.AMBER)
+			k.custom_minimum_size = Vector2(88, 0)
+			k.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+			grid.add_child(k)
+			var d := UiTheme.label(str(row[i * 2 + 1]), 13, Art.TEXT)
+			d.custom_minimum_size = Vector2(196, 0)
+			grid.add_child(d)
+	var tip := UiTheme.label("Workers: B barracks / F factory, then click a lit spot (Shift keeps placing).\nBuildings: Q trains, right-click sets rally. Pending orders (A, R) also accept a minimap click.", 12, Art.TEXT_DIM)
+	hv.add_child(tip)
 	hv.add_child(UiTheme.button("Close", func(): _help.visible = false))
 	_menu = _center_panel(320, 260)
 	var mv := VBoxContainer.new()

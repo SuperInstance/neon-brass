@@ -138,6 +138,16 @@ func _cost(id: String) -> int:
 ## Results of submit() are not reported back to controllers, so learn from the next
 ## observation: a train issued into an empty queue that is still empty means we could
 ## not afford it -> raise our cost estimate above the brass we had.
+## Round to 0.1 tile from this player's side of the map. Plain snappedf rounds .x5 ties up for
+## both players, which is a consistent 0.05-tile shift in opposite directions on a mirrored map.
+func _snap(v: float, size: int) -> float:
+	# rounded in player-relative coordinates; the tiny bias resolves exact .x5 ties (common for
+	# centroids of 0.1-rounded positions) the same way whichever side the float noise fell on
+	if player == 1:
+		return float(size) - snappedf(float(size) - v + 0.0001, 0.1)
+	return snappedf(v + 0.0001, 0.1)
+
+
 func _learn_costs(buildings: Array, tick: int) -> void:
 	for b in buildings:
 		var bid := int(b.id)
@@ -259,7 +269,7 @@ func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:
 		var tgt: Dictionary = threats[0]
 		var tp := _v(tgt)
 		if not army.is_empty():
-			cmds.append({"tool": "attack_move", "units": _ids(army), "x": snappedf(tp.x, 0.1), "y": snappedf(tp.y, 0.1)})
+			cmds.append({"tool": "attack_move", "units": _ids(army), "x": _snap(tp.x, mw), "y": _snap(tp.y, mh)})
 			why.append("defend: %d enemies near base -> army to (%d,%d)" % [threats.size(), tp.x, tp.y])
 			if _attack_active and army.size() < _wave_size:
 				_attack_active = false
@@ -370,7 +380,7 @@ func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:
 	if not hq.is_empty() and not _rallied.has(int(hq.id)) and not nodes.is_empty():
 		var n0 := _pick_node(nodes, home, {})
 		var np := _v(_find(nodes, n0))
-		cmds.append({"tool": "set_rally", "building": int(hq.id), "x": snappedf(np.x, 0.1), "y": snappedf(np.y, 0.1), "node": n0})
+		cmds.append({"tool": "set_rally", "building": int(hq.id), "x": _snap(np.x, mw), "y": _snap(np.y, mh), "node": n0})
 		_rallied[int(hq.id)] = true
 
 	# --- 4. Production --------------------------------------------------------
@@ -381,7 +391,7 @@ func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:
 		if unit_t == "":
 			continue
 		if not _rallied.has(int(b.id)):
-			cmds.append({"tool": "set_rally", "building": int(b.id), "x": snappedf(staging.x, 0.1), "y": snappedf(staging.y, 0.1)})
+			cmds.append({"tool": "set_rally", "building": int(b.id), "x": _snap(staging.x, mw), "y": _snap(staging.y, mh)})
 			_rallied[int(b.id)] = true
 		var depth := int(P.queue_depth) + (2 if brass >= 600 and level != "easy" else 0)
 		if _queue_len(b) < depth and pop + _Rules.pop(unit_t, faction) <= pop_cap \
@@ -419,7 +429,7 @@ func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:
 			if near_rally >= int(ceil(army.size() * 0.8)):
 				_regroup_until = -1
 			elif tick - _last_attack_order >= int(P.reissue):
-				cmds.append({"tool": "move", "units": _ids(army), "x": snappedf(fwd_rally.x, 0.1), "y": snappedf(fwd_rally.y, 0.1)})
+				cmds.append({"tool": "move", "units": _ids(army), "x": _snap(fwd_rally.x, mw), "y": _snap(fwd_rally.y, mh)})
 				_last_attack_order = tick
 				why.append("regroup %d/%d at (%d,%d)" % [near_rally, army.size(), fwd_rally.x, fwd_rally.y])
 		if _attack_active and tick >= _regroup_until:
@@ -429,7 +439,7 @@ func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:
 			if outnumbered or (army.size() < max(2, int(ceil(_wave_size * float(P.retreat_frac)))) and near_enemies.size() > army.size()):
 				_attack_active = false
 				_wave_size += int(P.wave_growth)
-				cmds.append({"tool": "move", "units": _ids(army), "x": snappedf(staging.x, 0.1), "y": snappedf(staging.y, 0.1)})
+				cmds.append({"tool": "move", "units": _ids(army), "x": _snap(staging.x, mw), "y": _snap(staging.y, mh)})
 				why.append("retreat: army %d vs %d" % [army.size(), near_enemies.size()])
 			elif army.is_empty():
 				_attack_active = false
@@ -459,9 +469,9 @@ func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:
 						var front: Array = army.filter(func(u): return _v(u).distance_to(army_c) <= 6.0)
 						var lag: Array = army.filter(func(u): return _v(u).distance_to(army_c) > 6.0)
 						if not front.is_empty():
-							cmds.append({"tool": "attack_move", "units": _ids(front), "x": snappedf(step_p.x, 0.1), "y": snappedf(step_p.y, 0.1)})
+							cmds.append({"tool": "attack_move", "units": _ids(front), "x": _snap(step_p.x, mw), "y": _snap(step_p.y, mh)})
 						if not lag.is_empty():
-							cmds.append({"tool": "attack_move", "units": _ids(lag), "x": snappedf(army_c.x, 0.1), "y": snappedf(army_c.y, 0.1)})
+							cmds.append({"tool": "attack_move", "units": _ids(lag), "x": _snap(army_c.x, mw), "y": _snap(army_c.y, mh)})
 						why.append("advance %d units (+%d stragglers) -> (%d,%d) toward (%d,%d)" % [front.size(), lag.size(), step_p.x, step_p.y, target.x, target.y])
 					else:
 						cmds.append({"tool": "attack_move", "units": _ids(army), "x": target.x, "y": target.y})
@@ -565,8 +575,9 @@ func _enemy_target(home: Vector2, mw: int, mh: int) -> Vector2i:
 	if not _known_enemy_hq.is_empty():
 		var p := _v(_known_enemy_hq)
 		return Vector2i(int(p.x), int(p.y))
-	var guesses: Array = [Vector2(mw - 1 - home.x, mh - 1 - home.y), Vector2(mw - 1 - home.x, home.y),
-		Vector2(home.x, mh - 1 - home.y), Vector2(mw / 2.0, mh / 2.0)]
+	# home is a point (HQ centre), so its mirror is mw - x.
+	var guesses: Array = [Vector2(mw - home.x, mh - home.y), Vector2(mw - home.x, home.y),
+		Vector2(home.x, mh - home.y), Vector2(mw / 2.0, mh / 2.0)]
 	if _enemy_start.x >= 0.0:  # public map info (obs.map.enemy_start), when the sim gives it
 		guesses.push_front(_enemy_start)
 	for g in guesses:
@@ -617,7 +628,9 @@ func _find_spot(btype: String, home: Vector2, fwd: Vector2, buildings: Array, no
 	for r in [5.0, 6.5, 8.0, 9.5, 11.0]:
 		for a in angles:
 			var p: Vector2 = home + Vector2.from_angle(base_ang + float(a)) * float(r)
-			var tl := Vector2i(int(floor(p.x - fp.x / 2.0)), int(floor(p.y - fp.y / 2.0)))
+			# Round (not floor): floor biases both players toward the same world corner, which is
+			# a one-tile asymmetry under the 180-degree map rotation.
+			var tl := Vector2i(int(round(p.x - fp.x / 2.0)), int(round(p.y - fp.y / 2.0)))
 			if not _spot_ok(tl, fp, buildings, nodes, home, lane_end, mw, mh, terrain):
 				continue
 			if found >= skip:
@@ -633,10 +646,9 @@ func _spot_ok(tl: Vector2i, fp: Vector2i, buildings: Array, nodes: Array, home: 
 	var c := Vector2(tl.x + fp.x / 2.0, tl.y + fp.y / 2.0)
 	for b in buildings:
 		var bfp := _Rules.footprint(String(b.type), faction)
-		# Observation coords may be centre or top-left: keep clear of both readings.
+		# observe() building x,y are centres (docs/sim.md). A second "top-left" reading used to
+		# shift the exclusion zone toward the map centre for P0 only (mirror asymmetry).
 		if c.distance_to(_v(b)) < (fp.x + bfp.x) / 2.0 + 2.5:
-			return false
-		if c.distance_to(_v(b) + Vector2(bfp.x / 2.0, bfp.y / 2.0)) < (fp.x + bfp.x) / 2.0 + 1.5:
 			return false
 	for n in nodes:
 		if c.distance_to(_v(n)) < fp.x / 2.0 + 2.0:

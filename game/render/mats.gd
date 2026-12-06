@@ -85,6 +85,19 @@ static func neon(c: Color, intensity: float = 2.5, flicker: float = 0.0, seed: f
 		_cache[key] = m
 	return _cache[key]
 
+const RIM_SHADER := preload("res://render/shaders/rim.gdshader")
+
+## Team-coloured fresnel outline, used as GeometryInstance3D.material_overlay on units.
+static func rim(c: Color, intensity: float = 2.2) -> ShaderMaterial:
+	var key := "rim%s%.2f" % [c.to_html(), intensity]
+	if not _cache.has(key):
+		var m := ShaderMaterial.new()
+		m.shader = RIM_SHADER
+		m.set_shader_parameter("color", c)
+		m.set_shader_parameter("intensity", intensity)
+		_cache[key] = m
+	return _cache[key]
+
 static func soft_dot_texture() -> Texture2D:
 	if not _cache.has("_softdot"):
 		var g := Gradient.new()

@@ -174,7 +174,7 @@ func _open_settings() -> void:
 	var cb := CheckBox.new()
 	cb.text = "Units drawn with asset sprites (off = procedural 3D models)"
 	cb.button_pressed = Art.use_unit_sprites
-	cb.toggled.connect(func(on): Art.use_unit_sprites = on; Settings.save_value("render", "unit_sprites", on))
+	cb.toggled.connect(func(on): Art.use_unit_sprites = on; Settings.save_value("render", "unit_sprites_v2", on))
 	v.add_child(cb)
 	var rain := CheckBox.new()
 	rain.text = "Rain"

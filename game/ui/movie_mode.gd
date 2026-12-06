@@ -48,6 +48,7 @@ func setup(game: GameScreen, o: Dictionary) -> void:
 		g.hud.set_cinematic(true)
 	if hud_mode == "none":
 		g.hud.visible = false
+	g.set_auto_cam(false, false)   # MovieMode runs its own Director
 	g.set_process_unhandled_input(false)
 	g.set_process_input(false)
 	g.world.cam.edge_scroll = false

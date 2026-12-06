@@ -348,6 +348,9 @@ func test_hijack() -> void:
 	run(s, 5)
 	check(s.submit(0, {"tool": "use_ability", "unit": cut, "ability": "hijack", "target": wk2}).get("error", "ok") == "on_cooldown", "on_cooldown after use")
 	check(s.submit(0, {"tool": "use_ability", "unit": cut, "ability": "overclock", "target": wk2}).get("error", "ok") == "no_ability", "unknown ability -> no_ability")
+	var cut2 := s.debug_spawn(0, "infantry", 18.5, 25.5)
+	run(s, 5)
+	check(s.submit(0, {"tool": "use_ability", "unit": cut2, "ability": "hijack", "target": wk2}).get("error", "ok") == "on_cooldown", "hijack cooldown is shared player-wide")
 	var sinf := s.debug_spawn(1, "infantry", 22.5, 22.5)
 	check(s.submit(1, {"tool": "use_ability", "unit": sinf, "ability": "hijack", "target": cut}).get("error", "ok") == "no_ability", "suits infantry: no_ability")
 
@@ -389,9 +392,23 @@ class Bot:
 	var workers_target := 12
 	var spots_used := {}
 	var max_barracks := 2
+	var later_value := 600
+	var inf_queue := 2
+	var tank_queue := 1
 
-	func _init(player: int) -> void:
+	## variant >= 0 draws a strategy (attack thresholds, worker count, barracks count, unit mix)
+	## from a seeded RNG, so balance sweeps test many "mirror-ish" strategies, not one knife edge.
+	func _init(player: int, variant: int = -1) -> void:
 		p = player
+		if variant >= 0:
+			var r := RandomNumberGenerator.new()
+			r.seed = variant
+			attack_value = 650 + r.randi_range(0, 600)
+			later_value = 400 + r.randi_range(0, 400)
+			workers_target = 10 + r.randi_range(0, 5)
+			max_barracks = 1 + r.randi_range(0, 2)
+			inf_queue = 1 + r.randi_range(0, 1)
+			tank_queue = r.randi_range(0, 1) + (1 if max_barracks == 1 else 0)
 
 	func act(s) -> void:
 		var o: Dictionary = s.observe(p)
@@ -453,14 +470,16 @@ class Bot:
 			if s.submit(p, {"tool": "build", "unit": builder, "building": "factory", "x": spots[0][0], "y": spots[0][1]})["ok"]:
 				brass -= 250
 		# army production
-		for b in barracks:
-			if b["done"] and b["queue"].size() < 2 and brass >= 65:
-				if s.submit(p, {"tool": "train", "building": b["id"], "unit": "infantry"})["ok"]:
-					brass -= 65
+		var ci: int = s.udata["infantry"][o["faction"]]["cost"]
+		var ct: int = s.udata["tank"][o["faction"]]["cost"]
 		for f in factory:
-			if f["done"] and f["queue"].size() < 1 and brass >= 210:
+			if f["done"] and f["queue"].size() < tank_queue and brass >= ct:
 				if s.submit(p, {"tool": "train", "building": f["id"], "unit": "tank"})["ok"]:
-					brass -= 210
+					brass -= ct
+		for b in barracks:
+			if b["done"] and b["queue"].size() < inf_queue and brass >= ci:
+				if s.submit(p, {"tool": "train", "building": b["id"], "unit": "infantry"})["ok"]:
+					brass -= ci
 		# hijack opportunistically
 		for inf in infantry:
 			if inf.get("ability_ready_in", 1) == 0:
@@ -490,12 +509,13 @@ class Bot:
 			s.submit(p, {"tool": "attack_move", "units": home, "x": es[0], "y": es[1]})
 			last_attack = t
 			waves += 1
-			attack_value = 600
+			attack_value = later_value
 
 
-static func play(cfg: Dictionary, max_ticks: int, hashes: Array = []) -> SimScript:
+static func play(cfg: Dictionary, max_ticks: int, hashes: Array = [], vary: bool = false) -> SimScript:
 	var s := SimScript.new(cfg)
-	var bots := [Bot.new(0), Bot.new(1)]
+	var sd := int(cfg.get("seed", 0))
+	var bots := [Bot.new(0, sd * 7919 + 1 if vary else -1), Bot.new(1, sd * 7919 + 2 if vary else -1)]
 	while s.tick < max_ticks and s.winner() == -1:
 		if s.tick % 10 == 0:
 			bots[0].act(s)
@@ -588,7 +608,7 @@ func balance_sweep(seeds: int) -> void:
 		var mins: Array = []
 		for sd in seeds:
 			var cfg := {"seed": 100 + sd, "map": D1, "players": [{"faction": pair[0]}, {"faction": pair[1]}]}
-			var s := play(cfg, 72000)
+			var s := play(cfg, 72000, [], true)
 			var w := s.winner()
 			wins[w if w >= 0 else 2] += 1
 			mins.append(snappedf(s.tick / 1200.0, 0.1))

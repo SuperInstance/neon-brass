@@ -23,15 +23,20 @@ func setup(p_world: WorldView) -> void:
 	for y in map_h:
 		for x in map_w:
 			var c := world._tile(x, y)
-			var col := Color(0.07, 0.08, 0.13)
+			var col := Color(0.3, 0.32, 0.44)          # street
 			if c == "#":
-				col = Color(0.2, 0.17, 0.25)
+				col = Color(0.05, 0.05, 0.09)         # city block
+				# lit edge on blocks next to streets
+				for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+					if world._tile(x + d.x, y + d.y) != "#" and x + d.x >= 0 and y + d.y >= 0 and x + d.x < map_w and y + d.y < map_h:
+						col = Color(0.4, 0.26, 0.5)
 			elif c == "~":
-				col = Color(0.3, 0.22, 0.1)
+				col = Color(0.45, 0.32, 0.12)
 			img.set_pixel(x, y, col)
 	_terrain = ImageTexture.create_from_image(img)
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	clip_contents = true
+	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 
 func ping(tile: Vector2, color: Color) -> void:
 	_pings.append({"pos": tile, "color": color, "t": 0.0})
@@ -54,6 +59,14 @@ func _draw() -> void:
 	var r := Rect2(Vector2.ZERO, size)
 	draw_rect(r, Color(0, 0, 0, 0.9))
 	draw_texture_rect(_terrain, r, false)
+	if world.fog_enabled and world.fog_image():
+		if _fog == null:
+			_fog = ImageTexture.create_from_image(_fog_overlay(world.fog_image()))
+			_fog_ver = world.fog_version
+		elif _fog_ver != world.fog_version:
+			_fog_ver = world.fog_version
+			_fog.update(_fog_overlay(world.fog_image()))
+		draw_texture_rect(_fog, r, false)
 	var s := _scale()
 	for id in world.visuals:
 		var v: EntityVisual = world.visuals[id]
@@ -66,16 +79,9 @@ func _draw() -> void:
 			draw_rect(Rect2(p - half, half * 2.0), col.darkened(0.5) if v.last_known else col)
 			draw_rect(Rect2(p - half, half * 2.0), Color(1, 1, 1, 0.5), false, 1.0)
 		else:
-			var rad := maxf(1.6, s.x * (0.9 if v.type == "tank" else 0.6))
+			var rad := maxf(2.0, s.x * (1.0 if v.type == "tank" else 0.7))
+			draw_circle(p, rad + 0.8, Color(0, 0, 0, 0.7))
 			draw_circle(p, rad, col.lightened(0.5) if v.selected else col)
-	if world.fog_enabled and world.fog_image():
-		if _fog == null:
-			_fog = ImageTexture.create_from_image(_fog_overlay(world.fog_image()))
-			_fog_ver = world.fog_version
-		elif _fog_ver != world.fog_version:
-			_fog_ver = world.fog_version
-			_fog.update(_fog_overlay(world.fog_image()))
-		draw_texture_rect(_fog, r, false)
 	if world.cam:
 		var q := world.cam.view_quad()
 		var pts := PackedVector2Array()
@@ -94,9 +100,22 @@ func _fog_overlay(src: Image) -> Image:
 	var img := Image.create(map_w, map_h, false, Image.FORMAT_RGBA8)
 	for y in map_h:
 		for x in map_w:
+			# visible: clear · explored (remembered): light veil · never seen: dark, with a
+			# bright rim where explored ground meets the unknown so the explored area reads at a glance
 			var v := src.get_pixel(x, y).r
-			var a := 0.0 if v > 0.9 else (0.45 if v > 0.3 else 0.85)
-			img.set_pixel(x, y, Color(0.0, 0.0, 0.02, a))
+			if v > 0.9:
+				img.set_pixel(x, y, Color(0, 0, 0, 0))
+			elif v > 0.3:
+				img.set_pixel(x, y, Color(0.02, 0.05, 0.1, 0.3))
+			else:
+				var edge := false
+				for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+					var nx: int = x + d.x
+					var ny: int = y + d.y
+					if nx >= 0 and ny >= 0 and nx < map_w and ny < map_h and src.get_pixel(nx, ny).r > 0.3:
+						edge = true
+						break
+				img.set_pixel(x, y, Color(0.35, 0.75, 1.0, 0.55) if edge else Color(0.0, 0.0, 0.02, 0.82))
 	return img
 
 func _gui_input(event: InputEvent) -> void:

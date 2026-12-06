@@ -34,10 +34,14 @@ var _drag_start := Vector2.ZERO
 var _mouse_down := false
 var _dragging := false
 var _last_click := 0
+var _last_click_id := -1
 var _last_group := {"slot": -1, "t": 0}
 var _last_alert_pos: Variant = null
 var _cmd_sig := ""
 var _ended := false
+## Spectate: auto-follow action camera (Director); C toggles, manual panning switches to free.
+var director: Director
+var auto_cam := false
 
 func start(p_config: Dictionary, run_args: PackedStringArray = PackedStringArray(["--ui"])) -> void:
 	driver = MatchDriver.new()
@@ -55,7 +59,7 @@ func start_replay(path: String) -> void:
 		_fail(driver.error)
 		return
 	_begin()
-	hud.alert("REPLAY  " + path.get_file(), Art.CYAN, 4.0)
+	hud.set_engine_note("REPLAY · " + path.get_file())
 
 ## Setup failed (bad config, missing replay): tell the user, then return to the menu.
 func _fail(msg: String) -> void:
@@ -96,8 +100,9 @@ func _begin() -> void:
 	add_child(hud)
 	hud.build(world, spectate)
 	hud.action.connect(_on_hud_action)
-	hud.minimap.jump.connect(func(t): world.cam.focus(t))
-	hud.minimap.right_clicked.connect(func(t): _command_ground(t))
+	hud.minimap.jump.connect(_minimap_jump)
+	hud.minimap.right_clicked.connect(func(t): _right_click_tile(t))
+	world.cam.moved.connect(_on_manual_cam)
 	world.cam.key_block = func(): return _has_own_units_selected()
 	driver.events.connect(_on_events)
 	driver.decision.connect(func(p, r): hud.thinking.push(p, r))
@@ -119,11 +124,18 @@ func _begin() -> void:
 	var starts: Array = map.get("starts", [])
 	var focus_p := local_player if local_player >= 0 else 0
 	if focus_p < starts.size():
-		world.cam.focus(Vector2(float(starts[focus_p].x) + 1.5, float(starts[focus_p].y) + 4.0))
+		# own base, centred in the part of the screen the HUD leaves free
+		world.cam.dist = 21.0
+		world.cam._target_dist = 21.0
+		var hq := Vector2(float(starts[focus_p].x), float(starts[focus_p].y))
+		look_at_tile(hq, false)
 	if spectate:
-		world.cam.focus(Vector2(world.W * 0.5, world.H * 0.5 + 4))
-		world.cam._target_dist = 40.0
-		world.cam.dist = 40.0
+		director = Director.new()
+		add_child(director)
+		director.setup(world, "follow")
+		director.free_center = Vector2(590, 350)
+		driver.events.connect(func(evs): director.on_events(evs, int(sim.tick)))
+		set_auto_cam(true, false)
 	hud.set_engine_note("")
 	if local_player >= 0:
 		AudioManager.faction = factions[local_player]
@@ -131,7 +143,38 @@ func _begin() -> void:
 	_update_selection_hud()
 	AudioManager.music("spectate" if spectate else "battle")
 	AudioManager.ambience(["rain", "city_hum", "neon_buzz"])
-	hud.alert("Match start — destroy the enemy HQ", Art.CYAN, 4.0)
+	if not driver.replay_mode:
+		hud.alert("Match start — destroy the enemy HQ", Art.CYAN, 3.0)
+	if not spectate:
+		_start_economy()
+
+## Human player: starting workers go to the nearest brass and the HQ rallies new workers
+## there too (two ordinary §5 commands, so they are traced and replayed like any click).
+func _start_economy() -> void:
+	var hq := -1
+	var workers: Array = []
+	for id in world.visuals:
+		var v: EntityVisual = world.visuals[id]
+		if v.owner_id == local_player and v.type == "hq":
+			hq = id
+		elif v.owner_id == local_player and v.type == "worker":
+			workers.append(id)
+	if hq < 0:
+		return
+	var hp: Vector3 = world.visuals[hq].position
+	var node := -1
+	var bd := 1e9
+	for id in world.visuals:
+		var v: EntityVisual = world.visuals[id]
+		if v.kind == "resource" and v.position.distance_to(hp) < bd:
+			bd = v.position.distance_to(hp)
+			node = id
+	if node < 0:
+		return
+	var np: Vector3 = world.visuals[node].position
+	if not workers.is_empty():
+		driver.submit_human(local_player, {"tool": "gather", "units": workers, "node": node})
+	driver.submit_human(local_player, {"tool": "set_rally", "building": hq, "x": snappedf(np.x, 0.1), "y": snappedf(np.z, 0.1), "node": node})
 
 # ------------------------------------------------------------------ frame
 func _process(delta: float) -> void:
@@ -144,6 +187,8 @@ func _process(delta: float) -> void:
 	hud.overlay.show_all_bars = Input.is_key_pressed(KEY_ALT)
 	hud.overlay.mode_hint = _mode_hint()
 	hud.set_clock(int(sim.tick), driver.speed, driver.paused)
+	if auto_cam and director:
+		director.update(delta, int(sim.tick))
 	_hud_t += delta
 	if _hud_t > 0.2:
 		_hud_t = 0.0
@@ -245,7 +290,7 @@ func _update_resources() -> void:
 		parts.append("[color=#%s]P%d %s[/color]  [color=#ffc25a]◆ %d[/color] brass   [color=#9fe8ff]● %d/%d[/color]" % [c, p + 1, factions[p].capitalize(), int(r.get("brass", 0)), int(r.get("pop", 0)), int(r.get("pop_cap", 40))])
 	hud.set_resources_text("      ".join(parts))
 	if spectate:
-		hud.set_vision_text("vision: " + ("all" if vision < 0 else "P%d" % (vision + 1)) + " [F2]")
+		hud.set_vision_text(("cam: follow [C]" if auto_cam else "cam: free [C]") + "   vision: " + ("all" if vision < 0 else "P%d" % (vision + 1)) + " [F2]")
 
 func _own_building_obs(id: int) -> Dictionary:
 	if local_player < 0 and not spectate:
@@ -319,7 +364,9 @@ func _update_command_card() -> void:
 	var cmds: Array = []
 	var title := "COMMANDS"
 	var mine := _own_selected()
-	var brass := int(driver.obs_cache[local_player].get("resources", {}).get("brass", 0)) if local_player >= 0 else 0
+	var res: Dictionary = driver.obs_cache[local_player].get("resources", {}) if local_player >= 0 else {}
+	var brass := int(res.get("brass", 0))
+	var pop_left := int(res.get("pop_cap", 40)) - int(res.get("pop", 0))   # pop counts queued units too
 	var fac: String = factions[local_player] if local_player >= 0 else ""
 	if not mine.is_empty():
 		var types := {}
@@ -350,7 +397,9 @@ func _update_command_card() -> void:
 			for bt in btypes:
 				for ut in GameData.trains(bt):
 					var c := GameData.cost(ut, fac)
-					cmds.append({"id": "train", "arg": ut, "label": "%s\n%d◆" % [GameData.display_name(ut, fac), c], "hotkey": "Q", "enabled": brass >= c, "tooltip": GameData.blurb(ut)})
+					var pop_full := pop_left < int(GameData.FALLBACK_UNITS.get(ut, {}).get("pop", 1))
+					cmds.append({"id": "train", "arg": ut, "label": "%s\n%d◆" % [GameData.display_name(ut, fac), c], "hotkey": "Q", "enabled": brass >= c and not pop_full,
+						"tooltip": ("Population cap reached" if pop_full else GameData.blurb(ut))})
 			cmds.append({"id": "rally", "label": "Set rally", "hotkey": "R", "tooltip": "Right-click also sets rally"})
 	var sig := str(cmds)
 	if sig != _cmd_sig:
@@ -387,10 +436,13 @@ func _set_selection(ids: Array, sound := true) -> void:
 func _select_click(sp: Vector2, additive: bool, double: bool) -> void:
 	var id := world.entity_at_screen(sp)
 	if id < 0:
+		_last_click_id = -1
 		if not additive:
 			_set_selection([], false)
 		return
 	var v: EntityVisual = world.visuals[id]
+	double = double and id == _last_click_id   # a double-click is two clicks on the same thing
+	_last_click_id = id
 	if double and v.owner_id == local_player:
 		var r := get_viewport().get_visible_rect()
 		var same := world.entities_in_rect(r).filter(func(i): return world.visuals[i].type == v.type and world.visuals[i].owner_id == local_player)
@@ -492,12 +544,15 @@ func _key(k: InputEventKey) -> void:
 				hud.overlay.local_player = vision
 				_refresh_view()
 		KEY_TAB: hud.toggle_thinking()
+		KEY_C:
+			if director:
+				set_auto_cam(not auto_cam)
 		KEY_P, KEY_PAUSE: _toggle_pause()
 		KEY_EQUAL, KEY_PLUS, KEY_KP_ADD: _speed_step(1)
 		KEY_MINUS, KEY_KP_SUBTRACT: _speed_step(-1)
 		KEY_SPACE:
 			if _last_alert_pos != null:
-				world.cam.focus(_last_alert_pos)
+				look_at_tile(_last_alert_pos)
 		KEY_HOME, KEY_BACKSPACE: _jump_hq()
 		KEY_PERIOD: _idle_worker()
 		KEY_A:
@@ -795,15 +850,65 @@ func _recall_group(slot: int) -> void:
 		for i in ids:
 			c += world.visuals[i].position
 		c /= ids.size()
-		world.cam.focus(Vector2(c.x, c.z + 3.0))
+		look_at_tile(Vector2(c.x, c.z))
 	_last_group = {"slot": slot, "t": now}
 	_set_selection(ids)
+
+# ------------------------------------------------------------------ camera
+## Centre `tile` in the part of the screen the HUD leaves free (not under the bottom panels).
+func look_at_tile(tile: Vector2, manual := true) -> void:
+	world.cam.focus(tile)
+	var a = world.cam.screen_to_tile(Vector2(800, 450))
+	var b = world.cam.screen_to_tile(Vector2(590, 340) if hud.thinking_visible() else Vector2(800, 340))
+	if a != null and b != null:
+		world.cam.focus(tile + (a as Vector2) - (b as Vector2))
+	if manual and auto_cam:
+		set_auto_cam(false)
+
+func set_auto_cam(on: bool, announce := true) -> void:
+	if director == null:
+		return
+	auto_cam = on
+	world.cam.edge_scroll = not on
+	if on:
+		director.setup(world, "follow")
+		director.free_center = Vector2(590, 350)
+	if announce:
+		hud.alert("Camera: follow action" if on else "Camera: free  (C = follow action)", Art.CYAN, 1.4)
+	_update_resources()
+
+func _on_manual_cam() -> void:
+	if auto_cam:
+		set_auto_cam(false)
+
+func _minimap_jump(t: Vector2) -> void:
+	# a pending order (attack-move / rally) targets the minimap point instead of moving the camera
+	if mode == "attack_move":
+		var units := _own_units_selected()
+		_submit({"tool": "attack_move", "units": units, "x": snappedf(t.x, 0.1), "y": snappedf(t.y, 0.1)})
+		hud.minimap.ping(t, Color(1, 0.4, 0.3))
+		AudioManager.sfx("ack.attack", -4.0)
+		_cancel_mode()
+		return
+	if mode == "rally":
+		_rally(t, -1)
+		hud.minimap.ping(t, Color(0.3, 1.0, 0.5))
+		_cancel_mode()
+		return
+	look_at_tile(t)
+
+func _right_click_tile(t: Vector2) -> void:
+	if mode != "":
+		_cancel_mode()
+	_command_ground(t)
+	if local_player >= 0 and not _own_selected().is_empty():
+		hud.minimap.ping(t, Color(0.3, 1.0, 0.5))
 
 func _jump_hq() -> void:
 	for id in world.visuals:
 		var v: EntityVisual = world.visuals[id]
 		if v.type == "hq" and (v.owner_id == local_player or (spectate and v.owner_id == maxi(vision, 0))):
-			world.cam.focus(Vector2(v.position.x, v.position.z + 3.0))
+			look_at_tile(Vector2(v.position.x, v.position.z))
 			_set_selection([id])
 			return
 
@@ -811,7 +916,7 @@ func _idle_worker() -> void:
 	for id in world.visuals:
 		var v: EntityVisual = world.visuals[id]
 		if v.owner_id == local_player and v.type == "worker" and str(v.data.get("state", "")) == "idle":
-			world.cam.focus(Vector2(v.position.x, v.position.z + 3.0))
+			look_at_tile(Vector2(v.position.x, v.position.z))
 			_set_selection([id])
 			return
 	hud.alert("No idle workers", Art.TEXT_DIM, 1.0)

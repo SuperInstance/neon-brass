@@ -163,7 +163,7 @@ The returned dictionary also has `tick`, `width` and `height`.
 | | Hackers | Suits |
 |---|---|---|
 | worker | Tinker: 45 brass, 11 s, 40 hp, carries 8 | Clerk-Unit: 55 brass, 13 s, 50 hp, carries **10** |
-| infantry | Cutout: 43, 9 s, 50 hp, 6 dmg / 0.75 s, range 5, speed 3.0 t/s, **hijack** | Enforcer: 65, 15 s, 75 hp, armour 1, 8 dmg / 0.9 s, range 5, speed 2.3 t/s |
+| infantry | Cutout: 43, 9 s, 50 hp, 6 dmg / 0.75 s, range 5, speed 3.0 t/s, **hijack** | Enforcer: 85, 16.5 s, **2 pop**, 105 hp, armour 1, 11 dmg / 0.9 s, range 5, speed 2.3 t/s |
 | tank | Rattletrap: 135, 20 s, 230 hp, 22 dmg / 2 s, splash 0.8 t, range 5, **slows** | Brassback: 210, 32.5 s, 420 hp, 30 dmg / 2.5 s, splash 0.9 t, range 5.5, speed 1.7 t/s |
 | HQ | 2000 hp, armour 2 | 2200 hp, armour 3 |
 | barracks / factory | 140 / 220 | 160 / 250 |
@@ -173,6 +173,17 @@ Hijack: range 5 tiles, cooldown 60 s, converts one visible enemy **worker**. If 
 Mining takes 6 s per trip. Four workers make about 290 (Hackers) or 360 (Suits) brass per minute on the small test map.
 
 These numbers come from equal-cost fight tests plus the bot-vs-bot sweep. At equal cost, Hacker armies beat Suits armies, which offsets the Suits' +25 % income. Results with the self-test bot on district_one are in the final report and can be reproduced with `--balance`. Matches end in about 5–12 game minutes, and neither faction wins every seed. The bot is deliberately simple: 12 workers, 1–2 barracks and a factory, and it rallies at a staging point and attacks once its army is worth about 900 brass (600 after the first wave). Its outcomes are chaotic across seeds, which is what we want.
+
+### Balance check against the AI lane's scripted bot (lead `c640755`)
+
+Damage jitter is ±25 % (`rules.damage_jitter_pct`). The Enforcer is a heavier 2-pop unit, so the Suits field fewer, tougher infantry. Setup: `district_one`, scripted bot vs scripted bot at the same level, seeds 1–20, each faction pairing played from both seats. Win rates have 95 % Wilson CIs; lengths are in game minutes. Reproduce with `harness/batches/balance.json` and `harness/balance_report.py`.
+
+| Level | Matchup (40 games) | Hackers win | Suits win | Mirror Hackers, P0 / P1 (20) | Mirror Suits, P0 / P1 (20) | Mean length H v S |
+|---|---|---|---|---|---|---|
+| normal | Hackers vs Suits | **55 %** (22, CI 40–69) | 45 % (18, CI 31–60) | 55 % / 45 % | 60 % / 40 % | 10.6 |
+| hard | Hackers vs Suits | **95 %** (38, CI 83–99) | 5 % (2, CI 1–17) | 35 % / 65 % | 60 % / 40 % | 5.8 |
+
+The data is tuned for `normal`, because that is the default opponent. Every mirror's seat split includes 50 % in its CI, so no seat bias shows up. `hard` is not balanced: no Enforcer stat set balances both levels against this bot. Normal and hard react in opposite directions, and results jump between neighbouring stat values. Two causes were tested and ruled out: comparing armies by unit count instead of pop, and hijack (hard is still 80–85 % Hackers with hijack off). Hard-level tuning is assigned to the AI lane.
 
 ## Performance
 
