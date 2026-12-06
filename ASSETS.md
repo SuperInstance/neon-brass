@@ -12,7 +12,16 @@ Logical ids → files: `game/ui/art_manifest.json`. Check it with:
 NEON BRASS — THIRD-PARTY ASSETS
 
 Graphics
-  Kenney (www.kenney.nl) — Sci-fi RTS, Top-down Shooter, Top-down Tanks Remastered — CC0 1.0
+  Kenney (www.kenney.nl) — Sci-fi RTS, Top-down Shooter, Top-down Tanks Remastered,
+  Particle Pack, Smoke Particles, UI Pack (Sci-Fi), Cursor Pack, Game Icons — CC0 1.0
+  Particle Pack filter templates: Indigo Ray, Craig Nisbet, Zoltan Erdokovy, Heliagon,
+  ThreeDee, Killst4r and Tim2501
+
+Fonts
+  Orbitron — Matt McInerney & The Orbitron Project Authors — SIL Open Font License 1.1
+  Audiowide — Brian J. Bonislawsky (Astigmatic) — SIL Open Font License 1.1
+  Share Tech Mono — Carrois Type Design, Ralph du Carrois — SIL Open Font License 1.1
+  Kenney Future — Kenney (www.kenney.nl) — CC0 1.0
 
 Sound effects
   Kenney (www.kenney.nl) — Sci-fi Sounds, Impact Sounds, Interface Sounds, UI Audio,
@@ -39,6 +48,15 @@ Paths are relative to `game/assets/`. One row per pack directory; every file in 
 | `units/kenney_topdown_tanks/*.png` | https://kenney.nl/assets/top-down-tanks-remastered | Kenney Vleugels | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | "Top-down Tanks Remastered by Kenney (kenney.nl), CC0" (optional) | Tank bodies and separate barrels (turrets), plus track decals. They face −Y. |
 | `vfx/kenney_topdown_tanks/*.png` | https://kenney.nl/assets/top-down-tanks-remastered | Kenney Vleugels | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | as above | 5-frame explosion and smoke flipbooks, muzzle shots, bullets, oil spills. |
 | `props/kenney_topdown_tanks/*.png` | https://kenney.nl/assets/top-down-tanks-remastered | Kenney Vleugels | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | as above | Crates, barrels, sandbags, barricades, fences, wires. |
+| `vfx/kenney_particle_pack/*.png` (47) | https://kenney.nl/assets/particle-pack | Kenney Vleugels; filter templates by Indigo Ray, Craig Nisbet, Zoltan Erdokovy, Heliagon, ThreeDee, Killst4r, Tim2501 (per pack licence file) | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | optional | 512 px greyscale-on-alpha particles: sparks, glow, flare, rings, muzzle, smoke, scorch, tracer, fire. The transparent variants were kept. |
+| `vfx/kenney_smoke_particles/*.png` (36) | https://kenney.nl/assets/smoke-particles | Kenney Vleugels | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | optional | 9 frames each of explosion, flash, white puff (steam) and black smoke. "Fart" set dropped. |
+| `ui/kenney_ui_scifi/{grey,green,yellow,extra}/*.png` | https://kenney.nl/assets/ui-pack-sci-fi | Kenney Vleugels | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | optional | Panels, buttons, bars and crosshairs. Green = Hackers, yellow = Suits, grey = neutral. Blue and red dropped. |
+| `ui/kenney_cursors/*.png` (32) | https://kenney.nl/assets/cursor-pack | Kenney Vleugels | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | optional | Outline 32 px cursors: pointer, target, hand, build, gather, edge-scroll, busy, forbidden. |
+| `ui/kenney_game_icons/*.png` | https://kenney.nl/assets/game-icons | Kenney Vleugels | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | optional | White 1x icon set (menu, media, settings, warning). |
+| `fonts/kenney_fonts/Kenney Future*.ttf` | https://kenney.nl/assets/ui-pack-sci-fi (bundled font) | Kenney Vleugels | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | optional | UI font that matches the panels. |
+| `fonts/orbitron/Orbitron-wght.ttf` | https://github.com/google/fonts/tree/main/ofl/orbitron (upstream https://github.com/theleagueof/orbitron) | Matt McInerney / The Orbitron Project Authors | SIL OFL 1.1 — https://openfontlicense.org | "Orbitron, Copyright 2018 The Orbitron Project Authors, SIL OFL 1.1" | Display font. A variable font (wght 400–900). The file was renamed from `Orbitron[wght].ttf`; the font data is unmodified. `OFL.txt` is included. |
+| `fonts/audiowide/Audiowide-Regular.ttf` | https://github.com/google/fonts/tree/main/ofl/audiowide | Brian J. Bonislawsky DBA Astigmatic (AOETI) | SIL OFL 1.1 — https://openfontlicense.org | "Audiowide, Copyright (c) 2012 Astigmatic, SIL OFL 1.1" | Alternative display font for titles and the logo. `OFL.txt` is included. |
+| `fonts/sharetechmono/ShareTechMono-Regular.ttf` | https://github.com/google/fonts/tree/main/ofl/sharetechmono | Carrois Type Design, Ralph du Carrois | SIL OFL 1.1 — https://openfontlicense.org | "Share Tech Mono, Copyright (c) 2012 Carrois Type Design, SIL OFL 1.1" | Mono font for the thinking panel and logs. `OFL.txt` is included. |
 | `audio/sfx/kenney_scifi_sounds/*.ogg` | https://kenney.nl/assets/sci-fi-sounds | Kenney Vleugels | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | "Sci-fi Sounds by Kenney (kenney.nl), CC0" (optional) | Explosions, engines, metal impacts, thrusters (used as the steam placeholder), computer noise. A subset was kept. |
 | `audio/sfx/kenney_impact_sounds/*.ogg` | https://kenney.nl/assets/impact-sounds | Kenney Vleugels | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | optional | Construction (mining/metal), hits, footsteps. A subset was kept. |
 | `audio/sfx/kenney_interface_sounds/*.ogg` | https://kenney.nl/assets/interface-sounds | Kenney Vleugels | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | optional | UI confirm, error, select and glitch sounds. A subset was kept. |
