@@ -14,6 +14,7 @@ extends "res://ai/controller.gd"
 const _Prompt = preload("res://ai/prompt.gd")
 const _Tools = preload("res://ai/tools.gd")
 const _Reasoning = preload("res://ai/reasoning.gd")
+const _Repair = preload("res://ai/repair.gd")
 
 var client: RefCounted
 var notes = _Prompt.Notes.new()
@@ -91,7 +92,15 @@ func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:
 	var timed_out: bool = bool(res.get("timed_out", false)) or latency >= max_think_ms
 	var ex := _Reasoning.extract(String(res.get("thinking", "")), String(res.get("content", "")), res.get("tool_calls", []))
 	var map: Dictionary = obs.get("map", {})
-	var batch := _Tools.validate_batch(ex.calls, int(map.get("w", 64)), int(map.get("h", 64)))
+	var calls: Array = ex.calls
+	var repairs: Array = []
+	if bool(config.get("repair", true)):
+		calls = []
+		for c in ex.calls:
+			var rp := _Repair.repair(c, obs)
+			calls.append(rp.call)
+			repairs.append_array(rp.repairs)
+	var batch := _Tools.validate_batch(calls, int(map.get("w", 64)), int(map.get("h", 64)))
 	var commands: Array = batch.commands
 	if timed_out or res.get("aborted", false):
 		# Spec §8: max_think_ms aborts a call (cost = max, commands = []).
@@ -101,6 +110,8 @@ func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:
 		var dw := int(config.get("default_wait_ticks", 0))
 		if dw > 0 and not commands.any(func(c): return c.tool == "wait"):
 			commands.append({"tool": "wait", "ticks": clampi(dw, 1, 200)})
+	if ex.thinking == "" and not batch.notes.is_empty():
+		ex.thinking = "(note) " + String(batch.notes.back())
 	var note_text: String = batch.notes.back() if not batch.notes.is_empty() else _Prompt.summarize(ex.thinking, commands)
 	notes.push(int(obs.get("tick", ctx.get("tick", 0))), note_text)
 	var tokens: Dictionary = res.get("tokens", {})
@@ -110,7 +121,7 @@ func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:
 		"parser": ex.parser, "native_tools": client.native_tools,
 		"content": String(res.get("content", "")).substr(0, 4000),
 		"tool_calls_raw": ex.calls, "rejected": batch.rejected, "dropped": batch.dropped,
-		"notes": batch.notes, "first_token_ms": res.get("first_token_ms", -1), "attempts": attempts,
+		"notes": batch.notes, "repairs": repairs, "first_token_ms": res.get("first_token_ms", -1), "attempts": attempts,
 	}
 	var d := make_decision(commands, ex.thinking, latency, tokens, raw)
 	# Spec §15: exact prompt for HALO export.
