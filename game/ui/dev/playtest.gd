@@ -180,6 +180,7 @@ func _run() -> void:
 		if not bool(r.get("ok", false)):
 			_note("command %s failed: %s" % [cmd.get("tool", ""), r.get("error", "")]))
 	g.world.cam.edge_scroll = false
+	AudioManager.start_meter()
 	await _shot("start")
 	await _key(KEY_F1)
 	await _shot("f1_controls")
@@ -340,4 +341,6 @@ func _run() -> void:
 	print(JSON.stringify({"playtest": {"ended": g._ended, "winner": int(g.sim.winner()), "local": g.local_player,
 		"clock": g._clock(int(g.sim.tick)), "end_panel": g.hud._end_panel.visible, "commands": by_tool,
 		"failed": fails.map(func(r): return r.tool + ":" + r.error), "problems": problems, "shots": shots, "log": log_lines}}))
+	await _wait(2.0)   # let the result music / announcer play into the meter
+	print(JSON.stringify({"audio": AudioManager.report(), "audio_driver": AudioServer.get_driver_name() if AudioServer.has_method("get_driver_name") else "", "output_latency": AudioServer.get_output_latency()}))
 	get_tree().quit()

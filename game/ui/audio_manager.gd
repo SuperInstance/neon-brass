@@ -21,6 +21,13 @@ const ALIAS := {
 static var faction := "hackers"
 
 static var _inst: AudioManager
+## install() adds the node deferred, so calls made during startup (menu / --play in the same
+## frame) are remembered and applied in _ready instead of being dropped.
+static var _pending_music := ""
+static var _pending_amb: Array = []
+
+const MAX_PER_ID := 4        # same sound playing at once
+const MAX_NEW_PER_FRAME := 6 # new one-shots started per frame
 
 var _music_a: AudioStreamPlayer
 var _music_b: AudioStreamPlayer
@@ -64,6 +71,9 @@ static func duck(amount_db: float = 8.0, secs: float = 1.2) -> void:
 
 var _duck_db := 8.0
 var _fading := false
+var _frame := -1
+var _last_ack := -100000
+var _new_this_frame := 0
 
 func _process(delta: float) -> void:
 	if _duck > 0.0:
@@ -99,7 +109,25 @@ func _ready() -> void:
 	for i in POOL:
 		_pool.append(_player("SFX"))
 	set_volume("Music", 0.6)
-	set_volume("Ambience", 0.5)
+	set_volume("Ambience", 0.32)   # bed under the music (rain peaked ~1 dB above music at 0.5)
+	set_volume("SFX", 0.75)
+	# brick-wall limiter on Master: dense fights at 8x stack dozens of one-shots
+	var mi := AudioServer.get_bus_index("Master")
+	var has_lim := false
+	for k in AudioServer.get_bus_effect_count(mi):
+		if AudioServer.get_bus_effect(mi, k) is AudioEffectHardLimiter:
+			has_lim = true
+	if not has_lim:
+		var lim := AudioEffectHardLimiter.new()
+		lim.ceiling_db = -1.0
+		lim.pre_gain_db = 0.0
+		AudioServer.add_bus_effect(mi, lim)
+	# saved volumes: Settings.apply() at startup ran before these buses existed
+	Settings.apply()
+	if _pending_music != "":
+		_play_list(_pending_music)
+	if not _pending_amb.is_empty():
+		_set_ambience(_pending_amb)
 
 func _player(bus: String) -> AudioStreamPlayer:
 	var p := AudioStreamPlayer.new()
@@ -115,6 +143,8 @@ static func _load_stream(path: String) -> AudioStream:
 static func music(playlist: String) -> void:
 	if is_live():
 		_inst._play_list(playlist)
+	else:
+		_pending_music = playlist
 
 static func stop_music() -> void:
 	if is_live():
@@ -127,6 +157,12 @@ static func sfx(id: String, volume_db: float = 0.0, pitch_var: float = 0.08) -> 
 		var full: String = ALIAS.get(id, id)
 		if "%s" in full:
 			full = full % faction
+		if id.begins_with("ack."):
+			# unit acknowledgements: at most one every 0.9 s (clicking around shouldn't chatter)
+			var now := Time.get_ticks_msec()
+			if now - _inst._last_ack < 900:
+				return
+			_inst._last_ack = now
 		_inst._play_sfx(full, volume_db, pitch_var)
 
 static func ui(id: String) -> void:
@@ -135,6 +171,8 @@ static func ui(id: String) -> void:
 static func ambience(ids: Array) -> void:
 	if is_live():
 		_inst._set_ambience(ids)
+	else:
+		_pending_amb = ids.duplicate()
 
 static func set_volume(bus: String, linear: float) -> void:
 	var i := AudioServer.get_bus_index(bus)
@@ -159,6 +197,8 @@ static func on_events(events: Array, listener: Vector2, factions: Array = [], he
 		var d := listener.distance_to(Vector2(float(ev.get("x", 0)), float(ev.get("y", 0))))
 		if d > hear_radius and t != "hq_destroyed" and t != "alert":
 			continue
+		if (t == "gather" or t == "deposit") and d > hear_radius * 0.4:
+			continue   # constant economy loop; only audible close to the camera
 		var vol := -18.0 * clampf(d / hear_radius, 0.0, 1.0)
 		if t in ["gather", "deposit", "hit"]:
 			vol -= 8.0
@@ -179,7 +219,8 @@ static func event_sfx(ev: Dictionary, factions: Array) -> String:
 				"tank": return "sfx.emp" if fac == "hackers" else "sfx.cannon"
 				"worker": return ""
 				_: return "sfx.laser" if fac == "hackers" else "sfx.gunfire"
-		"hit": return "sfx.cannon_hit" if ut == "tank" else "sfx.hit_metal"
+		# sfx.cannon_hit has 3-5 s tails that pile up in the pool; hit_heavy is ~0.4 s
+		"hit": return "sfx.hit_heavy" if ut == "tank" else "sfx.hit_metal"
 		"death":
 			if ut in ["hq", "barracks", "factory", "tank"]:
 				return "sfx.explosion_big"
@@ -189,7 +230,7 @@ static func event_sfx(ev: Dictionary, factions: Array) -> String:
 		"train_done": return "sfx.train_done"
 		"gather": return "sfx.gather"
 		"deposit": return "sfx.deposit"
-		"ability": return "sfx.hijack"
+		"ability": return "sfx.emp"   # sfx.hijack files are 10-30 ms clicks (inaudible)
 		"hq_destroyed": return "sfx.alarm"
 		"alert": return "sfx.alert_under_attack"
 	return ""
@@ -242,9 +283,24 @@ func _play_sfx(id: String, volume_db: float, pitch_var: float) -> void:
 		return
 	lp.append(now)
 	_last_play[id] = lp
+	var frame := Engine.get_process_frames()
+	if frame != _frame:
+		_frame = frame
+		_new_this_frame = 0
+	if _new_this_frame >= MAX_NEW_PER_FRAME and not id.begins_with("voice.") and not id.begins_with("sfx.ui"):
+		stats.throttled += 1
+		return
+	var same := 0
+	for p in _pool:
+		if p.playing and p.get_meta("id", "") == id:
+			same += 1
+	if same >= MAX_PER_ID:
+		stats.throttled += 1
+		return
 	var s := _load_stream(paths[_rng.randi() % paths.size()])
 	if s == null:
 		return
+	_new_this_frame += 1
 	var best: AudioStreamPlayer = null
 	for p in _pool:
 		if not p.playing:
@@ -253,6 +309,7 @@ func _play_sfx(id: String, volume_db: float, pitch_var: float) -> void:
 	if best == null:
 		best = _pool[_rng.randi() % _pool.size()]
 	best.stream = s
+	best.set_meta("id", id)
 	best.volume_db = volume_db
 	best.pitch_scale = 1.0 + _rng.randf_range(-pitch_var, pitch_var)
 	best.play()
@@ -274,6 +331,8 @@ func _set_ambience(ids: Array) -> void:
 		if s == null:
 			continue
 		var p := _player("Ambience")
+		if "loop" in s:
+			s.loop = true   # seamless; finished->play below is the fallback for wav/other
 		p.stream = s
 		p.play()
 		p.finished.connect(p.play)
