@@ -209,10 +209,11 @@ func test_training() -> void:
 	check(s.submit(0, {"tool": "set_rally", "building": hq, "node": nd})["ok"], "rally on node")
 	check(s.submit(0, {"tool": "train", "building": hq, "unit": "worker", "count": 2})["ok"], "train 2")
 	s.step()
-	check(s.players[0].brass == 400, "charged 2x50")
+	var wc: int = s.udata["worker"]["hackers"]["cost"]
+	check(s.players[0].brass == 500 - 2 * wc, "charged 2x worker cost")
 	check(s.submit(0, {"tool": "cancel", "building": hq, "index": 1})["ok"], "cancel slot 1")
 	s.step()
-	check(s.players[0].brass == 450, "refund on cancel")
+	check(s.players[0].brass == 500 - wc, "refund on cancel")
 	run(s, 260)
 	var ws := ids_of(s, 0, "worker")
 	check(ws.size() == 5, "worker trained (have %d)" % ws.size())
@@ -364,7 +365,7 @@ func test_observe_view() -> void:
 
 class Bot:
 	var p := 0
-	var attack_at := 10
+	var attack_value := 900
 	var waves := 0
 	var last_attack := -10000
 	var workers_target := 12
@@ -449,24 +450,32 @@ class Bot:
 					if en["type"] == "worker" and (en["x"] - inf["x"]) ** 2 + (en["y"] - inf["y"]) ** 2 <= 16.0:
 						s.submit(p, {"tool": "use_ability", "unit": inf["id"], "ability": "hijack", "target": en["id"]})
 						break
-		# attack waves
-		var supply: int = o["summary"]["own_army_supply"]
+		# production rallies to a staging point in front of the base; attack by army value (not
+		# supply, which would make the cheap faction attack first and trickle in)
+		var ys: Array = o["map"]["your_start"]
 		var es: Array = o["map"]["enemy_start"]
+		var stx: float = ys[0] + (es[0] - ys[0]) * 0.22
+		var sty: float = ys[1] + (es[1] - ys[1]) * 0.22
+		for b in barracks + factory:
+			if b["done"] and not b.has("rally"):
+				s.submit(p, {"tool": "set_rally", "building": b["id"], "x": stx, "y": sty})
 		var t: int = o["tick"]
-		if supply >= attack_at or (waves > 0 and t - last_attack >= 300):
-			var ids: Array = []
-			for u in army:
-				if u.get("orders", "?") in ["idle", "?", "move"] or supply >= attack_at:
-					ids.append(u["id"])
-			if not ids.is_empty():
-				s.submit(p, {"tool": "attack_move", "units": ids, "x": es[0], "y": es[1]})
-				last_attack = t
-				if supply >= attack_at:
-					waves += 1
-					attack_at = 6 if waves > 0 else attack_at
+		var home: Array = []
+		var value := 0
+		for u in army:
+			if u.get("orders", "?") != "attack_move":
+				home.append(u["id"])
+				value += int(s.udata[u["type"]][o["faction"]]["cost"])
+		if o["summary"]["threats_near_hq"] >= 2 and not home.is_empty():
+			s.submit(p, {"tool": "attack_move", "units": home, "x": hx, "y": hy})
+		elif t - last_attack >= 100 and value >= attack_value:
+			s.submit(p, {"tool": "attack_move", "units": home, "x": es[0], "y": es[1]})
+			last_attack = t
+			waves += 1
+			attack_value = 600
 
 
-func play(cfg: Dictionary, max_ticks: int, hashes: Array = []) -> SimScript:
+static func play(cfg: Dictionary, max_ticks: int, hashes: Array = []) -> SimScript:
 	var s := SimScript.new(cfg)
 	var bots := [Bot.new(0), Bot.new(1)]
 	while s.tick < max_ticks and s.winner() == -1:
