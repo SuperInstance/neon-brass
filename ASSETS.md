@@ -23,12 +23,37 @@ Fonts
   Share Tech Mono — Carrois Type Design, Ralph du Carrois — SIL Open Font License 1.1
   Kenney Future — Kenney (www.kenney.nl) — CC0 1.0
 
+Music
+  "Act of War" and "Heart of Machine" by Alexandr Zhelanov
+    (soundcloud.com/alexandr-zhelanov) — CC BY 3.0
+  "Airship Battle Theme" by Joe Baxter-Webb — CC BY 4.0
+  "Clockwork Jester" by Arold Valda — CC BY 4.0
+  "Cyberpunk Moonlight Sonata" by Joth — CC0 1.0
+  "Midnight Drive" by congusbongus — CC0 1.0
+  Music Jingles by Kenney (www.kenney.nl) — CC0 1.0
+
 Sound effects
+  "Light Machine Gun" by kuraiwolf (Nightshade Game Studios) — CC BY 4.0
   Kenney (www.kenney.nl) — Sci-fi Sounds, Impact Sounds, Interface Sounds, UI Audio,
   Digital Audio, Voiceover Pack — CC0 1.0
+  rubberduck — 25 CC0 bang / firework SFX, 30 CC0 SFX loops — CC0 1.0
+  thimras — Cannon fire, Cannon hit, Battle at sea — CC0 1.0
+  Bart Kelsey — Steam release sounds, Steam whistle, Steam boiler loop — CC0 1.0
+  Spring Spring — Steamboat Engine Sound — CC0 1.0
 
-Music
-  Kenney (www.kenney.nl) — Music Jingles — CC0 1.0
+Ambience
+  ylmir — Rain (loopable) — CC0 1.0
+  tinyworlds — Scifi City Ambient Loop — CC0 1.0
+  yd — Factory ambiance — CC0 1.0
+  themightyglider — Electric Buzz — CC0 1.0
+
+Licences: CC0 1.0 https://creativecommons.org/publicdomain/zero/1.0/
+          CC BY 3.0 https://creativecommons.org/licenses/by/3.0/
+          CC BY 4.0 https://creativecommons.org/licenses/by/4.0/
+          SIL OFL 1.1 https://openfontlicense.org
+Sources: kenney.nl, opengameart.org, github.com/google/fonts
+Some audio was converted to Ogg Vorbis from MP3/FLAC/WAV sources; otherwise
+unmodified.
 
 Thank you to every artist who shares their work under open licences.
 ```
@@ -65,10 +90,39 @@ Paths are relative to `game/assets/`. One row per pack directory; every file in 
 | `audio/sfx/kenney_voiceover/{male,female}/*.ogg` | https://kenney.nl/assets/voiceover-pack | Kenney Vleugels | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | optional | Unit acknowledgements and the announcer. Female voice = Hackers, male = Suits. |
 | `audio/music/kenney_music_jingles/*.ogg` | https://kenney.nl/assets/music-jingles | Kenney Vleugels | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | optional | Victory and defeat stingers. |
 
+| `audio/sfx/oga_rubberduck_bangs/*.ogg` (12) | https://opengameart.org/content/25-cc0-bang-firework-sfx | rubberduck | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | not required | Author recorded them from fireworks. Includes `shot_*` (gunfire), `cannon_*` (tank gun) and `bang_*`. Original OGGs, a subset of 25. |
+| `audio/sfx/oga_rubberduck_loops/*.ogg` (10) | https://opengameart.org/content/30-cc0-sfx-loops | rubberduck | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | not required | Machine, pump, alarm and boiling-water loops. Original OGGs, a subset of 30. |
+| `audio/sfx/oga_thimras_cannon/*.ogg` (4) | https://opengameart.org/content/cannon-fire , https://opengameart.org/content/cannon-hit , https://opengameart.org/content/battle-at-sea | thimras | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | not required | Heavy cannon fire, hits and a miss. Original OGGs. |
+| `audio/sfx/oga_kuraiwolf_lmg/lmg_fire01.ogg` | https://opengameart.org/content/light-machine-gun | kuraiwolf (Nightshade Game Studios) | CC-BY 4.0 — https://creativecommons.org/licenses/by/4.0/ | **Required:** "Light Machine Gun" by kuraiwolf, CC BY 4.0 | Converted from MP3 to mono Ogg Vorbis. |
+| `audio/sfx/oga_bart_steam/*.ogg` (7) | https://opengameart.org/content/steam-release-sounds , https://opengameart.org/content/steam-whistle , https://opengameart.org/content/steam-boiler-sound-loop | Bart Kelsey (bart) | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | not required | WAV files converted to Ogg Vorbis. The hisses and whistle were downmixed to mono. `steam_boiler_loop.ogg` = `generator_loop.wav`. |
+| `audio/sfx/oga_spring_steamboat/steamboat_engine.ogg` | https://opengameart.org/content/steamboat-engine-sound | Spring Spring | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | appreciated: "Spring Spring" | WAV converted to Ogg Vorbis. Steam engine loop for tanks. |
+| `audio/ambience/oga_ylmir_rain/rain_{1..4}.ogg` | https://opengameart.org/content/rain-loopable | ylmir | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | not required | Original OGGs (`1.ogg`..`4.ogg`), renamed. Looped in the import settings. |
+| `audio/ambience/oga_tinyworlds_city/busy_cyberworld.ogg` | https://opengameart.org/content/scifi-city-ambient-loop | tinyworlds | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | not required | City hum bed. |
+| `audio/ambience/oga_yd_factory/factory_ambiance.ogg` | https://opengameart.org/content/factory-ambiance | yd | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | not required | Original file `Factory.ogg`. |
+| `audio/ambience/oga_themightyglider_buzz/electric_buzz.ogg` | https://opengameart.org/content/electric-buzz | themightyglider | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | not required | Original file `buzz_0.ogg`. Used as the neon buzz. |
+| `audio/music/oga_joth/cyberpunk_moonlight_sonata.ogg` | https://opengameart.org/content/cyberpunk-moonlight-sonata | Joth | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | appreciated: "Joth" | Menu music. Arrangement of Beethoven (public-domain composition). MP3 (v2) converted to Ogg Vorbis. |
+| `audio/music/oga_alexandr_zhelanov/{act_of_war,heart_of_machine}.ogg` | https://opengameart.org/content/act-of-war , https://opengameart.org/content/heart-of-machine | Alexandr Zhelanov | CC-BY 3.0 — https://creativecommons.org/licenses/by/3.0/ | **Required:** "Music by Alexandr Zhelanov, https://soundcloud.com/alexandr-zhelanov" | Battle music. Original OGGs, renamed. |
+| `audio/music/oga_joebaxterwebb/airship_battle_theme.ogg` | https://opengameart.org/content/airship-battle-theme | Joe Baxter-Webb (joebaxterwebb) | CC-BY 4.0 — https://creativecommons.org/licenses/by/4.0/ | **Required:** "Airship Battle Theme" by Joe Baxter-Webb, CC BY 4.0 | Steampunk battle track. MP3 converted to Ogg Vorbis. |
+| `audio/music/oga_arold_valda/clockwork_jester.ogg` | https://opengameart.org/content/clockwork-jester | Arold Valda (aroldv) | CC-BY 4.0 — https://creativecommons.org/licenses/by/4.0/ | **Required:** Music: "Clockwork Jester" by Arold Valda. Licensed under CC BY 4.0. | Alternative menu track. FLAC converted to Ogg Vorbis. |
+| `audio/music/oga_congusbongus/midnight_drive.ogg` | https://opengameart.org/content/midnight-drive | congusbongus | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | not required | Synthwave track for spectate mode. Original OGG. |
+
+The OGA folders hold a `SOURCE.txt` with the URL, author and licence, because single-file downloads ship without a licence file. Conversions used ffmpeg (decode) and libsndfile (Ogg Vorbis encode). Nothing was trimmed. Loudness and content are unchanged, except that peaks were normalised only where they exceeded 0 dBFS. Music, ambience and engine loops have `loop=true` set in their `.import` files.
+
 `game/assets/tools/check_manifest.gd` is our own code (a validator), not an asset.
 
 ## Rejected sources
 
 | Source | Reason |
 |---|---|
-| (filled in as vetting proceeds) | |
+| https://opengameart.org/content/gunshots (kurt) | The page says CC0, but a comment on the page questions where the files came from ("If you found them on your computer and they are not your guns how do you know the license?"). Provenance is unclear. |
+| https://opengameart.org/content/gunshot-sounds (tabasco) | The page says CC0, but `creativecommons.txt` inside the zip says CC-BY 3.0 © 2009 Vincent Sevedge. Both are allowed, but the mismatch plus long unedited recordings made it not worth it. Not used. |
+| https://opengameart.org/content/t-t-free-cyberpunk-pack and `-pack-2` (tricksntraps / Alexander Ehlers) | The page licence is CC0, but the copyright notice says "Royalty free" / "Royalty Free Music". Royalty-free wording is excluded by project policy, so these were skipped to avoid ambiguity. |
+| https://opengameart.org/content/futuristic-smg , /2-big-gun-shots (CC-BY-SA 3.0; the latter is also GPL) | Allowed, but not needed. We avoid share-alike when a CC0/CC-BY option exists. |
+| https://opengameart.org/content/lines-of-code (CC-BY-SA 3.0) | Allowed, but not needed. We prefer CC0/CC-BY. |
+| https://opengameart.org/content/7-mechanical-clicks-and-buzzes (CC0) | Ships as `.7z` and no extractor is available here. The Electric Buzz (CC0) was used instead. |
+| https://opengameart.org/content/force-field-electric-hum | Fine (multi-licence CC-BY/SA), but redundant with Electric Buzz (CC0). |
+| Kenney Roguelike Modern City / RPG Urban Pack (CC0) | Downloaded and inspected. They are 16 px pixel art, a style mismatch with the vector Kenney packs, so not used. |
+| Kenney Top-down Tanks (original, CC0) | Superseded by Top-down Tanks Remastered. |
+| Kenney Tower Defense (top-down) (CC0) | Inspected. The grass/sand tiles don't fit the urban look; not needed. |
+| Freesound.org | Not used. Full-quality downloads need an account/API key. Every gap was covered by CC0/CC-BY packs on OGA/Kenney instead. |
+| Kevin MacLeod / incompetech | Not needed (OGA CC0/CC-BY tracks cover menu and battle). Its pages also use "royalty-free" wording, which we avoid per policy even though the licence is CC-BY 4.0. |

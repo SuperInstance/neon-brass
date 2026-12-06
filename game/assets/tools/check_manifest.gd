@@ -28,10 +28,17 @@ func _init() -> void:
 			unresolved.append(id)
 			continue
 		resolved += 1
+		var want_loop: bool = entry is Dictionary and entry.get("loop", false) == true
 		for p: String in _paths(entry):
 			checked += 1
-			if not ResourceLoader.exists(p) or ResourceLoader.load(p) == null:
-				bad.append("%s -> %s" % [id, p])
+			if not ResourceLoader.exists(p):
+				bad.append("%s -> %s (missing)" % [id, p])
+				continue
+			var res := ResourceLoader.load(p)
+			if res == null:
+				bad.append("%s -> %s (unloadable)" % [id, p])
+			elif want_loop and res is AudioStreamOggVorbis and not (res as AudioStreamOggVorbis).loop:
+				bad.append("%s -> %s (manifest says loop but import has loop=false)" % [id, p])
 	for b in bad:
 		printerr("BAD ", b)
 	print(JSON.stringify({

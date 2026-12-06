@@ -1,0 +1,6 @@
+Source: https://opengameart.org/content/steam-release-sounds , https://opengameart.org/content/steam-whistle , https://opengameart.org/content/steam-boiler-sound-loop
+Author: Bart Kelsey (bart)
+Licence: CC0 1.0 (https://creativecommons.org/publicdomain/zero/1.0/)
+Attribution: not required
+Retrieved: 2026-12-06 (licence verified on the page above)
+Files in this folder may be renamed/re-encoded to Ogg Vorbis; audio content otherwise unmodified unless noted in ASSETS.md.

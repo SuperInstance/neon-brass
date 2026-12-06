@@ -12,7 +12,7 @@ dest_files=["res://.godot/imported/engineCircular_000.ogg-7238922beca9f17621fbf8
 
 [params]
 
-loop=false
+loop=true
 loop_offset=0
 bpm=0
 beat_count=0
