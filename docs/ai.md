@@ -1,0 +1,156 @@
+# AI lane (`game/ai/`)
+
+Controllers that play Neon Brass through the same §5 tool schema a human uses:
+a scripted bot (easy/normal/hard) and LLM controllers for local and remote models.
+The runner (`game/runner/`) schedules them; this lane never touches sim state.
+
+All commands below run from the repo root. Run `godot --headless --path game --import` once
+after a fresh checkout so `class_name`s resolve.
+
+## Quick commands
+
+| What | Command |
+|---|---|
+| Unit tests (tools, reasoning, prompt, bot, catalog, mock LLM servers) | `godot --headless --path game -s res://ai/tests/run_all.gd` |
+| Bot vs bot on the real sim | `godot --headless --path game -s res://runner/cli_main.gd -- --match=default --p0=scripted:hard --p1=scripted:normal --f0=hackers --f1=suits --seed=1` |
+| LLM vs bot on the real sim | `godot --headless --path game -s res://runner/cli_main.gd -- --match=default --p0=llm:ollama:qwen2.5:7b-instruct --p1=scripted:easy --time-mode=fast --max-ticks=3000` |
+| One LLM decision on a fixture | `godot --headless --path game -s res://ai/dev/llm_smoke.gd -- --backend=ollama --model=qwen2.5:7b-instruct` |
+| Detect local backends | `... llm_smoke.gd -- --detect` |
+| Pull an Ollama model (streamed progress) | `... llm_smoke.gd -- --pull=qwen3-4b` |
+| Download a GGUF (resumable) and serve it with llama-server | `... llm_smoke.gd -- --download=gemma3-1b --serve` |
+| Bot vs bot on the AI-lane fake world | `godot --headless --path game -s res://ai/dev/bot_match.gd -- --p0=hard --p1=normal --world=fake` |
+| Regenerate `game/ai/tools.json` | `godot --headless --path game -s res://ai/dev/export_tools.gd` |
+
+`llm_smoke.gd` flags: `--backend=ollama|llama_server|mlx|openai_compat|remote_api`, `--model`,
+`--base_url`, `--provider=anthropic|openai`, `--api_key_env=VAR`, `--fixture=early_game|mid_game|under_attack`,
+`--faction`, `--runs=N`, `--max_think_ms`, `--think=true|false`, `--native_tools=true|false`, `--json`.
+Exit 0 means at least one valid command, 1 means the model answered with nothing valid, 2 means a connection or config error.
+
+## Files
+
+| File | Role |
+|---|---|
+| `controller.gd` | `Controller` base (§8): `decide(obs, ctx)`, `prepare()`, `cancel()`, `shutdown()`, `thinking_partial` signal |
+| `controller_factory.gd` | `AiFactory.create(cfg, player, faction := "")`, the runner's entry point (§15) |
+| `tools.gd`, `tools.json` | One table drives the OpenAI and Anthropic tool schemas, the text tool list and validation/normalisation (`validate`, `validate_batch`). `tools.json` is generated and a test checks that it matches the table. |
+| `scripted_bot.gd` | `ScriptedBot`, easy/normal/hard, uses only `observe()` data |
+| `llm_controller.gd` | `LlmController`: prompt, chat, reasoning extraction, repair, validation, rolling notes |
+| `llm/*.gd` | Async clients: `ollama_client` (`/api/chat`, NDJSON), `openai_client` (llama-server, MLX, any OpenAI-compatible server; SSE), `anthropic_client` (Messages API) |
+| `net/ai_http.gd` | Polling HTTPClient wrapper: streaming lines/chunks, abort, timeout, redirects, Range resume |
+| `prompt.gd` | System prompt (with the spec's think-time rule verbatim), observation to user message, `Notes` |
+| `reasoning.gd` | Thinking capture and fallback tool-call parsing: native, `<tool_call>` tags, fenced JSON, bare JSON |
+| `repair.gd` | Observation-aware fixes for common small-model mistakes. Each repair is logged in `raw.repairs`. |
+| `game_rules.gd` | Costs, pop and footprints from `game/data/*.json`, with fallbacks |
+| `model_catalog.gd`, `data/model_catalog.json` | Model list with RAM hints, Ollama tags and HF GGUF files |
+| `model_downloader.gd` | Backend detection, Ollama pull, GGUF download to `user://models/`, llama-server spawn and stop |
+| `dev/` | Fixtures, fake world, match driver, CLIs |
+| `tests/` | Test suites, plus an in-process mock HTTP server for client tests |
+
+## Controller configs
+
+Use runner shorthand (`scripted:hard`, `llm:ollama:<model>`, `remote_api:<model>`) or a full dict in the match config:
+
+```json
+{"type": "scripted", "level": "hard"}
+{"type": "llm", "backend": "ollama", "model": "qwen2.5:7b-instruct", "max_think_ms": 20000}
+{"type": "llm", "backend": "llama_server", "base_url": "http://127.0.0.1:8080", "model": "local"}
+{"type": "llm", "backend": "mlx", "base_url": "http://127.0.0.1:8080", "model": "mlx-community/..."}
+{"type": "remote_api", "provider": "anthropic", "model": "claude-sonnet-5-5", "api_key_env": "ANTHROPIC_API_KEY"}
+{"type": "remote_api", "provider": "openai", "base_url": "https://...", "model": "...", "api_key_env": "OPENAI_API_KEY"}
+```
+
+Optional LLM keys:
+- `think` (bool)
+- `native_tools` (force true or false)
+- `repair` (default true)
+- `default_wait_ticks`
+- `temperature`
+- `num_ctx`
+- `effort` (Anthropic, default `low`)
+
+API keys are read only from the environment variable named by `api_key_env`, never from config files.
+
+## Scripted bot
+
+The build order is worker, then barracks, then factory. After that it:
+- expands workers and spreads them across brass nodes,
+- defends buildings within `defend_radius`,
+- scouts,
+- sends attack waves that regroup, then advance as a blob and retreat when outnumbered,
+- focuses the HQ and uses the hijack ability (hard only).
+
+For placement it prefers the sim's `obs.available.build_spots`, which are already checked against terrain and explored tiles. If there are none, it falls back to its own ring search. It targets `obs.map.enemy_start` until it sees the enemy HQ.
+
+The sim does not feed back the results of `submit`, so the bot infers failures from the observation instead. It learns cost floors from trains that silently failed, and it gives up on hijack after 4 tries with no conversions.
+
+| Level | Decides every | Workers | Barracks | First wave | Extras |
+|---|---|---|---|---|---|
+| easy | 40 ticks | 8 | 1 | 8 units at 6:00 | no regroup |
+| normal | 20 ticks | 12 | 2 | 8 at 4:00 | regroup, focus HQ |
+| hard | 10 ticks | 16 | 3 (+2 factories) | 10 at 3:00 | hijack, worker pulls, attacks with a 1.2× advantage |
+
+Results on the real sim (`district_one`, runner `--match=default`, seeds 1–2, both faction seats, 28 matches):
+
+| Matchup | Result |
+|---|---|
+| hard vs normal | hard won 7 of 8 |
+| hard vs easy | hard won 8 of 8 |
+| normal vs easy | normal won 8 of 8 (one of these runs returned no output once; its rerun was fine) |
+| Rejected commands | 1 `bad_args` across all 28 matches |
+| Replays | `--verify-replay` reproduces the final hash |
+
+## LLM path
+
+Each decision runs these steps:
+1. Build the prompt: system prompt, then the compacted observation, last cost ("X ms = Y ticks"), rolling notes and the `available` hints.
+2. Call `client.chat`, streaming thinking through `thinking_partial`. The call is aborted at `max_think_ms`.
+3. Extract reasoning and tool calls (`reasoning.gd`).
+4. Repair common mistakes (`repair.gd`).
+5. Validate with `validate_batch`.
+
+The output is at most 12 commands, counting `note` (first) and `wait` (last).
+
+On timeout the controller returns no commands and a latency of `max_think_ms`, and the runner calls `cancel()`. Models without native tool support (for example gemma3, or llama-server without a tool template) use a `<tool_call>{json}</tool_call>` text protocol. Support is detected through `/api/show` on Ollama and `/props` on llama-server.
+
+`prompt_meta` holds the model, backend, system and user prompts and the tools hash. `raw` holds the parser used, repairs, rejected and dropped calls, and the token split.
+
+Measured on an Apple Silicon laptop with Ollama, fixture prompts of about 2–3k tokens:
+
+| Model | Latency | Commands | Notes |
+|---|---|---|---|
+| qwen2.5:7b-instruct (native tools) | about 17 s warm, 28 s cold | 4 valid per decision | — |
+| gemma3:4b (text protocol) | 7–13 s | 1–5 valid | repeats plans; about 17% rejected in a runner match |
+| qwen3:1.7b (thinking) | 20–46 s | 0–2 valid | long streamed thinking |
+| gemma3-1b GGUF (spawned llama-server) | 1.8 s | 1 valid | — |
+
+At these latencies an LLM gets one decision every 150–550 ticks in `fast` mode, so it is far slower than the bot. Expect it to lose to `scripted:easy` until there are fine-tuned or faster models.
+
+## Models
+
+`data/model_catalog.json` lists 17 verified entries:
+- Qwen2.5: 3b, 7b
+- Qwen3: 1.7b, 4b, 4b-2507
+- Qwen3.5: 0.8b, 2b, 4b, 9b
+- Gemma3: 1b, 4b
+- Gemma4: e2b, e4b
+- Llama3.2: 1b, 3b
+
+It also has 2 placeholder entries (`"placeholder": true`, repo `TODO-neon-brass/...`) for future fine-tunes.
+
+GGUFs download to `user://models/<repo>/<file>` with `.part` resume, and are never written into the repo. Set `HF_TOKEN` for gated repos.
+
+## Stubbed or untested
+
+- The fine-tune catalog entries are placeholders.
+- The remote API clients (Anthropic, OpenAI) are tested only against the in-process mock server, because no real key was available.
+- MLX was not installed, so it is covered by the OpenAI-compatible mock and has not been tested live.
+- The Anthropic client does not stream; its thinking arrives with the final response.
+- Thinking-token counts from Ollama are estimates (chars/4), flagged with `reasoning_estimated`.
+
+## Deviations and requests for the lead
+
+- The model catalog lives at `game/ai/data/model_catalog.json` (the AI lane owns it), not `game/data/`.
+- `AiFactory.create(cfg, player, faction := "")` takes an optional third argument. Without it, controllers learn their faction from `obs.faction`.
+- **Request:** pass the previous decision's `submit` results to controllers (for example `ctx.last_results`). For now the bot infers failures from the observation, and LLMs never see why a command was rejected.
+- Observation compaction for prompts happens in this lane (`AiPrompt.compact_obs`). The exact user prompt is recorded in `prompt_meta.user_prompt`.
+- `note` is returned as the first command and `wait` as the last. Both count toward the 12-command cap, matching the runner.

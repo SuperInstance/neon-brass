@@ -52,6 +52,7 @@ var _enemy_army_est := 0.0            # decaying max of visible enemy combat uni
 var _regroup_until := -1              # tick until which the wave regroups before pushing
 var _cost_floor: Dictionary = {}      # learned minimum costs (orders that silently failed)
 var _train_probe: Dictionary = {}     # building id -> {"unit", "brass"} for trains issued into an empty queue
+var _enemy_start := Vector2(-1, -1)   # from obs.map.enemy_start (public map info) if present
 
 
 func _init(p_player: int = 0, p_config: Dictionary = {}, p_faction: String = "") -> void:
@@ -177,6 +178,9 @@ func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:
 	var map: Dictionary = obs.get("map", {})
 	var mw := int(map.get("w", 64))
 	var mh := int(map.get("h", 64))
+	var es: Variant = map.get("enemy_start", null)
+	if typeof(es) == TYPE_ARRAY and es.size() >= 2:
+		_enemy_start = Vector2(float(es[0]), float(es[1]))
 	var units := own_units(obs)
 	var buildings := own_buildings(obs)
 	var hq: Dictionary = {}
@@ -307,7 +311,8 @@ func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:
 		var c := _cost(build_next)
 		if brass >= c:
 			var builder := _pick_builder(workers, home, builder_ids)
-			var spot := _find_spot(build_next, home, fwd, buildings, nodes, mw, mh, String(map.get("name", "")))
+			var spot := _find_spot(build_next, home, fwd, buildings, nodes, mw, mh, String(map.get("name", "")),
+				obs.get("available", {}).get("build_spots", {}))
 			if builder >= 0 and spot.x >= 0:
 				cmds.append({"tool": "build", "unit": builder, "building": build_next, "x": spot.x, "y": spot.y})
 				_pending[build_next] = {"until": tick + BUILD_TIMEOUT, "count_before": count[build_next], "worker": builder}
@@ -523,6 +528,8 @@ func _enemy_target(home: Vector2, mw: int, mh: int) -> Vector2i:
 		return Vector2i(int(p.x), int(p.y))
 	var guesses: Array = [Vector2(mw - 1 - home.x, mh - 1 - home.y), Vector2(mw - 1 - home.x, home.y),
 		Vector2(home.x, mh - 1 - home.y), Vector2(mw / 2.0, mh / 2.0)]
+	if _enemy_start.x >= 0.0:  # public map info (obs.map.enemy_start), when the sim gives it
+		guesses.push_front(_enemy_start)
 	for g in guesses:
 		var cleared := false
 		for c in _targets_cleared:
@@ -539,7 +546,7 @@ func _enemy_target(home: Vector2, mw: int, mh: int) -> Vector2i:
 ## home->nearest-node mining lane, blocked terrain and map edges. Skips the first
 ## `_attempt_idx[type]` valid spots (previous attempts that did not appear).
 func _find_spot(btype: String, home: Vector2, fwd: Vector2, buildings: Array, nodes: Array,
-		mw: int, mh: int, map_name: String) -> Vector2i:
+		mw: int, mh: int, map_name: String, sim_spots: Variant = {}) -> Vector2i:
 	var fp := _Rules.footprint(btype, faction)
 	var terrain := _Rules.map_terrain(map_name)
 	var skip := int(_attempt_idx.get(btype, 0))
@@ -547,6 +554,24 @@ func _find_spot(btype: String, home: Vector2, fwd: Vector2, buildings: Array, no
 	if not nodes.is_empty():
 		var nn := _pick_node(nodes, home, {})
 		lane_end = _v(_find(nodes, nn))
+	# Prefer the sim's suggested placements (obs.available.build_spots, keyed "WxH"):
+	# they are already checked against terrain and our explored tiles. Keep the mining
+	# lane clear when we can; otherwise take them in order.
+	if typeof(sim_spots) == TYPE_DICTIONARY:
+		var sp: Variant = sim_spots.get("%dx%d" % [fp.x, fp.y], [])
+		if typeof(sp) == TYPE_ARRAY and not sp.is_empty():
+			var clear: Array = []
+			for s in sp:
+				if typeof(s) == TYPE_ARRAY and s.size() >= 2:
+					var c := Vector2(float(s[0]) + fp.x / 2.0, float(s[1]) + fp.y / 2.0)
+					if lane_end == home or _dist_to_segment(c, home, lane_end) >= fp.x / 2.0 + 1.0:
+						clear.append(Vector2i(int(s[0]), int(s[1])))
+			if clear.is_empty():
+				for s in sp:
+					if typeof(s) == TYPE_ARRAY and s.size() >= 2:
+						clear.append(Vector2i(int(s[0]), int(s[1])))
+			if not clear.is_empty():
+				return clear[skip % clear.size()]
 	var base_ang := fwd.angle()
 	var angles := [0.0, 0.5, -0.5, 1.0, -1.0, 1.5, -1.5, 2.1, -2.1, 2.7, -2.7]
 	var found := 0

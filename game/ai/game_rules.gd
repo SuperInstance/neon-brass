@@ -89,6 +89,8 @@ static func pop(id: String, faction: String) -> int:
 
 static func footprint(id: String, faction: String = "hackers") -> Vector2i:
 	var e := _entry(id, faction)
+	if e.has("w") and e.has("h"):
+		return Vector2i(int(e.w), int(e.h))
 	for k in ["footprint", "size"]:
 		var f: Variant = e.get(k, null)
 		if typeof(f) == TYPE_ARRAY and f.size() >= 2:

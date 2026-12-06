@@ -34,6 +34,7 @@ static func system_prompt(faction: String, native_tools: bool = true, text_proto
 	lines.append("HOW TO ACT")
 	lines.append("- Each turn you get a JSON observation. Start with ONE short sentence of reasoning (spectators read it), then make tool calls (at most %d per turn). Use only ids that appear in the observation." % _Tools.MAX_COMMANDS)
 	lines.append("- available.train lists, per building id, the unit types it can train right now; available.build lists buildable structures.")
+	lines.append("- available.build_spots gives valid top-left x,y for a building of that size (\"3x3\"); build there. Workers train at the hq, infantry at a barracks.")
 	lines.append("- Keep workers gathering (summary.idle_workers), keep buildings producing (summary.idle_buildings), expand the army, defend the hq, then attack_move toward the enemy hq.")
 	lines.append("- Use wait(ticks) to be called again later; use note(text) to leave a short plan for your next turn.")
 	lines.append("- Your last decision's cost is in last_decision (cost_ticks/cost_ms): keep reasoning short.")
