@@ -1,0 +1,8 @@
+.env
+*.gguf
+*.safetensors
+models/
+.godot/
+export/
+traces/
+recordings/
