@@ -9,6 +9,8 @@ const SUITES := [
 	"res://ai/tests/test_prompt.gd",
 	"res://ai/tests/test_scripted_bot.gd",
 	"res://ai/tests/test_catalog.gd",
+	"res://ai/tests/test_repair.gd",
+	"res://ai/tests/test_advisor.gd",
 	"res://ai/tests/test_llm_clients.gd",
 ]
 
@@ -37,7 +39,7 @@ func _run() -> void:
 	var t := T.new()
 	for path in SUITES:
 		var s: Variant = load(path)
-		if s == null:
+		if s == null or not (s as GDScript).can_instantiate():
 			t.failed += 1
 			print("  FAIL could not load ", path)
 			continue
