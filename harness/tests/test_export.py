@@ -1,0 +1,100 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from helpers import make_trace, write_rows
+
+import halo_adapter
+import halo_export
+
+
+def run_export(tmp, extra, rows_list=None):
+    d = tmp / "tr"
+    for i, rows in enumerate(rows_list or [make_trace()]):
+        write_rows(d / f"m{i}.jsonl", rows)
+    out = tmp / "out.jsonl"
+    args = halo_export.make_parser().parse_args([str(d), "--out", str(out)] + extra)
+    info = halo_export.export([str(d)], args)
+    rows = [json.loads(l) for l in out.read_text().splitlines()]
+    return info, rows
+
+
+class ExportTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+
+    def test_neutral_record_shape(self):
+        info, rows = run_export(self.tmp, ["--format", "neutral"])
+        self.assertEqual(info["records"], 6)
+        r = rows[0]
+        self.assertEqual([m["role"] for m in r["messages"]], ["system", "user", "assistant"])
+        self.assertIn("thinking", r["messages"][0]["content"].lower())  # think-time rule in system prompt
+        obs = json.loads(r["messages"][1]["content"])
+        self.assertIn("last_decision", obs)
+        asst = r["messages"][2]
+        self.assertEqual(asst["reasoning_content"], "p0 t0")
+        self.assertEqual([c["function"]["name"] for c in asst["tool_calls"]], ["train", "wait"])
+        self.assertEqual(asst["tool_calls"][0]["function"]["arguments"], {"building": 1, "unit": "worker", "count": 1})
+        for k in ("match_id", "player", "tick", "faction", "winner", "model"):
+            self.assertIn(k, r["metadata"])
+        self.assertTrue(r["tools"])
+
+    def test_return_to_go(self):
+        _, rows = run_export(self.tmp, ["--format", "neutral", "--player", "0"])
+        self.assertEqual([round(r["return"], 6) for r in rows], [1.3, 1.2, 1.1])
+        _, rows = run_export(self.tmp, ["--format", "neutral", "--player", "1"])
+        self.assertEqual([round(r["return"], 6) for r in rows], [-0.7, -0.8, -0.9])
+        _, rows = run_export(self.tmp, ["--format", "neutral", "--player", "0", "--gamma", "0.5"])
+        self.assertAlmostEqual(rows[0]["return"], 0.1 + 0.5 * (0.1 + 0.5 * 1.1))
+
+    def test_filters(self):
+        info, rows = run_export(self.tmp, ["--format", "neutral", "--winner-only"])
+        self.assertEqual({r["metadata"]["player"] for r in rows}, {0})
+        info, rows = run_export(self.tmp, ["--format", "neutral", "--controller-type", "scripted"])
+        self.assertEqual({r["metadata"]["controller"] for r in rows}, {"scripted"})
+        info, rows = run_export(self.tmp, ["--format", "neutral", "--min-return", "1.15"])
+        self.assertEqual(len(rows), 2)
+
+    def test_rejected_and_dropped_commands(self):
+        rows = make_trace()
+        rows[1]["commands"].append({"tool": "move", "units": [1], "x": 1.0, "y": 2.0})
+        rows[1]["results"] = [{"ok": True}, {"ok": True}, {"ok": False, "error": "not_owner"}]
+        _, out = run_export(self.tmp, ["--format", "neutral", "--player", "0"], [rows])
+        self.assertEqual(len(out[0]["messages"][2]["tool_calls"]), 2)
+        _, out = run_export(self.tmp, ["--format", "neutral", "--player", "0", "--keep-rejected"], [rows])
+        self.assertEqual(len(out[0]["messages"][2]["tool_calls"]), 3)
+        rows[1]["results"][2] = {"ok": False, "error": "dropped_over_limit"}
+        _, out = run_export(self.tmp, ["--format", "neutral", "--player", "0", "--keep-rejected"], [rows])
+        self.assertEqual(len(out[0]["messages"][2]["tool_calls"]), 2)
+
+    def test_sft_rows_are_halo_shaped(self):
+        info, rows = run_export(self.tmp, ["--format", "sft"])
+        self.assertTrue(Path(info["config_snippet"]).read_text().count("conversation_field: prompt"))
+        r = rows[0]
+        self.assertIsInstance(r["prompt"], list)
+        self.assertEqual(r["prompt"][-1]["role"], "assistant")
+        self.assertIsInstance(r["tools"], list)
+
+    def test_kto_and_grpo(self):
+        _, rows = run_export(self.tmp, ["--format", "kto"])
+        self.assertEqual(len(rows), 6)
+        self.assertEqual(sum(r["label"] for r in rows), 3)  # winner's decisions have positive return
+        self.assertEqual(rows[0]["completion"][0]["role"], "assistant")
+        # identical prompts across two matches -> grpo groups of 2
+        a = make_trace(match_id="a", winner=0)
+        b = make_trace(match_id="b", winner=1)
+        _, rows = run_export(self.tmp, ["--format", "grpo"], [a, b])
+        self.assertTrue(rows)
+        self.assertTrue(all(len(r["completions"]) == len(r["rewards"]) >= 2 for r in rows))
+
+    def test_adapter_styles(self):
+        m = halo_adapter.assistant_message("hmm", [{"tool": "stop", "units": [3]}], "think_tags", "json")
+        self.assertEqual(m["content"], "<think>hmm</think>")
+        self.assertEqual(m["tool_calls"][0]["function"]["arguments"], '{"units": [3]}')
+        m = halo_adapter.assistant_message("", [], "none", "mapping")
+        self.assertNotIn("tool_calls", m)
+
+
+if __name__ == "__main__":
+    unittest.main()
