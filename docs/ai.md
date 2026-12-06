@@ -97,17 +97,34 @@ Without `ctx.last_results` (older runners) it falls back to inferring failures f
 |---|---|---|---|---|---|
 | easy | 40 ticks | 8 | 1 | 8 units at 6:00 | no regroup |
 | normal | 20 ticks | 12 | 2 | 8 at 4:00 | regroup, focus HQ |
-| hard | 10 ticks | 16 | 3 (+2 factories) | 10 at 3:00 | hijack, worker pulls (only if workers can fight), attacks with a 1.2× advantage |
+| hard | 10 ticks | 16 × 8/carry (Suits 13) | 3 (+2 factories) | 10 at 3:00 (Hackers 14) | value-based army comparisons, hijack, attacks with a 1.2× value advantage |
 
-Results on the real sim, after merging lead `7207de6` (`district_one` map, runner `--match=default`, seeds 1–2, both faction seats):
+The hard-only flags in `LEVELS.hard` are:
+- `value_compare`: the "strong enough", "outnumbered" and retreat checks compare brass value, not unit counts, because Suits field fewer and pricier units. "Maxed" counts fielded pop only, since `obs.resources.pop` includes queued units.
+- `carry_scaled_workers`
+- `tank_pref`: off, because it measured worse.
+- A per-faction override: `"hackers": {"first_wave": 14, "wave_growth": 2}`.
 
-| Matchup | Result |
+A controller config can override any level parameter, for sweeps. For example: `{"type": "scripted", "level": "hard", "tune": {"suits": {"workers": 14}}}`.
+
+Results on the real sim, on the district_one map with lead's 'mid' Enforcer stats (hp 105, dmg 11, pop 2, cost 85):
+
+| Matchup (16 seeds × both seats) | Before | After |
+|---|---|---|
+| hard Hackers vs normal Suits | 28 of 30 | 30 of 32 |
+| hard Suits vs normal Hackers | 3 of 30 | 32 of 32 |
+| hard vs normal, Hackers mirror | 26 of 30 | 28 of 32 |
+| hard vs normal, Suits mirror | 19 of 30 | 30 of 32 |
+
+From `python3 harness/balance_report.py --run harness/batches/balance.json` (30 seeds × 4 faction combos):
+
+| Pairing | Result |
 |---|---|
-| hard vs normal | hard won 8 of 8 |
-| hard vs easy | hard won 8 of 8 |
-| normal vs easy | normal won 8 of 8 |
-| Rejected commands | 0 after the worker-pull fix (hard vs hard and hard vs normal, 12 matches) |
-| Replays | `--verify-replay` reproduces the final hash |
+| hard vs hard, Hackers vs Suits | Hackers win 56.7% (34 of 60, CI 44–68); before, 85–100% |
+| normal vs normal, Hackers vs Suits | 50.0% |
+| Mean match length | hard 8.8 min, normal 10.2 min |
+
+The earlier all-Hackers data (before the mid stats) had hard beating normal 8 of 8 and normal beating easy 8 of 8. Replays verify.
 
 Hard pulls workers to defend only if the data says workers deal damage. In the current `units.json` they don't (`dmg: 0`).
 
