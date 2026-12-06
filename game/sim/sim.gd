@@ -105,6 +105,7 @@ class Ent:
 	var gnode := -1
 	var mine_t := 0
 	var site := -1
+	var drop := -1
 	var ability := ""
 	var ab_range := 0
 	var ab_cd := 0
@@ -1126,9 +1127,17 @@ func _check(p: int, c: Dictionary, ex: bool) -> Dictionary:
 			if req != "" and not _has_done(p, req):
 				return _err("requires_building", "%s requires a finished %s" % [bt, req])
 			var cost := int(bdata[bt][pl.faction]["cost"])
-			if pl.brass < cost:
-				return _err("cant_afford", "%s costs %d, have %d" % [bt, cost, pl.brass])
+			var pend := {} if ex else _pending(p)
+			var avail: int = pl.brass - int(pend.get("cost", 0))
+			if avail < cost:
+				return _err("cant_afford", "%s costs %d, have %d" % [bt, cost, avail])
 			var pe := placement_error(p, bt, c["x"], c["y"])
+			if pe == "":
+				var bw := int(bdata[bt]["w"])
+				var bh := int(bdata[bt]["h"])
+				for rc in pend.get("rects", []):
+					if c["x"] < rc[0] + rc[2] and rc[0] < c["x"] + bw and c["y"] < rc[1] + rc[3] and rc[1] < c["y"] + bh:
+						pe = "bad_placement"
 			if pe != "":
 				return _err(pe, "footprint %dx%d at (%d,%d) is blocked, unexplored or off-map" % [bdata[bt]["w"], bdata[bt]["h"], c["x"], c["y"]])
 			if ex:
@@ -1152,14 +1161,19 @@ func _check(p: int, c: Dictionary, ex: bool) -> Dictionary:
 			if not b.trains.has(ut):
 				return _err("bad_args", "%s cannot train %s (trains %s)" % [b.type, ut, b.trains])
 			var cnt: int = c["count"]
-			if b.queue.size() + cnt > int(rules.get("max_queue", 5)):
-				return _err("queue_full", "queue %d/%d" % [b.queue.size(), int(rules.get("max_queue", 5))])
+			# at submit time, commands already queued for later ticks count as reservations
+			var pend := {} if ex else _pending(p)
+			var qn: int = b.queue.size() + int(pend.get("q", {}).get(b.id, 0))
+			if qn + cnt > int(rules.get("max_queue", 5)):
+				return _err("queue_full", "queue %d/%d" % [qn, int(rules.get("max_queue", 5))])
 			var st: Dictionary = udata[ut][b.faction]
 			var cost := int(st["cost"]) * cnt
-			if pl.brass < cost:
-				return _err("cant_afford", "%d x %s costs %d, have %d" % [cnt, ut, cost, pl.brass])
-			if _pop_used(p) + int(st["pop"]) * cnt > pop_cap(p):
-				return _err("pop_cap", "pop %d/%d" % [_pop_used(p), pop_cap(p)])
+			var avail: int = pl.brass - int(pend.get("cost", 0))
+			if avail < cost:
+				return _err("cant_afford", "%d x %s costs %d, have %d" % [cnt, ut, cost, avail])
+			var popn: int = _pop_used(p) + int(pend.get("pop", 0))
+			if popn + int(st["pop"]) * cnt > pop_cap(p):
+				return _err("pop_cap", "pop %d/%d" % [popn, pop_cap(p)])
 			if ex:
 				pl.brass -= cost
 				pl.brass_spent += cost
@@ -1239,6 +1253,28 @@ func _check(p: int, c: Dictionary, ex: bool) -> Dictionary:
 				return _check_units(p, c["units"])
 			return {"ok": true}
 	return _err("bad_tool")
+
+
+## Reservations of this player's queued-but-not-yet-applied commands (submit-time validation only).
+func _pending(p: int) -> Dictionary:
+	var cost := 0
+	var pop := 0
+	var q := {}
+	var rects: Array = []
+	var fac: String = players[p].faction
+	for it in _queue:
+		if it[2] != p:
+			continue
+		var c: Dictionary = it[3]
+		if c["tool"] == "train":
+			var st: Dictionary = udata[c["unit"]][fac]
+			cost += int(st["cost"]) * int(c["count"])
+			pop += int(st["pop"]) * int(c["count"])
+			q[c["building"]] = int(q.get(c["building"], 0)) + int(c["count"])
+		elif c["tool"] == "build":
+			cost += int(bdata[c["building"]][fac]["cost"])
+			rects.append([c["x"], c["y"], int(bdata[c["building"]]["w"]), int(bdata[c["building"]]["h"])])
+	return {"cost": cost, "pop": pop, "q": q, "rects": rects}
 
 
 func _do_group(p: int, c: Dictionary) -> Dictionary:
@@ -1830,6 +1866,10 @@ func _start_gather(u: Ent, nid: int) -> void:
 
 
 func _nearest_drop(u: Ent) -> Ent:
+	if u.drop != -1:
+		var d: Ent = ents.get(u.drop)
+		if d != null and d.alive and d.owner == u.owner:
+			return d
 	var best: Ent = null
 	var bd := 1 << 62
 	for e: Ent in _order:
@@ -1838,6 +1878,7 @@ func _nearest_drop(u: Ent) -> Ent:
 			if d < bd:
 				bd = d
 				best = e
+	u.drop = best.id if best != null else -1
 	return best
 
 
@@ -1974,6 +2015,7 @@ func _ability(u: Ent) -> void:
 		var old := t.owner
 		_note(old, "worker %d was hijacked!" % t.id)
 		t.owner = u.owner
+		t.drop = -1
 		_set_idle(t)
 		t.carrying = 0
 		u.ab_ready = tick + u.ab_cd
