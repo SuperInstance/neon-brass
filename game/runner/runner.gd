@@ -88,6 +88,13 @@ static func _fail(msg: String, code: int = 1) -> void:
 
 
 static func _match_async(cfg: Dictionary) -> void:
+	# The fast-mode loop never yields except while an async (LLM) call is in flight; during
+	# those waits, sleep between engine frames instead of spinning a core (adds <=2 ms polling).
+	OS.low_processor_usage_mode = true
+	OS.low_processor_usage_mode_sleep_usec = 2000
+	for p in cfg.get("players", []):
+		if str(p.get("controller", {}).get("type", "")) == "human":
+			push_warning("runner: headless match with a human player; that player will issue no commands")
 	var r = MatchRunnerScript.new()
 	var err: String = r.setup(cfg)
 	if err != "":
