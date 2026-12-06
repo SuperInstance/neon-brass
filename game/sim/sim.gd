@@ -112,6 +112,7 @@ class Ent:
 	var ab_range := 0
 	var ab_cd := 0
 	var ab_ready := 0
+	var ab_pcd := 0       # player-wide (shared) cooldown applied when this unit's ability fires
 	var fx := 0
 	var fy := 1000
 	var state := 0
@@ -148,6 +149,7 @@ class Player:
 	var last_decision := {"cost_ticks": 0, "cost_ms": 0, "thinking_tokens": 0}
 	var notes: Array = []      # [tick, String] human-readable recent happenings for observe()
 	var last_alert := -100000
+	var ability_ready := 0   # player-wide ability cooldown (e.g. hijack is shared by all Cutouts)
 	var start_x := 0
 	var start_y := 0
 	var hq_alive := 0
@@ -368,6 +370,7 @@ func state_hash() -> int:
 		hsh = _mix(hsh, p.resources_gathered)
 		hsh = _mix(hsh, p.kills)
 		hsh = _mix(hsh, p.known.size())
+		hsh = _mix(hsh, p.ability_ready)
 	hsh = _mix(hsh, _projs.size())
 	for pr: Proj in _projs:
 		hsh = _mix(hsh, pr.impact)
@@ -616,6 +619,7 @@ func _spawn_unit(owner: int, type: String, x: int, y: int, faction: String = "")
 	u.ability = String(st.get("ability", ""))
 	u.ab_range = int(st.get("ability_range", 0))
 	u.ab_cd = int(st.get("ability_cooldown", 0))
+	u.ab_pcd = int(st.get("ability_player_cooldown", 0))
 	u.last_x = x
 	u.last_y = y
 	# face toward map centre initially
@@ -1254,8 +1258,9 @@ func _check(p: int, c: Dictionary, ex: bool) -> Dictionary:
 			var u: Ent = ents[uid]
 			if u.ability == "" or u.ability != String(c["ability"]):
 				return _err("no_ability", "%s %s has no ability '%s'" % [u.faction, u.type, c["ability"]])
-			if tick < u.ab_ready:
-				return _err("on_cooldown", "ready in %d ticks" % (u.ab_ready - tick))
+			var ready_at := maxi(u.ab_ready, pl.ability_ready)
+			if tick < ready_at:
+				return _err("on_cooldown", "ready in %d ticks" % (ready_at - tick))
 			if not c.has("target"):
 				return _err("bad_args", "hijack needs target (enemy worker id)")
 			var tid: int = c["target"]
@@ -2092,6 +2097,7 @@ func _ability(u: Ent) -> void:
 		_set_idle(t)
 		t.carrying = 0
 		u.ab_ready = tick + u.ab_cd
+		players[u.owner].ability_ready = tick + u.ab_pcd
 		_event("ability", u.x, u.y, {"from": u.id, "to": t.id, "unit_type": u.ability, "owner": u.owner, "tx": float(t.x) / MT, "ty": float(t.y) / MT})
 		_note(u.owner, "hijacked enemy worker %d" % t.id)
 		_clear_orders(u)
@@ -2404,7 +2410,7 @@ func _unit_obs(u: Ent) -> Dictionary:
 			d["target"] = u.gnode
 	if u.ability != "":
 		d["ability"] = u.ability
-		d["ability_ready_in"] = maxi(0, u.ab_ready - tick)
+		d["ability_ready_in"] = maxi(0, maxi(u.ab_ready, players[u.owner].ability_ready) - tick)
 	if u.slowed_until > tick:
 		d["slowed"] = true
 	return d
