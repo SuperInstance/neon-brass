@@ -78,22 +78,22 @@ func _build_environment() -> void:
 	sky_mat.sky_curve = 0.12
 	sky_mat.ground_curve = 0.06
 	sky_mat.sun_angle_max = 1.0
-	sky_mat.sky_energy_multiplier = 1.6
+	sky_mat.sky_energy_multiplier = 1.15
 	var sky := Sky.new()
 	sky.sky_material = sky_mat
 	env.sky = sky
 	env.background_mode = Environment.BG_SKY
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.3, 0.3, 0.42)
-	env.ambient_light_energy = 0.55
+	env.ambient_light_color = Color(0.42, 0.42, 0.56)
+	env.ambient_light_energy = 0.95
 	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
-	env.tonemap_exposure = 1.1
+	env.tonemap_exposure = 1.25
 	env.glow_enabled = true
-	env.glow_intensity = 0.9
+	env.glow_intensity = 0.75
 	env.glow_strength = 1.05
 	env.glow_bloom = 0.04
-	env.glow_hdr_threshold = 0.85
+	env.glow_hdr_threshold = 1.0
 	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_ADDITIVE
 	env.set_glow_level(0, 0.0)
 	env.set_glow_level(1, 1.0)
@@ -102,7 +102,7 @@ func _build_environment() -> void:
 	env.set_glow_level(4, 0.3)
 	env.fog_enabled = true
 	env.fog_light_color = Color(0.08, 0.06, 0.16)
-	env.fog_density = 0.008
+	env.fog_density = 0.0045
 	env.fog_sky_affect = 0.0
 	env.adjustment_enabled = true
 	env.adjustment_contrast = 1.08
@@ -111,8 +111,8 @@ func _build_environment() -> void:
 	_env.environment = env
 	add_child(_env)
 	var moon := DirectionalLight3D.new()
-	moon.light_color = Color(0.55, 0.62, 1.0)
-	moon.light_energy = 0.45
+	moon.light_color = Color(0.62, 0.68, 1.0)
+	moon.light_energy = 0.85
 	moon.rotation = Vector3(deg_to_rad(-55), deg_to_rad(30), 0)
 	moon.shadow_enabled = true
 	moon.directional_shadow_max_distance = 60.0
@@ -439,8 +439,14 @@ func set_rain(on: bool) -> void:
 func _process(delta: float) -> void:
 	if cam and _rain:
 		_rain.global_position = cam.global_position + Vector3(0, 12, 2)
+	if cam:
+		vfx.focus = cam.global_position
+	_puff_t += delta
+	if _puff_t > 0.18:
+		_puff_t = 0.0
+		_puff_steam()
 	# Units grow a little as the camera pulls back so armies stay readable when zoomed out.
-	var us := clampf(cam.dist / 24.0, 1.0, 1.9) if cam else 1.0
+	var us := clampf(cam.dist / 26.0, 1.0, 1.45) if cam else 1.0
 	for id in visuals:
 		var v: EntityVisual = visuals[id]
 		if v.kind == "unit":
@@ -450,6 +456,22 @@ func _process(delta: float) -> void:
 		if tid >= 0 and visuals.has(tid):
 			tp = visuals[tid].global_position
 		v.interpolate(alpha, delta, tp)
+
+var _puff_t := 0.0
+## Steam from a random on-screen building vent (and city vent props).
+func _puff_steam() -> void:
+	if visuals.is_empty() or cam == null:
+		return
+	var keys := visuals.keys()
+	for tries in 4:
+		var v: EntityVisual = visuals[keys[randi() % keys.size()]]
+		if v.kind != "building" or v.vents.is_empty() or v.last_known or float(v.data.get("progress", 1.0)) < 1.0:
+			continue
+		if Vector2(v.position.x - cam.position.x, v.position.z - cam.position.z).length() > cam.dist * 1.2:
+			continue
+		var vent: Vector3 = v.vents[randi() % v.vents.size()]
+		vfx.steam_puff(v.to_global(vent), 0.8)
+		return
 
 ## Feed one Sim.view(player) result (docs/sim.md): x,y are centres in float tiles for
 ## every kind (buildings also carry top-left tx,ty and w,h); "ghost" marks a last-known
@@ -537,7 +559,8 @@ func play_events(events: Array, sim_speed: float = 1.0) -> void:
 						vfx.bolt(a, b, col, "laser")
 						vfx.muzzle(a, col, 0.45)
 			"hit":
-				pass  # impacts are spawned when the bolt lands
+				if vfx.quality > 0.5:
+					vfx.sparks(p + Vector3(0, 0.5, 0), Color(1.0, 0.8, 0.4), 3, 2.0)
 			"death":
 				var ut := str(ev.get("unit_type", ""))
 				var size := 0.7
@@ -545,7 +568,7 @@ func play_events(events: Array, sim_speed: float = 1.0) -> void:
 					size = 1.4
 				elif ut in ["hq", "barracks", "factory"]:
 					size = 2.6
-				vfx.explosion(p, size, col)
+				vfx.death(p, ut, col)
 			"build_start":
 				vfx.pulse(p, Art.AMBER, 2.0, 0.6)
 			"build_done":

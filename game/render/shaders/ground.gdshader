@@ -8,9 +8,10 @@ uniform sampler2D fog_tex : filter_linear;
 uniform vec2 map_size = vec2(64.0, 64.0);
 uniform float fog_enabled = 1.0;
 uniform float time_scale = 1.0;
-uniform vec3 asphalt = vec3(0.095, 0.1, 0.125);
-uniform vec3 sidewalk = vec3(0.19, 0.18, 0.18);
-uniform vec3 mark = vec3(0.55, 0.45, 0.2);
+uniform vec3 asphalt = vec3(0.15, 0.155, 0.185);
+uniform vec3 sidewalk = vec3(0.30, 0.285, 0.28);
+uniform vec3 mark = vec3(0.95, 0.78, 0.32);
+uniform vec3 curb = vec3(1.0, 0.62, 0.22);
 uniform vec3 dead_zone = vec3(0.05, 0.25, 0.4);
 
 varying vec3 wpos;
@@ -53,7 +54,8 @@ void fragment() {
 	float lane_x = step(abs(fract(t.x / 6.0) - 0.5) * 6.0, 0.05) * step(0.5, fract(t.y * 0.5));
 	float lane_y = step(abs(fract(t.y / 6.0) - 0.5) * 6.0, 0.05) * step(0.5, fract(t.x * 0.5));
 	float lanes = max(lane_x, lane_y) * (1.0 - m.b) * (1.0 - puddle * 0.7);
-	col = mix(col, mark * 0.35, lanes * 0.6);
+	col = mix(col, mark * 0.55, lanes * 0.85);
+	vec3 emit = mark * lanes * 0.10;
 
 	// sidewalks: paving slabs with seams
 	if (m.b > 0.5 || m.r > 0.5) {
@@ -61,6 +63,17 @@ void fragment() {
 		float seam = smoothstep(0.46, 0.5, max(g.x, g.y));
 		col = sidewalk * (0.85 + 0.3 * grit) * (1.0 - seam * 0.5);
 		rough = mix(0.35, 0.7, grit) * (1.0 - puddle * 0.6);
+		// lit curb edge where the sidewalk meets the road
+		if (m.r < 0.5) {
+			vec2 px = 1.0 / map_size;
+			float e = 0.0;
+			if (texture(map_tex, uv + vec2(px.x, 0.0)).b < 0.5 && texture(map_tex, uv + vec2(px.x, 0.0)).r < 0.5) e = max(e, smoothstep(0.88, 0.96, f.x));
+			if (texture(map_tex, uv - vec2(px.x, 0.0)).b < 0.5 && texture(map_tex, uv - vec2(px.x, 0.0)).r < 0.5) e = max(e, smoothstep(0.12, 0.04, f.x));
+			if (texture(map_tex, uv + vec2(0.0, px.y)).b < 0.5 && texture(map_tex, uv + vec2(0.0, px.y)).r < 0.5) e = max(e, smoothstep(0.88, 0.96, f.y));
+			if (texture(map_tex, uv - vec2(0.0, px.y)).b < 0.5 && texture(map_tex, uv - vec2(0.0, px.y)).r < 0.5) e = max(e, smoothstep(0.12, 0.04, f.y));
+			col = mix(col, curb * 0.5, e * 0.6);
+			emit += curb * e * 0.35;
+		}
 	}
 	// decoration tiles: brass grates
 	if (m.g > 0.5) {
@@ -75,7 +88,7 @@ void fragment() {
 	float fog = mix(1.0, texture(fog_tex, uv).r, fog_enabled);
 	float vis = smoothstep(0.6, 0.95, fog);
 	float expl = smoothstep(0.15, 0.45, fog);
-	float k = mix(0.08, mix(0.45, 1.0, vis), expl);
+	float k = mix(0.1, mix(0.55, 1.0, vis), expl);
 	ALBEDO = col * k;
 	ROUGHNESS = mix(1.0, rough, expl);
 	SPECULAR = spec * mix(0.0, mix(0.25, 1.0, vis), expl);
@@ -84,5 +97,5 @@ void fragment() {
 	vec2 gg = abs(fract(t) - 0.5);
 	float grid = smoothstep(0.47, 0.5, max(gg.x, gg.y));
 	float scan = 0.5 + 0.5 * sin(t.y * 0.8 - TIME * 1.5 * time_scale);
-	EMISSION = dead_zone * grid * (1.0 - expl) * (0.12 + 0.08 * scan) * fog_enabled;
+	EMISSION = dead_zone * grid * (1.0 - expl) * (0.12 + 0.08 * scan) * fog_enabled + emit * k;
 }

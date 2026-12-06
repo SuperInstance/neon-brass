@@ -38,8 +38,8 @@ func _draw() -> void:
 		if sp == null:
 			continue
 		var zoom := clampf(22.0 / world.cam.dist, 0.6, 1.6)
-		var w := (26.0 if v.kind == "unit" else 60.0) * zoom * (1.3 if v.type == "tank" else 1.0)
-		var h := 4.0 * zoom + 1.0
+		var w := (22.0 if v.kind == "unit" else 56.0) * zoom * (1.4 if v.type == "tank" else 1.0)
+		var h := 2.5 * zoom + 1.0
 		var r := Rect2(sp - Vector2(w * 0.5, 0), Vector2(w, h))
 		if v.kind == "resource":
 			var amt := float(v.data.get("amount", 0))
@@ -52,7 +52,7 @@ func _draw() -> void:
 			col = Color(1.0, 0.3, 0.35)
 		elif local_player < 0:
 			col = Art.team_color(v.owner_id).lightened(0.2)
-		draw_rect(r.grow(1), Color(0, 0, 0, 0.85))
+		draw_rect(r.grow(1), Color(0, 0, 0, 0.7))
 		draw_rect(Rect2(r.position, Vector2(w * f, h)), col)
 		if v.kind == "building" and prog < 1.0:
 			var pr := Rect2(r.position + Vector2(0, h + 2), Vector2(w, h))
