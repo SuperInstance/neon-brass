@@ -50,7 +50,18 @@ func probe() -> Dictionary:
 			ids.append(m.get("id", ""))
 	if model == "" and not ids.is_empty():
 		model = ids[0]
-	return {"ok": true, "models": ids, "native_tools": native_tools}
+	var template_note := ""
+	if not extra.has("native_tools"):
+		hybrid_prompt = true
+		if backend == "llama_server":
+			# llama.cpp exposes the chat template; tool support = template mentions tools.
+			var pr: Dictionary = await _Http.get_json(_Http.join_url(base_url.trim_suffix("/v1"), "/props"), 3000, _headers())
+			if pr.ok and typeof(pr.json) == TYPE_DICTIONARY and pr.json.has("chat_template"):
+				var tpl := String(pr.json.chat_template)
+				native_tools = tpl.contains("tool")
+				hybrid_prompt = false
+				template_note = "template_tools=%s" % str(native_tools)
+	return {"ok": true, "models": ids, "native_tools": native_tools, "hybrid_prompt": hybrid_prompt, "note": template_note}
 
 
 func list_models() -> Array:
@@ -161,7 +172,7 @@ func chat(messages: Array, tools: Array, opts: Dictionary = {}) -> Dictionary:
 			native_tools = false
 			res.error = "tools_unsupported"
 		else:
-			res.error = r.error if body == "" else "%s: %s" % [r.error, body.substr(0, 200)]
+			res.error = r.error if (body == "" or r.timed_out or r.aborted) else "%s: %s" % [r.error, body.substr(0, 200)]
 		res.ok = false
 	var u: Dictionary = st.usage
 	var reasoning := 0

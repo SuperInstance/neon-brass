@@ -44,10 +44,13 @@ func chat(messages: Array, tools: Array, opts: Dictionary = {}) -> Dictionary:
 		"options": {"temperature": float(opts.get("temperature", extra.get("temperature", 0.4))),
 			"num_ctx": int(extra.get("num_ctx", 8192)),
 			"num_predict": int(opts.get("max_tokens", extra.get("max_tokens", 1024)))}}
+	var think: Variant = extra.get("think", null)
+	if supports_thinking and think != false and not extra.has("max_tokens"):
+		# Thinking models spend most of the budget reasoning; leave room for tool calls.
+		payload.options.num_predict = 4096
 	if native_tools and not tools.is_empty():
 		payload["tools"] = tools
 	# think: config true/false/"low"/"medium"/"high"; default on when the model supports it.
-	var think: Variant = extra.get("think", null)
 	if supports_thinking:
 		payload["think"] = think if think != null else true
 	var st := {"thinking": "", "content": ""}
@@ -98,7 +101,7 @@ func chat(messages: Array, tools: Array, opts: Dictionary = {}) -> Dictionary:
 			supports_thinking = false
 			res.error = "thinking_unsupported"
 		else:
-			res.error = r.error if body == "" else "%s: %s" % [r.error, body.substr(0, 200)]
+			res.error = r.error if (body == "" or r.timed_out or r.aborted) else "%s: %s" % [r.error, body.substr(0, 200)]
 		res.ok = false
 	var est := estimate_tokens(st.thinking)
 	res.tokens = {"prompt": int(final.get("prompt_eval_count", 0)),

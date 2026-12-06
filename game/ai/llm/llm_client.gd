@@ -22,6 +22,8 @@ var extra: Dictionary = {}
 ## Whether the model accepts the OpenAI `tools` list. Updated by probe()/fallbacks.
 var native_tools: bool = true
 var supports_thinking: bool = false
+## Unknown tool support: send native tools AND describe the <tool_call> text protocol.
+var hybrid_prompt: bool = false
 
 
 func _init(cfg: Dictionary = {}) -> void:
