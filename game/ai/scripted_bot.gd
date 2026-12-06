@@ -1,0 +1,524 @@
+class_name ScriptedBot
+extends "res://ai/controller.gd"
+## Baseline opponent (spec §6 controller type "scripted", levels easy|normal|hard).
+##
+## Fairness: it reads ONLY the fog-filtered observe() dict plus public rules
+## (costs, map terrain, symmetric start layout) and emits ordinary §5 commands.
+## Deterministic: no RNG; lists are processed in id order.
+##
+## Plan: workers -> barracks -> factory, keep workers saturated, keep production
+## running, defend the base, attack in growing waves, focus the HQ once in reach.
+
+const _Rules = preload("res://ai/game_rules.gd")
+const _Tools = preload("res://ai/tools.gd")
+
+const LEVELS := {
+	"easy": {"every": 40, "workers": 8, "barracks_at": 7, "max_barracks": 1, "max_factory": 1, "factory_at": 7200,
+		"first_wave": 8, "wave_growth": 2, "attack_after": 7200, "focus_hq": false,
+		"defend_radius": 10.0, "scout_at": -1, "hijack": false, "pull_workers": false,
+		"reissue": 200, "queue_depth": 1, "retreat_frac": 0.0},
+	"normal": {"every": 20, "workers": 12, "barracks_at": 7, "max_barracks": 2, "max_factory": 1, "factory_at": 3600,
+		"first_wave": 8, "wave_growth": 3, "attack_after": 4800, "focus_hq": true,
+		"defend_radius": 14.0, "scout_at": 2400, "hijack": true, "pull_workers": false,
+		"reissue": 100, "queue_depth": 2, "retreat_frac": 0.3},
+	"hard": {"every": 10, "workers": 16, "barracks_at": 6, "max_barracks": 3, "max_factory": 2, "factory_at": 2400,
+		"first_wave": 6, "wave_growth": 4, "attack_after": 3600, "focus_hq": true,
+		"defend_radius": 16.0, "scout_at": 1500, "hijack": true, "pull_workers": true,
+		"reissue": 60, "queue_depth": 2, "retreat_frac": 0.35},
+}
+const BUILD_TIMEOUT := 500       # ticks before a placement is considered failed
+const HIJACK_COOLDOWN := 1200    # our own conservative re-try interval
+const ARMY_TYPES := ["infantry", "tank"]
+
+var level: String = "normal"
+var P: Dictionary
+
+# Memory (built only from past observations / own orders).
+var _pending: Dictionary = {}         # building type -> {"until": tick, "count_before": n, "worker": id}
+var _attempt_idx: Dictionary = {}     # building type -> candidate index
+var _rallied: Dictionary = {}         # building id -> true
+var _attack_active := false
+var _wave_size := 0
+var _waves_sent := 0
+var _last_attack_order := -100000
+var _targets_cleared: Array = []      # Vector2 positions found empty
+var _scout_sent := false
+var _hijack_ready: Dictionary = {}    # unit id -> tick
+var _known_enemy_hq: Dictionary = {}  # last known enemy hq dict
+
+
+func _init(p_player: int = 0, p_config: Dictionary = {}, p_faction: String = "") -> void:
+	super(p_player, p_config, p_faction)
+	level = String(p_config.get("level", "normal"))
+	if not LEVELS.has(level):
+		level = "normal"
+	P = LEVELS[level]
+	_wave_size = int(P.first_wave)
+
+
+func describe() -> String:
+	return "scripted:" + level
+
+
+# ---------------------------------------------------------------------------
+# Observation helpers
+# ---------------------------------------------------------------------------
+
+static func _v(d: Dictionary) -> Vector2:
+	if d.has("center") and typeof(d.center) == TYPE_ARRAY and d.center.size() >= 2:
+		return Vector2(float(d.center[0]), float(d.center[1]))
+	return Vector2(float(d.get("x", 0)), float(d.get("y", 0)))
+
+
+## Flatten own units; grouped entries ({type,count,ids,center}) expand to one row per id.
+static func own_units(obs: Dictionary) -> Array:
+	var out: Array = []
+	for u in obs.get("own", {}).get("units", []):
+		if u.has("ids"):
+			for id in u.ids:
+				out.append({"id": int(id), "type": String(u.get("type", "")), "x": _v(u).x, "y": _v(u).y,
+					"state": String(u.get("state", "unknown")), "grouped": true})
+		else:
+			var c: Dictionary = u.duplicate()
+			c.id = int(u.get("id", -1))
+			out.append(c)
+	out.sort_custom(func(a, b): return a.id < b.id)
+	return out
+
+
+static func own_buildings(obs: Dictionary) -> Array:
+	var out: Array = []
+	var own: Dictionary = obs.get("own", {})
+	var hq: Variant = own.get("hq", null)
+	if typeof(hq) == TYPE_DICTIONARY and not hq.is_empty():
+		var h: Dictionary = hq.duplicate()
+		h["type"] = "hq"
+		if not h.has("done"):
+			h["done"] = true
+		out.append(h)
+	for b in own.get("buildings", []):
+		if String(b.get("type", "")) == "hq" and typeof(hq) == TYPE_DICTIONARY and int(b.get("id", -1)) == int(hq.get("id", -2)):
+			continue
+		out.append(b)
+	out.sort_custom(func(a, b): return int(a.id) < int(b.id))
+	return out
+
+
+static func _queue_len(b: Dictionary) -> int:
+	var q: Variant = b.get("queue", [])
+	return q.size() if typeof(q) == TYPE_ARRAY else 0
+
+
+static func _queued_of(b: Dictionary, unit_type: String) -> int:
+	var n := 0
+	for e in b.get("queue", []):
+		var t: String = e if typeof(e) == TYPE_STRING else String(e.get("unit", ""))
+		if t == unit_type:
+			n += 1
+	return n
+
+
+func _cost(id: String) -> int:
+	return _Rules.cost(id, faction if faction != "" else "hackers")
+
+
+# ---------------------------------------------------------------------------
+# Decision
+# ---------------------------------------------------------------------------
+
+func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:
+	if faction == "":
+		faction = String(obs.get("faction", "hackers"))
+	var tick := int(obs.get("tick", ctx.get("tick", 0)))
+	var cmds: Array = []
+	var why := PackedStringArray()
+	var brass := int(obs.get("resources", {}).get("brass", 0))
+	var pop := int(obs.get("resources", {}).get("pop", 0))
+	var pop_cap := int(obs.get("resources", {}).get("pop_cap", 40))
+	var map: Dictionary = obs.get("map", {})
+	var mw := int(map.get("w", 64))
+	var mh := int(map.get("h", 64))
+	var units := own_units(obs)
+	var buildings := own_buildings(obs)
+	var hq: Dictionary = {}
+	for b in buildings:
+		if b.type == "hq":
+			hq = b
+	var workers: Array = units.filter(func(u): return u.type == "worker")
+	var army: Array = units.filter(func(u): return ARMY_TYPES.has(u.type))
+	var enemies: Array = obs.get("visible_enemies", [])
+	var nodes: Array = obs.get("visible_resources", []).filter(func(r): return int(r.get("amount", 1)) > 0)
+	var home: Vector2 = _v(hq) if not hq.is_empty() else (_v(buildings[0]) if not buildings.is_empty() else Vector2(mw / 2.0, mh / 2.0))
+	var center := Vector2(mw / 2.0, mh / 2.0)
+	var fwd := (center - home).normalized() if center.distance_to(home) > 0.5 else Vector2(1, 1).normalized()
+	var staging := home + fwd * 7.0
+	staging = Vector2(clampf(staging.x, 1, mw - 2), clampf(staging.y, 1, mh - 2))
+	for kb in obs.get("known_enemy_buildings", []):
+		if String(kb.get("type", "")) == "hq":
+			_known_enemy_hq = kb
+	for e in enemies:
+		if String(e.get("type", "")) == "hq":
+			_known_enemy_hq = e
+
+	var reserved_brass := 0   # saving for a building
+
+	# --- 1. Defense ---------------------------------------------------------
+	var threats: Array = []
+	for e in enemies:
+		var ep := _v(e)
+		for b in buildings:
+			if ep.distance_to(_v(b)) <= float(P.defend_radius):
+				threats.append(e)
+				break
+	threats.sort_custom(func(a, b): return _v(a).distance_to(home) < _v(b).distance_to(home))
+	var defending := not threats.is_empty() and not army.is_empty()
+	if not threats.is_empty():
+		var tgt: Dictionary = threats[0]
+		var tp := _v(tgt)
+		if not army.is_empty():
+			cmds.append({"tool": "attack_move", "units": _ids(army), "x": snappedf(tp.x, 0.1), "y": snappedf(tp.y, 0.1)})
+			why.append("defend: %d enemies near base -> army to (%d,%d)" % [threats.size(), tp.x, tp.y])
+			if _attack_active and army.size() < _wave_size:
+				_attack_active = false
+		var hostile_army := threats.filter(func(e): return String(e.get("type", "")) != "worker")
+		# Pull workers only against a small raid without armour (never into tanks).
+		if P.pull_workers and army.size() < hostile_army.size() and hostile_army.size() <= 3 \
+				and not hostile_army.any(func(e): return String(e.get("type", "")) == "tank"):
+			var pulled: Array = []
+			for w in workers:
+				if _v(w).distance_to(tp) < 10.0 and pulled.size() < 4:
+					pulled.append(w)
+			if not pulled.is_empty():
+				cmds.append({"tool": "attack", "units": _ids(pulled), "target": int(tgt.id)})
+				why.append("pull %d workers to defend" % pulled.size())
+				workers = workers.filter(func(w): return not pulled.has(w))
+
+	# --- 2. Economy -----------------------------------------------------------
+	var builder_ids: Array = []
+	for t in _pending:
+		builder_ids.append(int(_pending[t].get("worker", -1)))
+	var idle_ids: Array = []
+	var summary: Dictionary = obs.get("summary", {})
+	if summary.has("idle_workers"):
+		for id in summary.idle_workers:
+			idle_ids.append(int(id))
+	else:
+		for w in workers:
+			if String(w.get("state", "")) == "idle":
+				idle_ids.append(int(w.id))
+	idle_ids = idle_ids.filter(func(id): return not builder_ids.has(id) and workers.any(func(w): return int(w.id) == id))
+	if not nodes.is_empty() and not idle_ids.is_empty():
+		var load := {}
+		for w in workers:
+			if String(w.get("state", "")) == "gathering" or String(w.get("orders", "")) == "gather":
+				var tid := int(w.get("target", -1))
+				load[tid] = int(load.get(tid, 0)) + 1
+		var by_node := {}
+		for id in idle_ids:
+			var best := _pick_node(nodes, home, load)
+			if best < 0:
+				break
+			load[best] = int(load.get(best, 0)) + 1
+			if not by_node.has(best):
+				by_node[best] = []
+			by_node[best].append(id)
+		for nid in by_node:
+			cmds.append({"tool": "gather", "units": by_node[nid], "node": nid})
+		why.append("eco: %d idle workers -> gather" % idle_ids.size())
+	var queued_workers := _queued_of(hq, "worker") if not hq.is_empty() else 0
+	var want_workers := int(P.workers)
+
+	# --- 3. Build order -------------------------------------------------------
+	var count := {"barracks": 0, "factory": 0}
+	var done := {"barracks": 0, "factory": 0}
+	for b in buildings:
+		if count.has(b.type):
+			count[b.type] += 1
+			if b.get("done", true):
+				done[b.type] += 1
+	for t in _pending.keys():
+		if count[t] > int(_pending[t].count_before):
+			_pending.erase(t)  # placement succeeded
+		elif tick > int(_pending[t].until):
+			_pending.erase(t)  # failed; try next spot
+			_attempt_idx[t] = int(_attempt_idx.get(t, 0)) + 1
+	var build_next := ""
+	var want_barracks := 1 if workers.size() >= int(P.barracks_at) or tick >= 3000 else 0
+	var want_factory := 1
+	# Floating brass with every production building busy -> add production.
+	var all_busy := true
+	for b in buildings:
+		if b.type != "hq" and b.get("done", true) and _queue_len(b) == 0:
+			all_busy = false
+	var surplus: bool = brass >= _cost("barracks") + _cost("tank") and all_busy and done.barracks >= 1 \
+			and workers.size() >= want_workers - 2
+	if surplus:
+		if count.factory >= 1 and count.factory < int(P.max_factory) and count.barracks >= 2:
+			want_factory = count.factory + 1
+		elif count.barracks < int(P.max_barracks):
+			want_barracks = count.barracks + 1
+	var available_build: Array = obs.get("available", {}).get("build", [])
+	var factory_ok: bool = done.barracks >= 1 and (available_build.is_empty() or available_build.has("factory"))
+	if count.barracks < want_barracks and not _pending.has("barracks"):
+		build_next = "barracks"
+	elif factory_ok and count.factory < want_factory and tick >= int(P.factory_at) and not _pending.has("factory"):
+		build_next = "factory"
+	if build_next != "" and not hq.is_empty():
+		var c := _cost(build_next)
+		if brass >= c:
+			var builder := _pick_builder(workers, home, builder_ids)
+			var spot := _find_spot(build_next, home, fwd, buildings, nodes, mw, mh, String(map.get("name", "")))
+			if builder >= 0 and spot.x >= 0:
+				cmds.append({"tool": "build", "unit": builder, "building": build_next, "x": spot.x, "y": spot.y})
+				_pending[build_next] = {"until": tick + BUILD_TIMEOUT, "count_before": count[build_next], "worker": builder}
+				brass -= c
+				why.append("build %s at (%d,%d) with worker %d" % [build_next, spot.x, spot.y, builder])
+		else:
+			reserved_brass = c
+			why.append("saving for %s (%d/%d)" % [build_next, brass, c])
+
+	# Workers (after deciding about the build so we can save).
+	if not hq.is_empty() and workers.size() + queued_workers < want_workers and _queue_len(hq) < int(P.queue_depth) \
+			and pop < pop_cap and brass - reserved_brass >= _cost("worker"):
+		cmds.append({"tool": "train", "building": int(hq.id), "unit": "worker", "count": 1})
+		brass -= _cost("worker")
+		why.append("train worker (%d/%d)" % [workers.size() + queued_workers + 1, want_workers])
+	if not hq.is_empty() and not _rallied.has(int(hq.id)) and not nodes.is_empty():
+		var n0 := _pick_node(nodes, home, {})
+		var np := _v(_find(nodes, n0))
+		cmds.append({"tool": "set_rally", "building": int(hq.id), "x": snappedf(np.x, 0.1), "y": snappedf(np.y, 0.1), "node": n0})
+		_rallied[int(hq.id)] = true
+
+	# --- 4. Production --------------------------------------------------------
+	for b in buildings:
+		if not b.get("done", true) or b.type == "hq":
+			continue
+		var unit_t := "infantry" if b.type == "barracks" else ("tank" if b.type == "factory" else "")
+		if unit_t == "":
+			continue
+		if not _rallied.has(int(b.id)):
+			cmds.append({"tool": "set_rally", "building": int(b.id), "x": snappedf(staging.x, 0.1), "y": snappedf(staging.y, 0.1)})
+			_rallied[int(b.id)] = true
+		var depth := int(P.queue_depth) + (2 if brass >= 600 and level != "easy" else 0)
+		if _queue_len(b) < depth and pop + _Rules.pop(unit_t, faction) <= pop_cap \
+				and brass - reserved_brass >= _cost(unit_t):
+			cmds.append({"tool": "train", "building": int(b.id), "unit": unit_t, "count": 1})
+			brass -= _cost(unit_t)
+			pop += _Rules.pop(unit_t, faction)
+
+	# --- 5. Army: scout, waves, focus HQ --------------------------------------
+	if P.scout_at >= 0 and not _scout_sent and tick >= int(P.scout_at) and _known_enemy_hq.is_empty():
+		var scout := -1
+		if not army.is_empty():
+			scout = int(army[0].id)
+		elif level == "hard" and workers.size() >= 6:
+			scout = _pick_builder(workers, home, builder_ids)
+		if scout >= 0:
+			var guess := _enemy_target(home, mw, mh)
+			cmds.append({"tool": "move", "units": [scout], "x": guess.x, "y": guess.y})
+			_scout_sent = true
+			why.append("scout %d -> (%d,%d)" % [scout, guess.x, guess.y])
+	if not defending:
+		var maxed := pop >= pop_cap - 2 and army.size() >= 4
+		if not _attack_active and (army.size() >= _wave_size or maxed) and tick >= int(P.attack_after):
+			_attack_active = true
+			_waves_sent += 1
+			_last_attack_order = -100000
+			why.append("wave %d: attacking with %d units" % [_waves_sent, army.size()])
+		if _attack_active:
+			var army_c := _centroid(army)
+			var near_enemies := enemies.filter(func(e): return _v(e).distance_to(army_c) < 9.0 and String(e.get("type", "")) != "hq" and String(e.get("kind", "unit")) != "building")
+			if army.size() < max(2, int(ceil(_wave_size * float(P.retreat_frac)))) and near_enemies.size() > army.size():
+				_attack_active = false
+				_wave_size += int(P.wave_growth)
+				cmds.append({"tool": "move", "units": _ids(army), "x": snappedf(staging.x, 0.1), "y": snappedf(staging.y, 0.1)})
+				why.append("retreat: army %d vs %d" % [army.size(), near_enemies.size()])
+			elif army.is_empty():
+				_attack_active = false
+				_wave_size += int(P.wave_growth)
+			else:
+				var target := _enemy_target(home, mw, mh)
+				var ehq_visible: Dictionary = {}
+				for e in enemies:
+					if String(e.get("type", "")) == "hq":
+						ehq_visible = e
+				if not ehq_visible.is_empty() and P.focus_hq and near_enemies.size() <= army.size() / 3 \
+						and _v(ehq_visible).distance_to(army_c) < 12.0:
+					if tick - _last_attack_order >= int(P.reissue) / 2:
+						cmds.append({"tool": "attack", "units": _ids(army), "target": int(ehq_visible.id)})
+						_last_attack_order = tick
+						why.append("focus enemy HQ %d" % int(ehq_visible.id))
+				elif tick - _last_attack_order >= int(P.reissue):
+					# Target found empty? Move on to the next guess.
+					if army_c.distance_to(target) < 5.0 and near_enemies.is_empty() and ehq_visible.is_empty():
+						_targets_cleared.append(target)
+						if _known_enemy_hq.is_empty() == false and _v(_known_enemy_hq).distance_to(target) < 6.0:
+							_known_enemy_hq = {}
+						target = _enemy_target(home, mw, mh)
+					cmds.append({"tool": "attack_move", "units": _ids(army), "x": target.x, "y": target.y})
+					_last_attack_order = tick
+					why.append("attack-move %d units -> (%d,%d)" % [army.size(), target.x, target.y])
+				else:
+					var idle_army := army.filter(func(u): return String(u.get("state", "")) == "idle")
+					if not idle_army.is_empty():
+						cmds.append({"tool": "attack_move", "units": _ids(idle_army), "x": target.x, "y": target.y})
+		else:
+			why.append("army %d/%d gathering at staging" % [army.size(), _wave_size])
+
+	# Hackers: hijack enemy workers in range.
+	if P.hijack and faction == "hackers":
+		for u in army:
+			if u.type != "infantry" or tick < int(_hijack_ready.get(int(u.id), 0)):
+				continue
+			for e in enemies:
+				if String(e.get("type", "")) == "worker" and _v(e).distance_to(_v(u)) <= 4.0:
+					cmds.append({"tool": "use_ability", "unit": int(u.id), "ability": "hijack", "target": int(e.id)})
+					_hijack_ready[int(u.id)] = tick + HIJACK_COOLDOWN
+					why.append("hijack worker %d" % int(e.id))
+					break
+
+	# --- finish ---------------------------------------------------------------
+	var batch := _Tools.validate_batch(cmds, mw, mh)
+	var out: Array = batch.commands
+	out.append({"tool": "wait", "ticks": int(P.every)})
+	var thinking := "[%s bot t=%d] brass %d, workers %d, army %d. %s" % [level, tick,
+		int(obs.get("resources", {}).get("brass", 0)), workers.size(), army.size(), "; ".join(why)]
+	var d := make_decision(out, thinking, 0, {}, {"level": level, "rejected": batch.rejected, "dropped": batch.dropped})
+	decision_made.emit(player, d)
+	return d
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+static func _ids(units: Array) -> Array:
+	var out: Array = []
+	for u in units:
+		out.append(int(u.id))
+	return out
+
+
+static func _find(list: Array, id: int) -> Dictionary:
+	for e in list:
+		if int(e.get("id", -1)) == id:
+			return e
+	return {}
+
+
+static func _centroid(units: Array) -> Vector2:
+	if units.is_empty():
+		return Vector2.ZERO
+	var s := Vector2.ZERO
+	for u in units:
+		s += _v(u)
+	return s / units.size()
+
+
+## Nearest node, spreading load: score = distance + 4 * workers already assigned (cap 3/node soft).
+static func _pick_node(nodes: Array, home: Vector2, load: Dictionary) -> int:
+	var best := -1
+	var best_s := INF
+	for n in nodes:
+		var id := int(n.id)
+		var s := _v(n).distance_to(home) + 4.0 * float(load.get(id, 0))
+		if s < best_s - 0.0001:
+			best_s = s
+			best = id
+	return best
+
+
+## Worker closest to home that is not already building and not carrying much.
+static func _pick_builder(workers: Array, home: Vector2, exclude: Array) -> int:
+	var best := -1
+	var best_s := INF
+	for w in workers:
+		var id := int(w.id)
+		if exclude.has(id) or String(w.get("state", "")) in ["building", "constructing"]:
+			continue
+		var s := _v(w).distance_to(home) + 0.5 * float(w.get("carrying", 0))
+		if s < best_s - 0.0001:
+			best_s = s
+			best = id
+	return best
+
+
+## Where to send the army: last-known enemy HQ, else other known enemy building,
+## else the mirrored start (maps have symmetric starts), else other corners.
+func _enemy_target(home: Vector2, mw: int, mh: int) -> Vector2i:
+	if not _known_enemy_hq.is_empty():
+		var p := _v(_known_enemy_hq)
+		return Vector2i(int(p.x), int(p.y))
+	var guesses: Array = [Vector2(mw - 1 - home.x, mh - 1 - home.y), Vector2(mw - 1 - home.x, home.y),
+		Vector2(home.x, mh - 1 - home.y), Vector2(mw / 2.0, mh / 2.0)]
+	for g in guesses:
+		var cleared := false
+		for c in _targets_cleared:
+			if Vector2(c).distance_to(g) < 6.0:
+				cleared = true
+		if not cleared:
+			return Vector2i(clampi(int(g.x), 0, mw - 1), clampi(int(g.y), 0, mh - 1))
+	_targets_cleared.clear()
+	return Vector2i(int(guesses[0].x), int(guesses[0].y))
+
+
+## Deterministic placement search: rings 4..10 tiles from home, angles fanning out
+## from the direction toward map centre. Avoids own buildings, brass nodes, the
+## home->nearest-node mining lane, blocked terrain and map edges. Skips the first
+## `_attempt_idx[type]` valid spots (previous attempts that did not appear).
+func _find_spot(btype: String, home: Vector2, fwd: Vector2, buildings: Array, nodes: Array,
+		mw: int, mh: int, map_name: String) -> Vector2i:
+	var fp := _Rules.footprint(btype, faction)
+	var terrain := _Rules.map_terrain(map_name)
+	var skip := int(_attempt_idx.get(btype, 0))
+	var lane_end := home
+	if not nodes.is_empty():
+		var nn := _pick_node(nodes, home, {})
+		lane_end = _v(_find(nodes, nn))
+	var base_ang := fwd.angle()
+	var angles := [0.0, 0.5, -0.5, 1.0, -1.0, 1.5, -1.5, 2.1, -2.1, 2.7, -2.7]
+	var found := 0
+	for r in [5.0, 6.5, 8.0, 9.5, 11.0]:
+		for a in angles:
+			var p: Vector2 = home + Vector2.from_angle(base_ang + float(a)) * float(r)
+			var tl := Vector2i(int(floor(p.x - fp.x / 2.0)), int(floor(p.y - fp.y / 2.0)))
+			if not _spot_ok(tl, fp, buildings, nodes, home, lane_end, mw, mh, terrain):
+				continue
+			if found >= skip:
+				return tl
+			found += 1
+	return Vector2i(-1, -1)
+
+
+func _spot_ok(tl: Vector2i, fp: Vector2i, buildings: Array, nodes: Array, home: Vector2,
+		lane_end: Vector2, mw: int, mh: int, terrain: Dictionary) -> bool:
+	if tl.x < 1 or tl.y < 1 or tl.x + fp.x > mw - 1 or tl.y + fp.y > mh - 1:
+		return false
+	var c := Vector2(tl.x + fp.x / 2.0, tl.y + fp.y / 2.0)
+	for b in buildings:
+		var bfp := _Rules.footprint(String(b.type), faction)
+		# Observation coords may be centre or top-left: keep clear of both readings.
+		if c.distance_to(_v(b)) < (fp.x + bfp.x) / 2.0 + 2.5:
+			return false
+		if c.distance_to(_v(b) + Vector2(bfp.x / 2.0, bfp.y / 2.0)) < (fp.x + bfp.x) / 2.0 + 1.5:
+			return false
+	for n in nodes:
+		if c.distance_to(_v(n)) < fp.x / 2.0 + 2.0:
+			return false
+	if lane_end != home and _dist_to_segment(c, home, lane_end) < fp.x / 2.0 + 1.0:
+		return false
+	if not terrain.is_empty():
+		for yy in range(tl.y, tl.y + fp.y):
+			for xx in range(tl.x, tl.x + fp.x):
+				if _Rules.tile_blocked(terrain, xx, yy):
+					return false
+	return true
+
+
+static func _dist_to_segment(p: Vector2, a: Vector2, b: Vector2) -> float:
+	var ab := b - a
+	var l2 := ab.length_squared()
+	if l2 < 0.0001:
+		return p.distance_to(a)
+	var t := clampf((p - a).dot(ab) / l2, 0.0, 1.0)
+	return p.distance_to(a + ab * t)
