@@ -112,7 +112,7 @@ func _make_agent(p: int, ccfg: Dictionary, ctl: Variant) -> Dictionary:
 		"is_ai": ctl != null, "scripted": Factory.is_scripted(ccfg),
 		"ready_tick": 0, "in_flight": false, "gen": 0,
 		"max_think_ms": int(ccfg.get("max_think_ms", DEFAULT_MAX_THINK_MS)),
-		"last_cost": {"ms": 0, "ticks": 0}, "last_thinking_tokens": 0, "notes": [],
+		"last_cost": {"ms": 0, "ticks": 0}, "last_thinking_tokens": 0, "notes": [], "last_rec": {},
 		"n_decisions": 0, "n_timeouts": 0, "sum_latency_ms": 0, "sum_cost_ticks": 0,
 		"n_commands": 0, "n_rejected": 0, "n_dropped": 0,
 	}
@@ -263,6 +263,7 @@ func _decide(a: Dictionary, t: int) -> void:
 	var ctx := {
 		"tick": t, "last_cost": a["last_cost"].duplicate(), "time_mode": time_mode, "player": p,
 		"notes": a["notes"].duplicate(), "max_think_ms": a["max_think_ms"], "match_id": match_id,
+		"last_results": _last_results(a),
 	}
 	var snap := _snapshot(p)
 	decision_started.emit(p, t)
@@ -338,6 +339,7 @@ func _decide(a: Dictionary, t: int) -> void:
 	if result.has("raw"):
 		rec["raw"] = result["raw"]
 	a["last_cost"] = {"ms": latency, "ticks": cost}
+	a["last_rec"] = rec
 	a["last_thinking_tokens"] = int(tokens.get("reasoning", 0))
 	a["n_decisions"] += 1
 	a["sum_latency_ms"] += latency
@@ -397,6 +399,18 @@ func _flush_pending() -> void:
 			var r := _submit(p, sc["cmd"])
 			e["rec"]["results"][sc["idx"]] = r
 		e["rec"]["applied_tick"] = x
+
+
+## ctx.last_results: [{"cmd", "result"}] for the controller's previous decision (results are
+## filled in place when its commands are applied; "pending" if not applied yet).
+func _last_results(a: Dictionary) -> Array:
+	var rec: Dictionary = a.get("last_rec", {})
+	var out: Array = []
+	var cmds: Array = rec.get("commands", [])
+	var res: Array = rec.get("results", [])
+	for i in range(mini(cmds.size(), res.size())):
+		out.append({"cmd": cmds[i].duplicate(true), "result": res[i].duplicate(true)})
+	return out
 
 
 func _submit(p: int, cmd: Dictionary) -> Dictionary:

@@ -52,6 +52,7 @@ var _enemy_army_est := 0.0            # decaying max of visible enemy combat uni
 var _regroup_until := -1              # tick until which the wave regroups before pushing
 var _cost_floor: Dictionary = {}      # learned minimum costs (orders that silently failed)
 var _train_probe: Dictionary = {}     # building id -> {"unit", "brass"} for trains issued into an empty queue
+var _last_errors: Dictionary = {}     # error code -> count, from ctx.last_results
 var _enemy_start := Vector2(-1, -1)   # from obs.map.enemy_start (public map info) if present
 
 
@@ -148,6 +149,41 @@ func _learn_costs(buildings: Array, tick: int) -> void:
 	_train_probe.clear()
 
 
+## ctx.last_results (runner >= AI lane amendment): [{"cmd", "result"}] of our previous
+## decision. Authoritative, so it replaces the observation-based guesses when present.
+## Returns true if results were available.
+func _learn_from_results(results: Variant) -> bool:
+	if typeof(results) != TYPE_ARRAY or results.is_empty():
+		return false
+	var re := RegEx.create_from_string("costs (\\d+)")
+	for r in results:
+		if typeof(r) != TYPE_DICTIONARY:
+			continue
+		var c: Dictionary = r.get("cmd", {})
+		var res: Dictionary = r.get("result", {})
+		if res.get("ok", true) or res.get("error", "") == "pending":
+			continue
+		var err := String(res.get("error", ""))
+		var tool := String(c.get("tool", ""))
+		_last_errors[err] = int(_last_errors.get(err, 0)) + 1
+		match err:
+			"cant_afford":
+				var what := String(c.get("unit", "")) if tool == "train" else String(c.get("building", ""))
+				var m := re.search(String(res.get("detail", "")))
+				if what != "" and m:
+					var per := int(m.get_string(1)) / maxi(1, int(c.get("count", 1)))
+					_cost_floor[what] = maxi(int(_cost_floor.get(what, 0)), per)
+			"bad_placement":
+				var bt := String(c.get("building", ""))
+				if _pending.has(bt):
+					_pending.erase(bt)
+				_attempt_idx[bt] = int(_attempt_idx.get(bt, 0)) + 1
+			"no_ability":
+				if _hijack_wins == 0:
+					_hijack_tries = 1 << 20
+	return true
+
+
 static func _front_left(b: Dictionary) -> int:
 	var q: Array = b.get("queue", [])
 	if q.is_empty():
@@ -187,7 +223,10 @@ func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:
 	for b in buildings:
 		if b.type == "hq":
 			hq = b
-	_learn_costs(buildings, tick)
+	if _learn_from_results(ctx.get("last_results", null)):
+		_train_probe.clear()
+	else:
+		_learn_costs(buildings, tick)
 	var workers: Array = units.filter(func(u): return u.type == "worker")
 	var army: Array = units.filter(func(u): return ARMY_TYPES.has(u.type))
 	var enemies: Array = obs.get("visible_enemies", [])

@@ -10,11 +10,16 @@ extends "res://ai/controller.gd"
 ##   max_think_ms (default 20000): abort the call after this; commands = []
 ##   temperature, max_tokens, num_ctx (ollama), think (ollama: true/false/"low"...),
 ##   native_tools (force true/false), default_wait_ticks (appended when model sends no wait)
+##   prompt: "lite" (default: short system prompt + text state + advisor) | "full" (JSON observation)
+##   advisor (lite only, default true), advisor_pick (default true: the model may answer
+##   "USE 1,3" to issue numbered advisor suggestions), max_commands (lite default 6, full 12)
+##   In lite mode thinking defaults off (config think overrides) and max_tokens defaults to 384.
 
 const _Prompt = preload("res://ai/prompt.gd")
 const _Tools = preload("res://ai/tools.gd")
 const _Reasoning = preload("res://ai/reasoning.gd")
 const _Repair = preload("res://ai/repair.gd")
+const _Advisor = preload("res://ai/advisor.gd")
 
 var client: RefCounted
 var notes = _Prompt.Notes.new()
@@ -24,12 +29,27 @@ var _system_hash: String = ""
 ## Set true while a call is in flight; abort() makes the current call stop.
 var busy: bool = false
 var _abort_requested := false
+var lite := true
+var use_advisor := true
+var advisor_pick := true
+var max_commands := 6
+var _advice: Dictionary = {}
 
 
 func _init(p_player: int = 0, p_config: Dictionary = {}, p_faction: String = "", p_client: RefCounted = null) -> void:
 	super(p_player, p_config, p_faction)
 	client = p_client
 	max_think_ms = int(p_config.get("max_think_ms", 20000))
+	lite = String(p_config.get("prompt", "lite")) != "full"
+	use_advisor = lite and bool(p_config.get("advisor", true))
+	advisor_pick = use_advisor and bool(p_config.get("advisor_pick", true))
+	max_commands = clampi(int(p_config.get("max_commands", 6 if lite else _Tools.MAX_COMMANDS)), 1, _Tools.MAX_COMMANDS)
+	if lite and client != null and String(client.backend) in ["ollama", "llama_server", "mlx"] \
+			and typeof(client.get("extra")) == TYPE_DICTIONARY:
+		if not client.extra.has("think"):
+			client.extra["think"] = false
+		if not client.extra.has("max_tokens"):
+			client.extra["max_tokens"] = 384
 
 
 func describe() -> String:
@@ -38,7 +58,8 @@ func describe() -> String:
 
 func prompt_meta() -> Dictionary:
 	return {"backend": client.backend if client else "", "model": client.model if client else "",
-		"system_hash": _system_hash, "native_tools": client.native_tools if client else false}
+		"system_hash": _system_hash, "native_tools": client.native_tools if client else false,
+		"prompt_style": "lite" if lite else "full", "advisor": use_advisor}
 
 
 func prepare() -> Dictionary:
@@ -56,10 +77,21 @@ func abort() -> void:
 
 
 func build_messages(obs: Dictionary, ctx: Dictionary) -> Array:
-	var sys := _Prompt.system_prompt(faction if faction != "" else String(obs.get("faction", "hackers")), client.native_tools, client.hybrid_prompt)
+	var f := faction if faction != "" else String(obs.get("faction", "hackers"))
+	var sys: String
+	var user: String
+	if lite:
+		var text_protocol: bool = (not client.native_tools) or client.hybrid_prompt
+		sys = _Prompt.system_prompt_lite(f, client.native_tools, client.hybrid_prompt, max_commands, advisor_pick)
+		_advice = _Advisor.advise(obs) if use_advisor else {}
+		if advisor_pick and not _advice.is_empty():
+			_advice["pick"] = true
+		user = _Prompt.user_message_lite(obs, ctx, notes.get_all(), _advice, text_protocol)
+	else:
+		sys = _Prompt.system_prompt(f, client.native_tools, client.hybrid_prompt)
+		user = _Prompt.user_message(obs, ctx, notes.get_all())
 	_system_hash = str(sys.hash())
-	return [{"role": "system", "content": sys},
-		{"role": "user", "content": _Prompt.user_message(obs, ctx, notes.get_all())}]
+	return [{"role": "system", "content": sys}, {"role": "user", "content": user}]
 
 
 func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:
@@ -93,14 +125,22 @@ func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:
 	var ex := _Reasoning.extract(String(res.get("thinking", "")), String(res.get("content", "")), res.get("tool_calls", []))
 	var map: Dictionary = obs.get("map", {})
 	var calls: Array = ex.calls
+	var used: Array = []
+	if advisor_pick and not _advice.is_empty():
+		used = parse_use(String(ex.visible), _advice.get("calls", []).size())
+		var picked: Array = []
+		for i in used:
+			picked.append(_advice.calls[i - 1].duplicate(true))
+		calls = picked + calls
 	var repairs: Array = []
 	if bool(config.get("repair", true)):
-		calls = []
-		for c in ex.calls:
+		var fixed: Array = []
+		for c in calls:
 			var rp := _Repair.repair(c, obs)
-			calls.append(rp.call)
+			fixed.append(rp.call)
 			repairs.append_array(rp.repairs)
-	var batch := _Tools.validate_batch(calls, int(map.get("w", 64)), int(map.get("h", 64)))
+		calls = fixed
+	var batch := _Tools.validate_batch(calls, int(map.get("w", 64)), int(map.get("h", 64)), max_commands)
 	var commands: Array = batch.commands
 	if timed_out or res.get("aborted", false):
 		# Spec §8: max_think_ms aborts a call (cost = max, commands = []).
@@ -123,6 +163,10 @@ func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:
 		"tool_calls_raw": ex.calls, "rejected": batch.rejected, "dropped": batch.dropped,
 		"notes": batch.notes, "repairs": repairs, "first_token_ms": res.get("first_token_ms", -1), "attempts": attempts,
 	}
+	if use_advisor:
+		raw["advisor_used"] = used
+		raw["advisor_calls"] = _advice.get("calls", [])
+		raw["advisor_followed"] = _followed(_advice.get("calls", []), commands)
 	var d := make_decision(commands, ex.thinking, latency, tokens, raw)
 	# Spec §15: exact prompt for HALO export.
 	var pm := prompt_meta()
@@ -132,3 +176,41 @@ func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:
 	d["prompt_meta"] = pm
 	decision_made.emit(player, d)
 	return d
+
+
+## How many advisor suggestions were issued unchanged (same tool and key arguments).
+static func _followed(adv: Array, commands: Array) -> int:
+	var n := 0
+	for a in adv:
+		for c in commands:
+			if String(c.get("tool", "")) != String(a.get("tool", "")):
+				continue
+			var same := true
+			for k in a:
+				if k != "tool" and str(c.get(k)) != str(a[k]) and not (typeof(a[k]) in [TYPE_INT, TYPE_FLOAT] and typeof(c.get(k)) in [TYPE_INT, TYPE_FLOAT] and int(c[k]) == int(a[k])):
+					if typeof(a[k]) == TYPE_ARRAY and typeof(c.get(k)) == TYPE_ARRAY and a[k].size() == c[k].size():
+						continue
+					same = false
+			if same:
+				n += 1
+				break
+	return n
+
+
+## "USE 1,3" / "use: 2 and 4" / "USE ALL" -> [1, 3] (1-based, unique, in range). Last USE line wins.
+static func parse_use(text: String, n: int) -> Array:
+	var re := RegEx.create_from_string("(?m)(?:^[ \\t>*\\-]*(?i:use)|\\bUSE)\\b\\s*:?\\s*((?i:all)|\\[?\\d+\\]?(?:\\s*(?:,|and|&|\\s)\\s*\\[?\\d+\\]?)*)")
+	var ms := re.search_all(text)
+	if ms.is_empty():
+		return []
+	var g := ms[ms.size() - 1].get_string(1).to_lower()
+	var out: Array = []
+	if g == "all":
+		for i in range(1, n + 1):
+			out.append(i)
+		return out
+	for m in RegEx.create_from_string("\\d+").search_all(g):
+		var i := int(m.get_string())
+		if i >= 1 and i <= n and not out.has(i):
+			out.append(i)
+	return out

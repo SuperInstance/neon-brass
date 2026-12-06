@@ -108,7 +108,7 @@ func run(t) -> bool:
 	t.eq(d.commands, [{"tool": "note", "text": "tech to factory"}, {"tool": "train", "building": 9, "unit": "infantry", "count": 1}], "decision: note + repaired train")
 	t.eq(d.thinking, "Barracks first.", "decision thinking from prose")
 	t.check(d.prompt_meta.system_prompt.contains("<tool_call>"), "text protocol in system prompt for non-tool model")
-	t.check(d.prompt_meta.user_prompt.contains("\"tick\":3000"), "user prompt recorded")
+	t.check(d.prompt_meta.user_prompt.contains("Tick 3000") and d.prompt_meta.user_prompt.contains("ADVISOR"), "lite user prompt recorded with advisor")
 	t.eq(d.raw.repairs, ["train.building 'barracks' -> 9"], "repair logged")
 	obs.erase("last_decision")  # runner normally injects it; fall back to ctx.last_cost
 	var d2: Dictionary = await ctl.decide(obs, {"tick": 3100, "last_cost": {"ms": 500, "ticks": 10}, "time_mode": "fast"})
