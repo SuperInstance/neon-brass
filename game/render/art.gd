@@ -1,8 +1,10 @@
 class_name Art
 extends RefCounted
 ## Single point of contact between UI/render code and ASSETS lane files.
-## Reads res://ui/art_manifest.json; every lookup returns "" / null when the
-## asset is absent so callers fall back to procedural visuals or silence.
+## Reads res://ui/art_manifest.json (ASSETS lane schema: {"assets": {id: {path,
+## variants?, frames?, playlist?, ...}}, "palette": {...}}). Every lookup returns
+## ""/[]/null when an asset is absent so callers fall back to procedural visuals
+## or silence.
 
 const MANIFEST := "res://ui/art_manifest.json"
 
@@ -19,6 +21,9 @@ const NIGHT := Color(0.025, 0.03, 0.06)
 const PANEL_BG := Color(0.04, 0.045, 0.07, 0.92)
 const TEXT := Color(0.9, 0.93, 1.0)
 const TEXT_DIM := Color(0.55, 0.6, 0.72)
+
+## Render option: draw units with ASSETS sprites (true) or procedural 3D models.
+static var use_unit_sprites := true
 
 static var _manifest: Dictionary = {}
 static var _loaded := false
@@ -43,45 +48,66 @@ static func team_color(player: int) -> Color:
 static func faction_accent(faction: String) -> Color:
 	return LIME if faction == "hackers" else AMBER
 
-static func _lookup(section: String, id: String, faction: String = "") -> Variant:
-	var sec: Dictionary = manifest().get(section, {})
-	if faction != "" and sec.has(id + "@" + faction):
-		var v = sec[id + "@" + faction]
-		if (v is String and v != "") or (v is Array and not v.is_empty()):
-			return v
-	return sec.get(id, null)
+static func entry(id: String) -> Dictionary:
+	var a: Dictionary = manifest().get("assets", {})
+	var e = a.get(id, null)
+	return e if e is Dictionary else {}
 
-static func path(section: String, id: String, faction: String = "") -> String:
-	var v = _lookup(section, id, faction)
-	if v is String and v != "" and ResourceLoader.exists(v):
-		return v
+## First id in `ids` that has an entry ("" if none).
+static func first(ids: Array) -> String:
+	for id in ids:
+		if not entry(id).is_empty():
+			return id
 	return ""
 
-static func paths(section: String, id: String) -> Array:
-	var v = _lookup(section, id)
-	var out: Array = []
-	if v is String and v != "":
-		v = [v]
-	if v is Array:
-		for p in v:
-			if p is String and p != "" and ResourceLoader.exists(p):
-				out.append(p)
-	return out
+static func path(id: String) -> String:
+	var p := str(entry(id).get("path", ""))
+	return p if p != "" and ResourceLoader.exists(p) else ""
 
-static func load_res(section: String, id: String, faction: String = "") -> Resource:
-	var p := path(section, id, faction)
+## All alternatives for an id: playlist > variants > [path]
+static func paths(id: String) -> Array:
+	var e := entry(id)
+	var src: Array = []
+	if e.get("playlist") is Array:
+		src = e.playlist
+	elif e.get("variants") is Array:
+		src = e.variants
+	elif e.has("path"):
+		src = [e.path]
+	return src.filter(func(p): return p is String and ResourceLoader.exists(p))
+
+static func frames(id: String) -> Array:
+	var f = entry(id).get("frames", null)
+	if f is Array:
+		return f.filter(func(p): return p is String and ResourceLoader.exists(p))
+	return []
+
+static func res(p: String) -> Resource:
 	if p == "":
 		return null
 	if not _cache.has(p):
 		_cache[p] = load(p)
 	return _cache[p]
 
-static func model(id: String, faction: String = "") -> PackedScene:
-	var r := load_res("models", id, faction)
-	return r as PackedScene
-
 static func texture(id: String) -> Texture2D:
-	return load_res("textures", id) as Texture2D
+	return res(path(id)) as Texture2D
+
+static func textures(id: String) -> Array:
+	return paths(id).map(func(p): return res(p))
+
+static func frame_textures(id: String) -> Array:
+	return frames(id).map(func(p): return res(p))
 
 static func font(id: String) -> Font:
-	return load_res("fonts", id) as Font
+	var e := entry(id)
+	var f := res(path(id)) as Font
+	if f and id == "font.display":
+		var fv := FontVariation.new()
+		fv.base_font = f
+		fv.variation_opentype = {"wght": 700}
+		return fv
+	return f
+
+static func palette_color(key: String, fallback: Color) -> Color:
+	var p: Dictionary = manifest().get("palette", {})
+	return Color(str(p[key])) if p.has(key) else fallback

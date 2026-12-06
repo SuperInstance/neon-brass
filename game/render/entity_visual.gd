@@ -39,18 +39,14 @@ func setup(e: Dictionary, fac: String, fp: float) -> void:
 	_team = Art.team_color(owner_id)
 	_model_root = Node3D.new()
 	add_child(_model_root)
-	var scene: PackedScene = null
-	if kind != "resource":
-		scene = Art.model(("unit." if kind == "unit" else "building.") + type, faction)
-	else:
-		scene = Art.model("resource." + type)
-	if scene:
-		_use_asset(scene)
-	else:
-		match kind:
-			"unit": _build_unit()
-			"building": _build_building()
-			_: _build_resource()
+	match kind:
+		"unit":
+			if not (Art.use_unit_sprites and _build_unit_sprite()):
+				_build_unit()
+		"building": _build_building()
+		_:
+			if not _build_resource_sprite():
+				_build_resource()
 	_build_ring()
 	_cur = _to_world(e)
 	_prev = _cur
@@ -74,8 +70,14 @@ func update_from(e: Dictionary) -> void:
 		_model_root.scale = Vector3(1, clampf(0.15 + 0.85 * p, 0.15, 1.0), 1)
 	if kind == "resource":
 		var amt := float(e.get("amount", 3000))
-		var s := clampf(0.45 + amt / 4000.0, 0.45, 1.2)
-		_model_root.scale = Vector3(s, s, s)
+		if has_meta("sprite"):
+			var stages: Array = get_meta("stages")
+			if stages.size() > 1:
+				var i := clampi(int((1.0 - clampf(amt / 3000.0, 0.0, 1.0)) * stages.size()), 0, stages.size() - 1)
+				(get_meta("sprite") as Sprite3D).texture = Art.res(stages[i])
+		else:
+			var s := clampf(0.45 + amt / 4000.0, 0.45, 1.2)
+			_model_root.scale = Vector3(s, s, s)
 
 func interpolate(alpha: float, delta: float, target_pos: Variant) -> void:
 	_t += delta
@@ -167,24 +169,92 @@ func _torus(parent: Node3D, inner: float, outer: float, mat: Material, pos: Vect
 	m.ring_segments = 6
 	return _mesh(parent, m, mat, pos, rot, glow)
 
-func _use_asset(scene: PackedScene) -> void:
-	var inst := scene.instantiate()
-	_model_root.add_child(inst)
-	if inst is Node3D:
-		# fit to footprint
-		var aabb := AABB()
-		var first := true
-		for mi in inst.find_children("*", "MeshInstance3D", true, false):
-			var a: AABB = mi.get_aabb()
-			a = mi.transform * a
-			aabb = a if first else aabb.merge(a)
-			first = false
-		var span := maxf(aabb.size.x, aabb.size.z)
-		if span > 0.001:
-			var target := footprint * (0.9 if kind == "building" else 0.8)
-			inst.scale = Vector3.ONE * (target / span)
-		height = maxf(0.5, aabb.size.y * inst.scale.y)
-	_body = inst
+# --------------------------------------------------------------- ASSETS sprites
+func _sprite(parent: Node3D, tex: Texture2D, scale_px: float, flat: bool, pivot: Vector2 = Vector2(0.5, 0.5)) -> Sprite3D:
+	var sp := Sprite3D.new()
+	sp.texture = tex
+	sp.pixel_size = scale_px / 64.0
+	sp.shaded = true
+	sp.alpha_cut = SpriteBase3D.ALPHA_CUT_DISCARD
+	sp.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+	if flat:
+		sp.axis = Vector3.AXIS_Y
+	else:
+		sp.billboard = BaseMaterial3D.BILLBOARD_FIXED_Y
+	var sz := tex.get_size()
+	sp.offset = Vector2((0.5 - pivot.x) * sz.x, (pivot.y - 0.5) * sz.y)
+	sp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	parent.add_child(sp)
+	return sp
+
+## Units from ASSETS top-down sprites, lying on the street; lit by neon lights.
+func _build_unit_sprite() -> bool:
+	var base := "unit." + type
+	var body_id := ""
+	var turret_id := ""
+	if type == "tank":
+		body_id = Art.first(["unit.tank.%s.body" % faction, "unit.tank.body"])
+		turret_id = Art.first(["unit.tank.%s.turret" % faction, "unit.tank.turret"])
+	else:
+		body_id = Art.first(["%s.%s" % [base, faction], base])
+	if body_id == "" or Art.texture(body_id) == null:
+		return false
+	_body = Node3D.new()
+	_model_root.add_child(_body)
+	var be := Art.entry(body_id)
+	var up_forward := str(be.get("forward", "right")) == "up"
+	var holder := Node3D.new()
+	holder.position.y = 0.06
+	# Sprite3D on AXIS_Y: image +x -> world +x, image up -> world -z.
+	if up_forward:
+		holder.rotation.y = -PI / 2.0
+	_body.add_child(holder)
+	var body := _sprite(holder, Art.texture(body_id), float(be.get("scale", 0.6)) * 1.1, true)
+	body.modulate = Color(0.95, 0.95, 1.0)
+	if turret_id != "" and Art.texture(turret_id):
+		var te := Art.entry(turret_id)
+		_turret = Node3D.new()
+		_turret.position.y = 0.1
+		_body.add_child(_turret)
+		var th := Node3D.new()
+		th.rotation.y = -PI / 2.0
+		_turret.add_child(th)
+		var pv: Array = te.get("pivot", [0.5, 0.5])
+		_sprite(th, Art.texture(turret_id), float(te.get("scale", 0.8)) * 1.1, true, Vector2(pv[0], pv[1]))
+	match type:
+		"tank":
+			height = 0.6
+			footprint = 1.3
+		"infantry":
+			height = 0.5
+			footprint = 0.7
+		_:
+			height = 0.45
+			footprint = 0.6
+	# neon team ring + carry glow
+	var team_glow := Mats.glow(_team, 2.0)
+	_torus(_model_root, footprint * 0.36, footprint * 0.36 + 0.035, team_glow, Vector3(0, 0.03, 0))
+	var under := _cyl(_model_root, footprint * 0.42, footprint * 0.42, 0.01, Mats.additive(Color(_team.r, _team.g, _team.b, 0.22)), Vector3(0, 0.015, 0), Vector3.ZERO, 16, true)
+	under.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	if type == "worker":
+		_carry = _sphere(_body, 0.09, Mats.glow(Art.AMBER, 1.8), Vector3(-0.18, 0.15, 0), true)
+	return true
+
+func _build_resource_sprite() -> bool:
+	var id := "resource." + type
+	var tex := Art.texture(id)
+	if tex == null:
+		return false
+	height = 0.9
+	footprint = 1.2
+	_body = _model_root
+	var e := Art.entry(id)
+	var sp := _sprite(_model_root, tex, float(e.get("scale", 0.8)) * 1.3, false, Vector2(0.5, 0.92))
+	sp.modulate = Color(1.0, 0.85, 0.55)
+	set_meta("stages", Art.paths(id) if not e.has("stages") else e.stages)
+	set_meta("sprite", sp)
+	_cyl(_model_root, 0.5, 0.55, 0.02, Mats.additive(Color(1.0, 0.6, 0.2, 0.25)), Vector3(0, 0.02, 0), Vector3.ZERO, 16, true)
+	return true
 
 # --------------------------------------------------------------- units
 func _build_unit() -> void:

@@ -103,7 +103,7 @@ class Card extends PanelContainer:
 		_text.custom_minimum_size = Vector2(380, 120)
 		_text.add_theme_font_size_override("normal_font_size", 13)
 		_text.add_theme_color_override("default_color", Color(0.82, 0.86, 0.95))
-		var mf := Art.font("mono")
+		var mf := Art.font("font.mono")
 		if mf:
 			_text.add_theme_font_override("normal_font", mf)
 		_body.add_child(_text)

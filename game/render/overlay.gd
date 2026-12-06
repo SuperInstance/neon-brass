@@ -31,7 +31,7 @@ func _draw() -> void:
 		var hp := int(v.data.get("hp", 0))
 		var mhp := maxi(1, int(v.data.get("max_hp", 1)))
 		var prog := float(v.data.get("progress", 1.0))
-		var show := sel.has(id) or hp < mhp or show_all_bars or id == world.hovered_id or prog < 1.0
+		var show: bool = sel.has(id) or hp < mhp or show_all_bars or id == world.hovered_id or prog < 1.0
 		if not show or v.last_known:
 			continue
 		var sp = world.screen_pos(id, 0.25)

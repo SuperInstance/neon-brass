@@ -8,11 +8,15 @@ extends Node
 
 const BUSES := ["Music", "SFX", "Ambience"]
 const POOL := 16
-const EVENT_SFX := {
-	"shot": "shot.%s", "hit": "hit", "death": "death.%s", "build_start": "build_start",
-	"build_done": "build_done", "train_done": "train_done", "gather": "gather", "deposit": "deposit",
-	"ability": "ability", "hq_destroyed": "hq_destroyed", "alert": "alert",
+## Short aliases -> manifest ids ("%s" = faction of the local player)
+const ALIAS := {
+	"ui.click": "sfx.ui.click", "ui.error": "sfx.ui.error", "ui.hover": "sfx.ui.hover",
+	"ui.open": "sfx.ui.open", "ui.close": "sfx.ui.close", "ui.confirm": "sfx.ui.confirm", "ui.select": "sfx.ui.select",
+	"ack.select": "voice.%s.select", "ack.move": "voice.%s.move", "ack.attack": "voice.%s.attack",
 }
+
+## Faction of the local player, for voice lines.
+static var faction := "hackers"
 
 static var _inst: AudioManager
 
@@ -75,7 +79,10 @@ static func stop_music() -> void:
 
 static func sfx(id: String, volume_db: float = 0.0, pitch_var: float = 0.08) -> void:
 	if is_live():
-		_inst._play_sfx(id, volume_db, pitch_var)
+		var full: String = ALIAS.get(id, id)
+		if "%s" in full:
+			full = full % faction
+		_inst._play_sfx(full, volume_db, pitch_var)
 
 static func ui(id: String) -> void:
 	sfx(id, -4.0, 0.0)
@@ -95,36 +102,61 @@ static func get_volume(bus: String) -> float:
 	return db_to_linear(AudioServer.get_bus_volume_db(i)) if i >= 0 else 1.0
 
 ## Map §4 sim events to sounds; quieter with distance from the camera focus.
-static func on_events(events: Array, listener: Vector2, hear_radius: float = 26.0) -> void:
+## factions: per-player faction names (for faction-flavoured weapons).
+static func on_events(events: Array, listener: Vector2, factions: Array = [], hear_radius: float = 26.0) -> void:
 	if not is_live():
 		return
 	for ev in events:
-		var t := str(ev.get("type", ""))
-		if not EVENT_SFX.has(t):
+		var id := event_sfx(ev, factions)
+		if id == "":
 			continue
-		var id: String = EVENT_SFX[t]
-		var ut := str(ev.get("unit_type", ""))
-		if t == "shot":
-			id = id % (ut if ut != "" else "infantry")
-		elif t == "death":
-			id = id % ("tank" if ut == "tank" else ("building" if ut in ["hq", "barracks", "factory"] else "unit"))
+		var t := str(ev.get("type", ""))
 		var d := listener.distance_to(Vector2(float(ev.get("x", 0)), float(ev.get("y", 0))))
 		if d > hear_radius and t != "hq_destroyed" and t != "alert":
 			continue
-		var vol := -20.0 * clampf(d / hear_radius, 0.0, 1.0)
+		var vol := -18.0 * clampf(d / hear_radius, 0.0, 1.0)
+		if t in ["gather", "deposit", "hit"]:
+			vol -= 8.0
 		_inst._play_sfx(id, vol, 0.1)
+
+static func event_sfx(ev: Dictionary, factions: Array) -> String:
+	var t := str(ev.get("type", ""))
+	var ut := str(ev.get("unit_type", ""))
+	var owner := int(ev.get("owner", -1))
+	var fac: String = factions[owner] if owner >= 0 and owner < factions.size() else "suits"
+	match t:
+		"shot":
+			match ut:
+				"tank": return "sfx.emp" if fac == "hackers" else "sfx.cannon"
+				"worker": return ""
+				_: return "sfx.laser" if fac == "hackers" else "sfx.gunfire"
+		"hit": return "sfx.cannon_hit" if ut == "tank" else "sfx.hit_metal"
+		"death":
+			if ut in ["hq", "barracks", "factory", "tank"]:
+				return "sfx.explosion_big"
+			return "sfx.explosion"
+		"build_start": return "sfx.construction"
+		"build_done": return "sfx.build_done"
+		"train_done": return "sfx.train_done"
+		"gather": return "sfx.gather"
+		"deposit": return "sfx.deposit"
+		"ability": return "sfx.hijack"
+		"hq_destroyed": return "sfx.alarm"
+		"alert": return "sfx.alert_under_attack"
+	return ""
 
 # ------------------------------------------------------------------ internals
 func _play_list(name: String) -> void:
 	if name == _playlist_name:
 		return
 	_playlist_name = name
-	_playlist = Art.paths("music", name)
+	_playlist = Art.paths("music." + name)
 	_track = 0
 	if _playlist.is_empty():
 		_music_a.stop()
 		return
-	_playlist.shuffle()
+	if name != "victory" and name != "defeat":
+		_playlist.shuffle()
 	_start_track()
 
 func _start_track() -> void:
@@ -139,13 +171,13 @@ func _start_track() -> void:
 	create_tween().tween_property(_music_a, "volume_db", 0.0, 1.5)
 
 func _next_track() -> void:
-	if _playlist.is_empty():
+	if _playlist.is_empty() or not bool(Art.entry("music." + _playlist_name).get("loop", true)):
 		return
 	_track += 1
 	_start_track()
 
 func _play_sfx(id: String, volume_db: float, pitch_var: float) -> void:
-	var paths := Art.paths("sfx", id)
+	var paths := Art.paths(id)
 	if paths.is_empty():
 		return
 	var now := Time.get_ticks_msec()
@@ -178,14 +210,12 @@ func _set_ambience(ids: Array) -> void:
 	for id in ids:
 		if _amb.has(id):
 			continue
-		var paths := Art.paths("ambience", id)
+		var paths := Art.paths("ambience." + id)
 		if paths.is_empty():
 			continue
-		var s := _load_stream(paths[0])
+		var s := _load_stream(paths[_rng.randi() % paths.size()])
 		if s == null:
 			continue
-		if "loop" in s:
-			s.set("loop", true)
 		var p := _player("Ambience")
 		p.stream = s
 		p.play()
