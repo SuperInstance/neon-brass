@@ -1,8 +1,10 @@
 class_name AiFactory
 extends RefCounted
 ## Builds a Controller from a §6 controller config dict.
-##   AiFactory.create(player, {"type":"scripted","level":"hard"}, "suits")
-##   AiFactory.create(player, {"type":"llm","backend":"ollama","model":"qwen2.5:7b-instruct"}, "hackers")
+## Spec §15: static create(cfg, player) -> Controller (faction optional; controllers
+## otherwise read it from the first observation).
+##   AiFactory.create({"type":"scripted","level":"hard"}, 1)
+##   AiFactory.create({"type":"llm","backend":"ollama","model":"qwen2.5:7b-instruct"}, 0, "hackers")
 ## Also parses CLI shorthands for --p0= / --p1= (spec §7):
 ##   "human", "scripted", "scripted:hard", "ollama:gemma3:4b", "llama_server", "mlx:<model>",
 ##   "openai_compat:<model>@http://host:port", "remote:anthropic:claude-sonnet-5-5", or a JSON object.
@@ -41,7 +43,7 @@ static func make_client(cfg: Dictionary) -> RefCounted:
 			return _OpenAI.new(cfg)
 
 
-static func create(player: int, cfg: Dictionary, faction: String = "") -> RefCounted:
+static func create(cfg: Dictionary, player: int, faction: String = "") -> RefCounted:
 	var t := String(cfg.get("type", "scripted"))
 	match t:
 		"scripted":

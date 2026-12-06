@@ -16,15 +16,15 @@ const LEVELS := {
 	"easy": {"every": 40, "workers": 8, "barracks_at": 7, "max_barracks": 1, "max_factory": 1, "factory_at": 7200,
 		"first_wave": 8, "wave_growth": 2, "attack_after": 7200, "focus_hq": false,
 		"defend_radius": 10.0, "scout_at": -1, "hijack": false, "pull_workers": false,
-		"reissue": 200, "queue_depth": 1, "retreat_frac": 0.0},
+		"reissue": 200, "queue_depth": 1, "retreat_frac": 0.0, "advantage": 0.0, "regroup": false},
 	"normal": {"every": 20, "workers": 12, "barracks_at": 7, "max_barracks": 2, "max_factory": 1, "factory_at": 3600,
 		"first_wave": 8, "wave_growth": 3, "attack_after": 4800, "focus_hq": true,
 		"defend_radius": 14.0, "scout_at": 2400, "hijack": true, "pull_workers": false,
-		"reissue": 100, "queue_depth": 2, "retreat_frac": 0.3},
+		"reissue": 100, "queue_depth": 2, "retreat_frac": 0.3, "advantage": 0.0, "regroup": true},
 	"hard": {"every": 10, "workers": 16, "barracks_at": 6, "max_barracks": 3, "max_factory": 2, "factory_at": 2400,
-		"first_wave": 6, "wave_growth": 4, "attack_after": 3600, "focus_hq": true,
+		"first_wave": 10, "wave_growth": 4, "attack_after": 3600, "focus_hq": true,
 		"defend_radius": 16.0, "scout_at": 1500, "hijack": true, "pull_workers": true,
-		"reissue": 60, "queue_depth": 2, "retreat_frac": 0.35},
+		"reissue": 60, "queue_depth": 2, "retreat_frac": 0.35, "advantage": 1.2, "regroup": true},
 }
 const BUILD_TIMEOUT := 500       # ticks before a placement is considered failed
 const HIJACK_COOLDOWN := 1200    # our own conservative re-try interval
@@ -45,6 +45,8 @@ var _targets_cleared: Array = []      # Vector2 positions found empty
 var _scout_sent := false
 var _hijack_ready: Dictionary = {}    # unit id -> tick
 var _known_enemy_hq: Dictionary = {}  # last known enemy hq dict
+var _enemy_army_est := 0.0            # decaying max of visible enemy combat units
+var _regroup_until := -1              # tick until which the wave regroups before pushing
 
 
 func _init(p_player: int = 0, p_config: Dictionary = {}, p_faction: String = "") -> void:
@@ -58,6 +60,10 @@ func _init(p_player: int = 0, p_config: Dictionary = {}, p_faction: String = "")
 
 func describe() -> String:
 	return "scripted:" + level
+
+
+func prompt_meta() -> Dictionary:
+	return {"model": "scripted:" + level, "backend": "scripted", "system_hash": ""}
 
 
 # ---------------------------------------------------------------------------
@@ -318,17 +324,31 @@ func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:
 			cmds.append({"tool": "move", "units": [scout], "x": guess.x, "y": guess.y})
 			_scout_sent = true
 			why.append("scout %d -> (%d,%d)" % [scout, guess.x, guess.y])
+	var seen_army := enemies.filter(func(e): return ARMY_TYPES.has(String(e.get("type", "")))).size()
+	_enemy_army_est = maxf(float(seen_army), _enemy_army_est * 0.98)
 	if not defending:
 		var maxed := pop >= pop_cap - 2 and army.size() >= 4
-		if not _attack_active and (army.size() >= _wave_size or maxed) and tick >= int(P.attack_after):
+		var strong_enough := float(army.size()) >= _enemy_army_est * float(P.advantage)
+		if not _attack_active and (army.size() >= _wave_size and strong_enough or maxed) and tick >= int(P.attack_after):
 			_attack_active = true
 			_waves_sent += 1
 			_last_attack_order = -100000
-			why.append("wave %d: attacking with %d units" % [_waves_sent, army.size()])
-		if _attack_active:
+			_regroup_until = tick + 400 if P.regroup else -1
+			why.append("wave %d: attacking with %d units (enemy est %.0f)" % [_waves_sent, army.size(), _enemy_army_est])
+		var fwd_rally := home + fwd * 14.0
+		if _attack_active and tick < _regroup_until:
+			var near_rally := army.filter(func(u): return _v(u).distance_to(fwd_rally) < 5.0).size()
+			if near_rally >= int(ceil(army.size() * 0.8)):
+				_regroup_until = -1
+			elif tick - _last_attack_order >= int(P.reissue):
+				cmds.append({"tool": "move", "units": _ids(army), "x": snappedf(fwd_rally.x, 0.1), "y": snappedf(fwd_rally.y, 0.1)})
+				_last_attack_order = tick
+				why.append("regroup %d/%d at (%d,%d)" % [near_rally, army.size(), fwd_rally.x, fwd_rally.y])
+		if _attack_active and tick >= _regroup_until:
 			var army_c := _centroid(army)
 			var near_enemies := enemies.filter(func(e): return _v(e).distance_to(army_c) < 9.0 and String(e.get("type", "")) != "hq" and String(e.get("kind", "unit")) != "building")
-			if army.size() < max(2, int(ceil(_wave_size * float(P.retreat_frac)))) and near_enemies.size() > army.size():
+			var outnumbered: bool = level == "hard" and near_enemies.size() >= 4 and near_enemies.size() > army.size() * 1.5
+			if outnumbered or (army.size() < max(2, int(ceil(_wave_size * float(P.retreat_frac)))) and near_enemies.size() > army.size()):
 				_attack_active = false
 				_wave_size += int(P.wave_growth)
 				cmds.append({"tool": "move", "units": _ids(army), "x": snappedf(staging.x, 0.1), "y": snappedf(staging.y, 0.1)})
@@ -355,12 +375,23 @@ func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:
 						if _known_enemy_hq.is_empty() == false and _v(_known_enemy_hq).distance_to(target) < 6.0:
 							_known_enemy_hq = {}
 						target = _enemy_target(home, mw, mh)
-					cmds.append({"tool": "attack_move", "units": _ids(army), "x": target.x, "y": target.y})
+					if P.regroup and army_c.distance_to(target) > 12.0:
+						# Advance as a blob: step 8 tiles from the centroid; stragglers converge.
+						var step_p: Vector2 = army_c + (Vector2(target) - army_c).normalized() * 8.0
+						var front: Array = army.filter(func(u): return _v(u).distance_to(army_c) <= 6.0)
+						var lag: Array = army.filter(func(u): return _v(u).distance_to(army_c) > 6.0)
+						if not front.is_empty():
+							cmds.append({"tool": "attack_move", "units": _ids(front), "x": snappedf(step_p.x, 0.1), "y": snappedf(step_p.y, 0.1)})
+						if not lag.is_empty():
+							cmds.append({"tool": "attack_move", "units": _ids(lag), "x": snappedf(army_c.x, 0.1), "y": snappedf(army_c.y, 0.1)})
+						why.append("advance %d units (+%d stragglers) -> (%d,%d) toward (%d,%d)" % [front.size(), lag.size(), step_p.x, step_p.y, target.x, target.y])
+					else:
+						cmds.append({"tool": "attack_move", "units": _ids(army), "x": target.x, "y": target.y})
+						why.append("attack-move %d units -> (%d,%d)" % [army.size(), target.x, target.y])
 					_last_attack_order = tick
-					why.append("attack-move %d units -> (%d,%d)" % [army.size(), target.x, target.y])
 				else:
 					var idle_army := army.filter(func(u): return String(u.get("state", "")) == "idle")
-					if not idle_army.is_empty():
+					if not idle_army.is_empty() and not P.regroup:
 						cmds.append({"tool": "attack_move", "units": _ids(idle_army), "x": target.x, "y": target.y})
 		else:
 			why.append("army %d/%d gathering at staging" % [army.size(), _wave_size])
@@ -384,6 +415,7 @@ func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:
 	var thinking := "[%s bot t=%d] brass %d, workers %d, army %d. %s" % [level, tick,
 		int(obs.get("resources", {}).get("brass", 0)), workers.size(), army.size(), "; ".join(why)]
 	var d := make_decision(out, thinking, 0, {}, {"level": level, "rejected": batch.rejected, "dropped": batch.dropped})
+	d["prompt_meta"] = prompt_meta()
 	decision_made.emit(player, d)
 	return d
 

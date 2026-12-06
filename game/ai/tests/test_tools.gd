@@ -19,6 +19,8 @@ func run(t) -> bool:
 	t.check(JSON.parse_string(JSON.stringify(tools)) != null, "schema is JSON-serialisable")
 	t.check(Tools.tool_list_text().contains("attack_move(units:[id], x:num, y:num)"), "text tool list")
 	t.eq(Tools.anthropic_tools().size(), tools.size(), "anthropic tools")
+	t.check(FileAccess.get_file_as_string("res://ai/tools.json") == Tools.tools_json(),
+		"ai/tools.json matches the table (regenerate: -s res://ai/dev/export_tools.gd)")
 
 	# Normalisation.
 	var v := Tools.validate({"tool": "move", "units": [21.0, "22", 21], "x": "10.5", "y": 70})
@@ -65,9 +67,12 @@ func run(t) -> bool:
 	for i in 15:
 		raws.append({"tool": "stop", "units": [i + 1]})
 	var b := Tools.validate_batch(raws)
-	t.eq(b.commands.size(), 13, "12 commands + wait")
+	t.eq(b.commands.size(), 12, "12 entries total incl. note + wait (runner counts them)")
 	t.eq(b.commands.back(), {"tool": "wait", "ticks": 30}, "wait last")
-	t.eq(b.dropped, 3, "3 extra dropped")
+	t.eq(b.commands[0], {"tool": "note", "text": "plan: rush"}, "note first (traced by runner)")
+	t.eq(b.dropped, 5, "5 extra dropped")
+	var b2 := Tools.validate_batch([{"tool": "stop", "units": [1]}] .duplicate())
+	t.eq(b2.commands.size(), 1, "no wait/note -> nothing added")
 	t.eq(b.notes, ["plan: rush"], "note extracted")
 	t.eq(b.rejected.size(), 1, "bogus rejected")
 	t.eq(b.rejected[0].error, "bad_tool", "rejection code")

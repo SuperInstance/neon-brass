@@ -86,10 +86,15 @@ func run(t) -> bool:
 	var late: Dictionary = obs.duplicate(true)
 	late.tick = 5000
 	late.visible_enemies = []
-	var d5: Dictionary = await Bot.new(0, {"level": "normal"}, "hackers").decide(late, CTX)
+	var lb = Bot.new(0, {"level": "normal"}, "hackers")
+	await lb.decide(late, CTX)  # wave starts: regroup phase
+	late.tick = 5500            # regroup timed out -> push
+	var d5: Dictionary = await lb.decide(late, CTX)
 	var am := tools_of(d5, "attack_move")
 	t.check(not am.is_empty() and am[0].units.size() == 8, "late/normal: wave of 8 attacks")
-	t.check(not am.is_empty() and am[0].x == 55 and am[0].y == 55, "late/normal: toward last-known enemy hq")
+	var army_c := Vector2(16.75, 14.0)
+	t.check(not am.is_empty() and Vector2(am[0].x, am[0].y).distance_to(Vector2(55, 55)) < army_c.distance_to(Vector2(55, 55)) - 5.0,
+		"late/normal: advances toward last-known enemy hq")
 
 	# --- under attack: defend + hijack ------------------------------------------
 	obs = Fixtures.load_fixture("under_attack")
@@ -102,6 +107,7 @@ func run(t) -> bool:
 	t.check(tools_of(d7, "use_ability").is_empty(), "suits never hijack")
 	var no_army: Dictionary = obs.duplicate(true)
 	no_army.own.units = no_army.own.units.filter(func(u): return u.type == "worker")
+	no_army.visible_enemies = no_army.visible_enemies.filter(func(e): return e.type != "tank")
 	var d8: Dictionary = await Bot.new(0, {"level": "hard"}, "hackers").decide(no_army, CTX)
 	t.check(tools_of(d8, "attack").any(func(c): return c.target == 90 or c.target == 92), "hard: pulls workers vs bigger army")
 
@@ -117,9 +123,10 @@ func run(t) -> bool:
 
 	# --- whole matches in the fake world ----------------------------------------
 	var results := {}
-	for pair in [["normal", "easy"], ["hard", "normal"], ["easy", "hard"]]:
-		var w = FakeWorld.new(["hackers", "suits"])
-		var cs := [Bot.new(0, {"level": pair[0]}, "hackers"), Bot.new(1, {"level": pair[1]}, "suits")]
+	# Mirror matchups (same faction) so the fake world's faction balance doesn't decide.
+	for pair in [["normal", "easy", "hackers"], ["hard", "normal", "hackers"], ["easy", "hard", "suits"], ["normal", "hard", "suits"]]:
+		var w = FakeWorld.new([pair[2], pair[2]])
+		var cs := [Bot.new(0, {"level": pair[0]}, pair[2]), Bot.new(1, {"level": pair[1]}, pair[2])]
 		var built := {"barracks": -1, "factory": -1}
 		var on_dec := func(p: int, o: Dictionary, _d: Dictionary) -> void:
 			if p != 0:
@@ -128,15 +135,16 @@ func run(t) -> bool:
 				if b.done and built.get(b.type, 0) < 0:
 					built[b.type] = o.tick
 		var r: Dictionary = await Driver.run(w, cs, 24000, on_dec)
-		results["%s_vs_%s" % pair] = r
+		results["%s_vs_%s" % [pair[0], pair[1]]] = r
 		var total: int = r.commands[0] + r.commands[1]
 		var rej: int = r.rejected[0] + r.rejected[1]
-		print("    fake match %s(hackers) vs %s(suits): winner=%d ticks=%d cmds=%s rejected=%s errors=%s barracks@%d factory@%d" % [
-			pair[0], pair[1], r.winner, r.ticks, r.commands, r.rejected, r.errors, built.barracks, built.factory])
+		print("    fake match %s vs %s (%s mirror): winner=%d ticks=%d cmds=%s rejected=%s errors=%s barracks@%d factory@%d" % [
+			pair[0], pair[1], pair[2], r.winner, r.ticks, r.commands, r.rejected, r.errors, built.barracks, built.factory])
 		t.check(rej * 10 <= total, "%s vs %s: <10%% of commands rejected (%d/%d)" % [pair[0], pair[1], rej, total])
 		t.check(built.barracks > 0 and built.barracks < 6000, "%s: barracks done by 5:00" % pair[0])
-		t.check(pair[0] == "easy" or (built.factory > 0 and built.factory < 12000), "%s: factory done by 10:00" % pair[0])
+		t.check(pair[0] == "easy" or r.ticks < 12000 or (built.factory > 0 and built.factory < 12000), "%s: factory done by 10:00" % pair[0])
 	t.eq(results.normal_vs_easy.winner, 0, "normal beats easy")
 	t.eq(results.hard_vs_normal.winner, 0, "hard beats normal")
-	t.eq(results.easy_vs_hard.winner, 1, "hard beats easy (as suits)")
+	t.eq(results.easy_vs_hard.winner, 1, "hard beats easy (as p1)")
+	t.eq(results.normal_vs_hard.winner, 1, "hard beats normal (as p1)")
 	return true

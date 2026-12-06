@@ -45,9 +45,13 @@ func prepare() -> Dictionary:
 	return _probe
 
 
-## Abort an in-flight decision (e.g. match ended).
-func abort() -> void:
+## Spec §15: runner calls cancel() on max_think_ms; aborts the in-flight HTTP request.
+func cancel() -> void:
 	_abort_requested = true
+
+
+func abort() -> void:
+	cancel()
 
 
 func build_messages(obs: Dictionary, ctx: Dictionary) -> Array:
@@ -109,5 +113,11 @@ func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:
 		"notes": batch.notes, "first_token_ms": res.get("first_token_ms", -1), "attempts": attempts,
 	}
 	var d := make_decision(commands, ex.thinking, latency, tokens, raw)
+	# Spec §15: exact prompt for HALO export.
+	var pm := prompt_meta()
+	pm["system_prompt"] = String(messages[0].content) if not messages.is_empty() else ""
+	pm["user_prompt"] = String(messages[1].content) if messages.size() > 1 else ""
+	pm["tools_hash"] = str(JSON.stringify(tools).hash())
+	d["prompt_meta"] = pm
 	decision_made.emit(player, d)
 	return d

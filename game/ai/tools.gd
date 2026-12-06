@@ -202,6 +202,11 @@ static func openai_tools(include: PackedStringArray = PackedStringArray()) -> Ar
 	return out
 
 
+## Canonical JSON text of openai_tools() (written to res://ai/tools.json for the harness).
+static func tools_json() -> String:
+	return JSON.stringify(openai_tools(), "  ", false) + "\n"
+
+
 ## Anthropic Messages API tool format.
 static func anthropic_tools() -> Array:
 	var out: Array = []
@@ -413,9 +418,10 @@ static func validate(raw: Variant, map_w: int = 64, map_h: int = 64) -> Dictiona
 	return {"ok": true, "cmd": cmd}
 
 
-## Validate a list of raw commands. Applies MAX_COMMANDS (extras dropped and
-## reported), extracts `note` tools (not sim commands).
-## Returns {"commands": [valid cmds incl. wait], "rejected": [{"raw","error","detail"}],
+## Validate a list of raw commands. Applies MAX_COMMANDS to the whole returned list
+## (the runner counts wait/note too): sim commands get MAX_COMMANDS minus one slot
+## for the merged `wait` and one for the last `note`, extras are dropped and reported.
+## Returns {"commands": [note?, sim cmds..., wait?], "rejected": [{"raw","error","detail"}],
 ##          "dropped": int, "notes": [String]}
 static func validate_batch(raws: Array, map_w: int = 64, map_h: int = 64, max_commands: int = MAX_COMMANDS) -> Dictionary:
 	var cmds: Array = []
@@ -435,10 +441,17 @@ static func validate_batch(raws: Array, map_w: int = 64, map_h: int = 64, max_co
 		if c.tool == "wait":
 			wait_ticks = max(wait_ticks, int(c.ticks))
 			continue
-		if cmds.size() >= max_commands:
-			dropped += 1
-			continue
 		cmds.append(c)
+	var has_wait := wait_ticks > 0
+	for r in raws:
+		if typeof(r) == TYPE_DICTIONARY and _canon_tool(r.get("tool", r.get("name", ""))) == "wait":
+			has_wait = true
+	var room := max_commands - (1 if has_wait else 0) - (1 if not notes.is_empty() else 0)
+	if cmds.size() > room:
+		dropped += cmds.size() - room
+		cmds.resize(room)
+	if not notes.is_empty():
+		cmds.push_front({"tool": "note", "text": notes.back()})
 	if wait_ticks > 0:
 		cmds.append({"tool": "wait", "ticks": wait_ticks})
 	return {"commands": cmds, "rejected": rejected, "dropped": dropped, "notes": notes}
