@@ -320,6 +320,14 @@ static func validate(raw: Variant, map_w: int = 64, map_h: int = 64) -> Dictiona
 	var d: Dictionary = raw
 	if d.has("function") and typeof(d.function) == TYPE_DICTIONARY:
 		d = d.function
+	# Name under a non-standard key (small models): tool_call/function/action/command.
+	if not d.has("tool") and not d.has("name"):
+		for k in ["tool_call", "function", "action", "command", "tool_name"]:
+			if typeof(d.get(k)) == TYPE_STRING:
+				d = d.duplicate()
+				d["name"] = d[k]
+				d.erase(k)
+				break
 	var tool_name := ""
 	var args: Dictionary = {}
 	if d.has("tool"):

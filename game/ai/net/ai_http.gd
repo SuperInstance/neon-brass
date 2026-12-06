@@ -177,7 +177,7 @@ static func _request_once(method: int, url: String, headers: PackedStringArray, 
 	while c.get_status() == HTTPClient.STATUS_BODY:
 		c.poll()
 		var got_any := false
-		while true:
+		while c.get_status() == HTTPClient.STATUS_BODY:
 			var chunk := c.read_response_body_chunk()
 			if chunk.is_empty():
 				break

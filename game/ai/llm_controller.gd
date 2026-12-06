@@ -56,7 +56,7 @@ func abort() -> void:
 
 
 func build_messages(obs: Dictionary, ctx: Dictionary) -> Array:
-	var sys := _Prompt.system_prompt(faction if faction != "" else String(obs.get("faction", "hackers")), client.native_tools)
+	var sys := _Prompt.system_prompt(faction if faction != "" else String(obs.get("faction", "hackers")), client.native_tools, client.hybrid_prompt)
 	_system_hash = str(sys.hash())
 	return [{"role": "system", "content": sys},
 		{"role": "user", "content": _Prompt.user_message(obs, ctx, notes.get_all())}]

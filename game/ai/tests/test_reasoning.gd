@@ -31,6 +31,11 @@ func run(t) -> bool:
 	var b := Tools.validate_batch(ex.calls)
 	t.eq(b.commands, [{"tool": "attack", "units": [1], "target": 88}], "parameters key accepted")
 
+	# Small-model variant: missing opening tag, name under "tool_call"
+	ex = R.extract("", "{\"tool_call\": \"gather\", \"arguments\": {\"units\": [21, 22], \"node\": 55}}</tool_call>", [])
+	b = Tools.validate_batch(ex.calls)
+	t.eq(b.commands, [{"tool": "gather", "units": [21, 22], "node": 55}], "tool_call-as-name variant")
+
 	# Native calls + reasoning field take priority
 	ex = R.extract("deep thoughts", "ok", [{"name": "stop", "arguments": {"units": [1]}}])
 	t.eq(ex.parser, "native", "native parser")

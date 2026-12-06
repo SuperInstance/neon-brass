@@ -76,7 +76,12 @@ static func _remove_json(text: String) -> String:
 
 
 static func _looks_like_call(d: Dictionary) -> bool:
-	return d.has("name") or d.has("tool") or (d.has("function") and typeof(d.function) == TYPE_DICTIONARY)
+	if d.has("name") or d.has("tool") or (d.has("function") and typeof(d.function) == TYPE_DICTIONARY):
+		return true
+	for k in ["tool_call", "function", "action", "command", "tool_name"]:
+		if typeof(d.get(k)) == TYPE_STRING and (d.has("arguments") or d.has("parameters") or d.has("args")):
+			return true
+	return false
 
 
 static func _collect(v: Variant, calls: Array) -> void:
@@ -184,6 +189,8 @@ static func extract(reasoning_field: String, content: String, native_calls: Arra
 			if not p2.calls.is_empty():
 				calls = p2.calls
 				parser = p2.parser + "_in_think"
+	var tag_re := RegEx.create_from_string("</?(tool_call|function_call)>")
+	prose = tag_re.sub(prose, "", true).strip_edges()
 	if thinking == "":
 		thinking = prose
 	elif prose != "" and prose.length() < 600:

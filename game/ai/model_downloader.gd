@@ -219,7 +219,8 @@ func spawn_llama_server(gguf_path: String, port: int = 0, ctx_size: int = 8192, 
 	if port <= 0:
 		port = free_port()
 	var abs_path := ProjectSettings.globalize_path(gguf_path) if gguf_path.begins_with("user://") or gguf_path.begins_with("res://") else gguf_path
-	var args := ["-m", abs_path, "--host", "127.0.0.1", "--port", str(port), "-c", str(ctx_size), "--jinja"]
+	# --log-disable keeps the server's logs off our stdout (the runner prints a JSON summary there).
+	var args := ["-m", abs_path, "--host", "127.0.0.1", "--port", str(port), "-c", str(ctx_size), "--jinja", "--log-disable"]
 	args.append_array(extra_args)
 	var pid := OS.create_process(bin, args)
 	if pid <= 0:

@@ -18,7 +18,7 @@ const NOTES_KEPT := 3
 
 
 ## System prompt. `native_tools` = the backend accepts an OpenAI `tools` list.
-static func system_prompt(faction: String, native_tools: bool = true) -> String:
+static func system_prompt(faction: String, native_tools: bool = true, text_protocol: bool = false) -> String:
 	var lines := PackedStringArray()
 	lines.append("You are the AI commander in NEON BRASS, a 1v1 real-time strategy game set in a steampunk city lit by neon. Hackers fight Corporate Suits.")
 	lines.append(FACTION_BLURB.get(faction, FACTION_BLURB.hackers))
@@ -37,9 +37,9 @@ static func system_prompt(faction: String, native_tools: bool = true) -> String:
 	lines.append("- Keep workers gathering (summary.idle_workers), keep buildings producing (summary.idle_buildings), expand the army, defend the hq, then attack_move toward the enemy hq.")
 	lines.append("- Use wait(ticks) to be called again later; use note(text) to leave a short plan for your next turn.")
 	lines.append("- Your last decision's cost is in last_decision (cost_ticks/cost_ms): keep reasoning short.")
-	if not native_tools:
+	if not native_tools or text_protocol:
 		lines.append("")
-		lines.append("TOOLS")
+		lines.append("TOOLS" if not native_tools else "TOOLS (if you cannot call tools natively, use the text format below)")
 		lines.append(_Tools.tool_list_text())
 		lines.append("")
 		lines.append("OUTPUT FORMAT: first at most 2 short sentences of reasoning, then one block per command exactly like:")

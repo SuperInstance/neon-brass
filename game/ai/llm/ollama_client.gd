@@ -101,7 +101,7 @@ func chat(messages: Array, tools: Array, opts: Dictionary = {}) -> Dictionary:
 			supports_thinking = false
 			res.error = "thinking_unsupported"
 		else:
-			res.error = r.error if body == "" else "%s: %s" % [r.error, body.substr(0, 200)]
+			res.error = r.error if (body == "" or r.timed_out or r.aborted) else "%s: %s" % [r.error, body.substr(0, 200)]
 		res.ok = false
 	var est := estimate_tokens(st.thinking)
 	res.tokens = {"prompt": int(final.get("prompt_eval_count", 0)),

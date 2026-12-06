@@ -47,8 +47,11 @@ static func repair(call: Variant, obs: Dictionary) -> Dictionary:
 		name = String(c.tool)
 		args = c
 	else:
-		var f: Dictionary = c.get("function", c)
+		var f: Dictionary = c.get("function", c) if typeof(c.get("function")) == TYPE_DICTIONARY else c
 		name = String(f.get("name", ""))
+		for k in ["tool_call", "function", "action", "command", "tool_name"]:
+			if name == "" and typeof(f.get(k)) == TYPE_STRING:
+				name = String(f[k])
 		var a: Variant = f.get("arguments", f.get("parameters", {}))
 		if typeof(a) == TYPE_STRING:
 			var j := JSON.new()
