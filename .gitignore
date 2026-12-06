@@ -6,3 +6,8 @@ models/
 export/
 traces/
 recordings/
+.DS_Store
+__pycache__/
+*.pyc
+.venv/
+game/.godot/
