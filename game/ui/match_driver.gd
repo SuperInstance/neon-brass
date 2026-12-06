@@ -155,6 +155,54 @@ func _replay_process(delta: float) -> void:
 	if steps > 0:
 		_after_steps()
 
+## Replay only: fast-forward to `tick` without rendering events (the latest decision per
+## player is re-emitted so the thinking panels aren't empty).
+func seek(tick: int) -> void:
+	if not replay_mode:
+		return
+	var last := {}
+	tick = mini(tick, _end_tick - 1)
+	while int(sim.tick) < tick and int(sim.winner()) == -1:
+		var t := int(sim.tick)
+		while _ti < _thoughts.size() and int(_thoughts[_ti].get("tick", 0)) <= t:
+			last[int(_thoughts[_ti].get("player", 0))] = _thoughts[_ti]
+			_ti += 1
+		while _ai < _actions.size() and int(_actions[_ai].get("tick", 0)) <= t:
+			var a: Dictionary = _actions[_ai]
+			sim.submit(int(a.get("player", 0)), U.canon_cmd(a.get("cmd", {})), -1)
+			_ai += 1
+		sim.step()
+	_last_event_tick = int(sim.tick)
+	_refresh_obs()
+	for p in last:
+		var th: Dictionary = last[p]
+		var at := int(th.get("apply_tick", th.get("tick", 0)))
+		decision.emit(p, {"tick": int(th.get("tick", 0)), "apply_tick": at, "thinking": str(th.get("thinking", "")),
+			"commands": th.get("commands", []), "latency_ms": (at - int(th.get("tick", 0))) * TICK_MS,
+			"cost_ticks": at - int(th.get("tick", 0)), "replay": true})
+	ticked.emit(int(sim.tick))
+
+## Replay only: first tick with combat (a shot/death between armies), or -1. Runs a
+## separate Sim, so it doesn't disturb playback.
+func first_combat_tick() -> int:
+	if not replay_mode:
+		return -1
+	var s: Object = Factory.make_sim(config)
+	var i := 0
+	var seen := 0
+	while int(s.tick) < _end_tick and int(s.winner()) == -1:
+		var t := int(s.tick)
+		while i < _actions.size() and int(_actions[i].get("tick", 0)) <= t:
+			s.submit(int(_actions[i].get("player", 0)), U.canon_cmd(_actions[i].get("cmd", {})), -1)
+			i += 1
+		s.step()
+		for ev in s.events_since(seen):
+			var ty := str(ev.get("type", ""))
+			if ty == "death" or (ty == "shot" and str(ev.get("unit_type", "")) in ["infantry", "tank"]):
+				return int(ev.get("tick", t))
+		seen = int(s.tick)
+	return -1
+
 ## true / false / null (unknown) — final state hash vs the recorded one.
 func replay_hash_matches() -> Variant:
 	var want := str(replay_info.get("final_hash_hex", ""))

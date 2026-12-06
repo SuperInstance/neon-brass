@@ -28,6 +28,9 @@ var _paused_label: Label
 var _vision_label: Label
 var _engine_note: Label
 var _think_scroll: ScrollContainer
+var _cmd_panel: PanelContainer
+var _top_buttons: Array = []
+var cinematic := false
 
 func build(world: WorldView, spectate: bool) -> void:
 	layer = 5
@@ -71,16 +74,22 @@ func _build_top(spectate: bool) -> void:
 	h.add_child(_vision_label)
 	_clock = UiTheme.label("00:00", 18, Art.TEXT)
 	h.add_child(_clock)
-	h.add_child(UiTheme.button("–", func(): action.emit("speed_down", null), "Slower (-)"))
+	var b0 := UiTheme.button("–", func(): action.emit("speed_down", null), "Slower (-)")
+	_top_buttons.append(b0)
+	h.add_child(b0)
 	_speed = UiTheme.label("1x", 16, Art.CYAN)
 	_speed.custom_minimum_size = Vector2(44, 0)
 	_speed.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	h.add_child(_speed)
-	h.add_child(UiTheme.button("+", func(): action.emit("speed_up", null), "Faster (+)"))
+	var b1 := UiTheme.button("+", func(): action.emit("speed_up", null), "Faster (+)")
+	_top_buttons.append(b1)
+	h.add_child(b1)
 	_pause_btn = UiTheme.button("❚❚", func(): action.emit("pause", null), "Pause (P)")
 	h.add_child(_pause_btn)
-	h.add_child(UiTheme.button("?", func(): toggle_help(), "Help (F1)"))
-	h.add_child(UiTheme.button("☰", func(): toggle_menu(), "Menu (Esc)"))
+	_top_buttons.append(_pause_btn)
+	for b in [UiTheme.button("?", func(): toggle_help(), "Help (F1)"), UiTheme.button("☰", func(): toggle_menu(), "Menu (Esc)")]:
+		_top_buttons.append(b)
+		h.add_child(b)
 
 func set_resources_text(bb: String) -> void:
 	_res_label.text = bb
@@ -90,7 +99,7 @@ func set_clock(tick: int, speed: float, paused: bool) -> void:
 	_clock.text = "%02d:%02d" % [s / 60, s % 60]
 	_speed.text = _fmt_speed(speed)
 	_pause_btn.text = "▶" if paused else "❚❚"
-	_paused_label.visible = paused
+	_paused_label.visible = paused and not cinematic
 
 func set_vision_text(t: String) -> void:
 	_vision_label.text = t
@@ -121,6 +130,7 @@ func _build_bottom(world: WorldView) -> void:
 	_sel_box = VBoxContainer.new()
 	_sel_panel.add_child(_sel_box)
 	var cmd_panel := PanelContainer.new()
+	_cmd_panel = cmd_panel
 	cmd_panel.add_theme_stylebox_override("panel", UiTheme.panel())
 	cmd_panel.custom_minimum_size = Vector2(340, 0)
 	bottom.add_child(cmd_panel)
@@ -140,6 +150,23 @@ func _build_bottom(world: WorldView) -> void:
 	_engine_note.offset_top = -258
 	_engine_note.offset_bottom = -242
 	root.add_child(_engine_note)
+
+## Broadcast/video layout: world + top bar + minimap + thinking panels; no command UI.
+func set_cinematic(on: bool) -> void:
+	cinematic = on
+	_sel_panel.visible = not on
+	_cmd_panel.visible = not on
+	for b in _top_buttons:
+		b.visible = not on
+	_think_scroll.offset_bottom = -8 if on else -250
+	_think_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER if on else ScrollContainer.SCROLL_MODE_AUTO
+	_engine_note.visible = not on
+	if on:
+		for c in _alerts.get_children():
+			c.queue_free()
+
+func hide_end() -> void:
+	_end_panel.visible = false
 
 func set_engine_note(t: String) -> void:
 	_engine_note.text = t
