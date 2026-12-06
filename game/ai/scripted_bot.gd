@@ -24,7 +24,15 @@ const LEVELS := {
 	"hard": {"every": 10, "workers": 16, "barracks_at": 6, "max_barracks": 3, "max_factory": 2, "factory_at": 2400,
 		"first_wave": 10, "wave_growth": 4, "attack_after": 3600, "focus_hq": true,
 		"defend_radius": 16.0, "scout_at": 1500, "hijack": true, "pull_workers": true,
-		"reissue": 60, "queue_depth": 2, "retreat_frac": 0.35, "advantage": 1.2, "regroup": true},
+		"reissue": 60, "queue_depth": 2, "retreat_frac": 0.35, "advantage": 1.2, "regroup": true,
+		# Faction-neutral strength: compare armies by brass value, not unit count (Suits field
+		# fewer, pricier units); scale the worker target by worker carry; when pop-capped and
+		# floating brass, leave pop for factory units (more strength per pop).
+		"value_compare": true, "carry_scaled_workers": true, "tank_pref": false,
+		# Per-faction overrides (merged at the first decision). Hackers mass cheap units, so the
+		# hard Hackers bot waits for a bigger first wave; tuned so hard-vs-hard Hackers vs Suits
+		# is near 50/50 (docs/ai.md).
+		"hackers": {"first_wave": 14, "wave_growth": 2}},
 }
 const BUILD_TIMEOUT := 500       # ticks before a placement is considered failed
 const HIJACK_COOLDOWN := 1200    # our own conservative re-try interval
@@ -49,6 +57,8 @@ var _hijack_tries := 0
 var _hijack_wins := 0
 var _known_enemy_hq: Dictionary = {}  # last known enemy hq dict
 var _enemy_army_est := 0.0            # decaying max of visible enemy combat units
+var _faction_tuned := false
+var _enemy_value_est := 0.0           # same, in brass value (value_compare levels)
 var _regroup_until := -1              # tick until which the wave regroups before pushing
 var _cost_floor: Dictionary = {}      # learned minimum costs (orders that silently failed)
 var _train_probe: Dictionary = {}     # building id -> {"unit", "brass"} for trains issued into an empty queue
@@ -62,6 +72,10 @@ func _init(p_player: int = 0, p_config: Dictionary = {}, p_faction: String = "")
 	if not LEVELS.has(level):
 		level = "normal"
 	P = LEVELS[level]
+	# Optional per-key overrides for experiments/balance sweeps: {"level": "hard", "tune": {"workers": 14}}
+	if typeof(p_config.get("tune")) == TYPE_DICTIONARY:
+		P = P.duplicate()
+		P.merge(p_config.tune, true)
 	_wave_size = int(P.first_wave)
 
 
@@ -129,6 +143,21 @@ static func _queued_of(b: Dictionary, unit_type: String) -> int:
 		if t == unit_type:
 			n += 1
 	return n
+
+
+func _enemy_faction() -> String:
+	return "hackers" if faction == "suits" else "suits"
+
+
+## Brass value of the combat units in `es` (own units or visible enemies of faction `fac`).
+## Grouped entries ({"type", "ids"}) count every id.
+func _value(es: Array, fac: String) -> float:
+	var v := 0.0
+	for e in es:
+		var t := String(e.get("type", ""))
+		if ARMY_TYPES.has(t):
+			v += float(_Rules.cost(t, fac)) * (e.ids.size() if e.has("ids") else 1)
+	return v
 
 
 func _cost(id: String) -> int:
@@ -215,6 +244,12 @@ func _train(cmds: Array, b: Dictionary, unit_t: String, brass: int, tick: int) -
 func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:
 	if faction == "":
 		faction = String(obs.get("faction", "hackers"))
+	if not _faction_tuned:
+		_faction_tuned = true
+		if typeof(P.get(faction)) == TYPE_DICTIONARY:  # per-faction level overrides
+			P = P.duplicate()
+			P.merge(P[faction], true)
+			_wave_size = int(P.first_wave)
 	var tick := int(obs.get("tick", ctx.get("tick", 0)))
 	var cmds: Array = []
 	var why := PackedStringArray()
@@ -320,6 +355,8 @@ func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:
 		why.append("eco: %d idle workers -> gather" % idle_ids.size())
 	var queued_workers := _queued_of(hq, "worker") if not hq.is_empty() else 0
 	var want_workers := int(P.workers)
+	if P.get("carry_scaled_workers", false):
+		want_workers = int(round(want_workers * 8.0 / maxf(1.0, _Rules.stat("worker", faction, "carry", 8.0))))
 
 	# --- 3. Build order -------------------------------------------------------
 	var count := {"barracks": 0, "factory": 0}
@@ -394,6 +431,10 @@ func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:
 			cmds.append({"tool": "set_rally", "building": int(b.id), "x": _snap(staging.x, mw), "y": _snap(staging.y, mh)})
 			_rallied[int(b.id)] = true
 		var depth := int(P.queue_depth) + (2 if brass >= 600 and level != "easy" else 0)
+		# Pop-tight and brass-rich: keep pop free for a tank instead of more infantry.
+		if unit_t == "infantry" and P.get("tank_pref", false) and done.factory >= 1 \
+				and brass >= _cost("tank") + _cost("infantry") and pop_cap - pop <= _Rules.pop("tank", faction) + _Rules.pop("infantry", faction):
+			continue
 		if _queue_len(b) < depth and pop + _Rules.pop(unit_t, faction) <= pop_cap \
 				and brass - reserved_brass >= _cost(unit_t):
 			_train(cmds, b, unit_t, brass, tick)
@@ -414,9 +455,20 @@ func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:
 			why.append("scout %d -> (%d,%d)" % [scout, guess.x, guess.y])
 	var seen_army := enemies.filter(func(e): return ARMY_TYPES.has(String(e.get("type", "")))).size()
 	_enemy_army_est = maxf(float(seen_army), _enemy_army_est * 0.98)
+	var vc: bool = P.get("value_compare", false)
+	var my_val := _value(army, faction)
+	_enemy_value_est = maxf(_value(enemies, _enemy_faction()), _enemy_value_est * 0.98)
 	if not defending:
 		var maxed := pop >= pop_cap - 2 and army.size() >= 4
+		if vc:
+			# obs pop includes queued units; "maxed" means the fielded army fills the cap.
+			var field_pop := workers.size()
+			for u in army:
+				field_pop += _Rules.pop(String(u.type), faction)
+			maxed = field_pop >= pop_cap - 4 and army.size() >= 4
 		var strong_enough := float(army.size()) >= _enemy_army_est * float(P.advantage)
+		if vc:
+			strong_enough = my_val >= _enemy_value_est * float(P.advantage)
 		if not _attack_active and (army.size() >= _wave_size and strong_enough or maxed) and tick >= int(P.attack_after):
 			_attack_active = true
 			_waves_sent += 1
@@ -436,7 +488,12 @@ func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:
 			var army_c := _centroid(army)
 			var near_enemies := enemies.filter(func(e): return _v(e).distance_to(army_c) < 9.0 and String(e.get("type", "")) != "hq" and String(e.get("kind", "unit")) != "building")
 			var outnumbered: bool = level == "hard" and near_enemies.size() >= 4 and near_enemies.size() > army.size() * 1.5
-			if outnumbered or (army.size() < max(2, int(ceil(_wave_size * float(P.retreat_frac)))) and near_enemies.size() > army.size()):
+			var losing_small: bool = near_enemies.size() > army.size()
+			if vc:
+				var near_val := _value(near_enemies, _enemy_faction())
+				outnumbered = near_val >= 4.0 * _Rules.cost("infantry", _enemy_faction()) and near_val > my_val * 1.5
+				losing_small = near_val > my_val
+			if outnumbered or (army.size() < max(2, int(ceil(_wave_size * float(P.retreat_frac)))) and losing_small):
 				_attack_active = false
 				_wave_size += int(P.wave_growth)
 				cmds.append({"tool": "move", "units": _ids(army), "x": _snap(staging.x, mw), "y": _snap(staging.y, mh)})

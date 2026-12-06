@@ -87,6 +87,12 @@ static func pop(id: String, faction: String) -> int:
 	return int(DEFAULT_POP.get(id, 1))
 
 
+## A numeric stat from units/buildings data (per faction), or `default`.
+static func stat(id: String, faction: String, key: String, default: float = 0.0) -> float:
+	var v: Variant = _entry(id, faction).get(key, null)
+	return float(v) if typeof(v) in [TYPE_INT, TYPE_FLOAT] else default
+
+
 ## False only when the data says the unit deals no damage (e.g. workers with "dmg": 0).
 static func can_attack(id: String, faction: String) -> bool:
 	var e := _entry(id, faction)
