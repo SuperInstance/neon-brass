@@ -92,6 +92,8 @@ class Ent:
 	var target := -1
 	var gx := 0
 	var gy := 0
+	var ogx := 0          # move / attack_move order goal (gx/gy get overwritten while chasing)
+	var ogy := 0
 	var rx0 := 0
 	var ry0 := 0
 	var rx1 := 0
@@ -1404,6 +1406,8 @@ func _group_move(ids: Array, gx: int, gy: int, ord: int) -> void:
 		else:
 			var t := int(slots[k - 1] & 0x1FFF)
 			_set_dest_point(u, (t % W) * MT + MT / 2, (t / W) * MT + MT / 2)
+		u.ogx = u.gx
+		u.ogy = u.gy
 		k += 1
 
 
@@ -1541,9 +1545,7 @@ func _update_unit(u: Ent) -> void:
 			if u.order == O_ATTACK:
 				_clear_orders(u)
 			elif u.order == O_AMOVE:
-				u.need_path = true
-				u.path = PackedInt32Array()
-				u.path_i = 0
+				_set_dest_point(u, u.ogx, u.ogy)
 			else:
 				u.path = PackedInt32Array()
 				u.path_i = 0
@@ -1816,7 +1818,7 @@ func _check_elimination() -> void:
 	var stuck := [true, true]
 	for e: Ent in _order:
 		if e.alive and e.owner >= 0 and stuck[e.owner]:
-			if e.kind == K_UNIT or (e.kind == K_BUILDING and (not e.queue.is_empty() or not e.done)):
+			if e.kind == K_UNIT or (e.kind == K_BUILDING and not e.queue.is_empty()):
 				stuck[e.owner] = false
 	for p in 2:
 		if stuck[p]:
