@@ -123,6 +123,17 @@ Measured on an Apple Silicon laptop with Ollama, fixture prompts of about 2–3k
 | qwen3:1.7b (thinking) | 20–46 s | 0–2 valid | long streamed thinking |
 | gemma3-1b GGUF (spawned llama-server) | 1.8 s | 1 valid | — |
 
+In a runner match on the real sim, qwen2.5:7b-instruct played Hackers against `scripted:easy`
+for 3000 ticks with `--time-mode=fast` and seed 1. The two runs below differ in whether the
+spot-snapping and train-building repairs and the extra `build_spots` prompt line were in place.
+
+| Run | Decisions | Average latency | Commands accepted | Main problems |
+|---|---|---|---|---|
+| Before the fixes | 20 | 7.6 s | 5 of 33 | invented build coordinates; trained workers at the barracks |
+| After the fixes | 15 | 10.2 s | 27 of 29 | never built a barracks in 3000 ticks, so it is not a threat yet |
+
+In the second run, the 2 `not_applied` commands were still pending when the match hit its tick limit.
+
 At these latencies an LLM gets one decision every 150–550 ticks in `fast` mode, so it is far slower than the bot. Expect it to lose to `scripted:easy` until there are fine-tuned or faster models.
 
 ## Models
