@@ -2,9 +2,9 @@
 """Export Neon Brass traces to chat-format training data (spec §12) for White Circle's Halo.
 
 Usage:
-    python3 harness/halo_export.py traces/dev_smoke --out exports/smoke_sft.jsonl                 # Halo SFT rows
-    python3 harness/halo_export.py traces/b1 --format neutral --out exports/b1.jsonl             # spec §12 records
-    python3 harness/halo_export.py traces/b1 --format kto --out exports/b1_kto.jsonl
+    python3 harness/halo_export.py traces/dev_smoke --out traces/exports/smoke_sft.jsonl                 # Halo SFT rows
+    python3 harness/halo_export.py traces/b1 --format neutral --out traces/exports/b1.jsonl             # spec §12 records
+    python3 harness/halo_export.py traces/b1 --format kto --out traces/exports/b1_kto.jsonl
     python3 harness/halo_export.py traces/b1 --winner-only --controller-type llm --min-return 0.5 --out x.jsonl
 
 Neutral record (spec §12):

@@ -1,0 +1,13 @@
+{
+  "batch_id": "llm_vs_bot",
+  "base_config": {"map": "res://data/maps/district_one.json", "max_ticks": 36000, "time_mode": "fast"},
+  "pairings": [
+    {"name": "qwen7b_vs_bot",
+     "p0": {"type": "llm", "backend": "ollama", "model": "qwen2.5:7b-instruct", "base_url": "http://127.0.0.1:11434", "max_think_ms": 20000},
+     "p1": {"type": "scripted", "level": "normal"}}
+  ],
+  "seeds": [1, 2, 3],
+  "factions": [["hackers", "suits"], ["suits", "hackers"]],
+  "endpoint_concurrency": {"http://127.0.0.1:11434": 1},
+  "timeout_s": 7200
+}
