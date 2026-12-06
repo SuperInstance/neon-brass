@@ -37,7 +37,8 @@ Exit 0 means at least one valid command, 1 means the model answered with nothing
 | `llm_controller.gd` | `LlmController`: prompt, chat, reasoning extraction, repair, validation, rolling notes |
 | `llm/*.gd` | Async clients: `ollama_client` (`/api/chat`, NDJSON), `openai_client` (llama-server, MLX, any OpenAI-compatible server; SSE), `anthropic_client` (Messages API) |
 | `net/ai_http.gd` | Polling HTTPClient wrapper: streaming lines/chunks, abort, timeout, redirects, Range resume |
-| `prompt.gd` | System prompt (with the spec's think-time rule verbatim), observation to user message, `Notes` |
+| `prompt.gd` | Prompts. Lite (default): short system prompt with a build-order cheat sheet and a plain-text state. Full: JSON observation. Both include the spec's think-time rule verbatim, `ctx.last_results` and `Notes`. |
+| `advisor.gd` | Stateless advisor for lite prompts. From one observation it suggests numbered, valid next commands (opener, macro, defend, attack wave). |
 | `reasoning.gd` | Thinking capture and fallback tool-call parsing: native, `<tool_call>` tags, fenced JSON, bare JSON |
 | `repair.gd` | Observation-aware fixes for common small-model mistakes. Each repair is logged in `raw.repairs`. |
 | `game_rules.gd` | Costs, pop and footprints from `game/data/*.json`, with fallbacks |
@@ -60,7 +61,11 @@ Use runner shorthand (`scripted:hard`, `llm:ollama:<model>`, `remote_api:<model>
 ```
 
 Optional LLM keys:
-- `think` (bool)
+- `prompt`: `lite` (default) or `full` (the JSON observation prompt)
+- `advisor` (lite, default true): show numbered advisor suggestions
+- `advisor_pick` (default true): the model can issue suggestions by writing `USE 1,3` instead of writing each call
+- `max_commands` (lite default 6, full 12)
+- `think` (bool; on local backends lite mode defaults to false, and `max_tokens` to 384)
 - `native_tools` (force true or false)
 - `repair` (default true)
 - `default_wait_ticks`
@@ -81,7 +86,12 @@ The build order is worker, then barracks, then factory. After that it:
 
 For placement it prefers the sim's `obs.available.build_spots`, which are already checked against terrain and explored tiles. If there are none, it falls back to its own ring search. It targets `obs.map.enemy_start` until it sees the enemy HQ.
 
-The sim does not feed back the results of `submit`, so the bot infers failures from the observation instead. It learns cost floors from trains that silently failed, and it gives up on hijack after 4 tries with no conversions.
+The bot reads `ctx.last_results`, the runner's submit results for its previous decision:
+- `cant_afford` sets an exact cost floor, parsed from the "costs N" detail.
+- `bad_placement` moves it to the next spot at once.
+- `no_ability` stops hijack attempts.
+
+Without `ctx.last_results` (older runners) it falls back to inferring failures from the observation.
 
 | Level | Decides every | Workers | Barracks | First wave | Extras |
 |---|---|---|---|---|---|
@@ -164,6 +174,7 @@ GGUFs download to `user://models/<repo>/<file>` with `.part` resume, and are nev
 
 - The model catalog lives at `game/ai/data/model_catalog.json` (the AI lane owns it), not `game/data/`.
 - `AiFactory.create(cfg, player, faction := "")` takes an optional third argument. Without it, controllers learn their faction from `obs.faction`.
-- **Request:** pass the previous decision's `submit` results to controllers (for example `ctx.last_results`). For now the bot infers failures from the observation, and LLMs never see why a command was rejected.
+- `ctx.last_results` was added in `game/runner/match_runner.gd` (a minimal AI-lane edit, as requested). It is `[{"cmd": {...}, "result": {"ok", "error"?, "detail"?}}]` for the controller's previous decision. Results for commands not applied yet read `"pending"`. The spec §8 ctx line could mention it.
+- **Request (sim lane):** a multi-unit command is rejected whole when one listed unit died during the think delay (error `dead`). An LLM's unit lists are 50–200 ticks old when applied, so in LLM matches this is the most common rejection. Ignoring dead ids when at least one listed unit is alive would fix it.
 - Observation compaction for prompts happens in this lane (`AiPrompt.compact_obs`). The exact user prompt is recorded in `prompt_meta.user_prompt`.
 - `note` is returned as the first command and `wait` as the last. Both count toward the 12-command cap, matching the runner.
