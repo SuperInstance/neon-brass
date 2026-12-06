@@ -1,126 +1,65 @@
 class_name SimFactory
 extends RefCounted
-## Late-bound construction of other lanes' classes so the UI works before they land.
-## Real files are preferred; ui/dev/ stand-ins are used only when they are missing.
+## Small helpers between the UI and other lanes' data: map JSON for the renderer and
+## the AI lane's model catalog (res://ai/model_catalog.gd) for the match-setup picker.
+## Sims and controllers are built by the runner (runner/factory.gd, ai/controller_factory.gd).
 
-const SIM_PATH := "res://sim/sim.gd"
-const FAKE_SIM_PATH := "res://ui/dev/fake_sim.gd"
-const DEV_BOT_PATH := "res://ui/dev/dev_bot.gd"
-const CATALOG_PATH := "res://ai/model_catalog.gd"
 const DEFAULT_MAP := "res://data/maps/district_one.json"
 
-static func using_fake_sim() -> bool:
-	return not ResourceLoader.exists(SIM_PATH)
+## Resolve a §6 "map" value the same way Sim._init does (name, file name or path).
+static func map_path(m: Variant) -> String:
+	var path := str(m if m != null else DEFAULT_MAP)
+	if not path.begins_with("res://") and not path.begins_with("user://") and not path.begins_with("/"):
+		path = "res://data/maps/" + path + ("" if path.ends_with(".json") else ".json")
+	return path
 
-static func create_sim(config: Dictionary) -> Object:
-	var path := SIM_PATH if not using_fake_sim() else FAKE_SIM_PATH
-	if path == FAKE_SIM_PATH:
-		push_warning("[ui] res://sim/sim.gd missing - using ui/dev/fake_sim.gd")
-	var script: GDScript = load(path)
-	return script.new(config)
+## Map JSON for rendering: the dict the sim loaded, else the file named in config.
+static func load_map(config: Dictionary, sim: Object = null) -> Dictionary:
+	if sim and "_map_data" in sim and sim._map_data is Dictionary and not sim._map_data.is_empty():
+		return sim._map_data
+	var m = config.get("map", DEFAULT_MAP)
+	if m is Dictionary:
+		return m
+	var d = JSON.parse_string(FileAccess.get_file_as_string(map_path(m))) if FileAccess.file_exists(map_path(m)) else null
+	if d is Dictionary:
+		return d
+	push_warning("[ui] map %s not found" % str(m))
+	return {"name": "empty", "width": 64, "height": 64, "tiles": [], "starts": [{"x": 8, "y": 8}, {"x": 56, "y": 56}], "resources": []}
 
-## Map JSON for rendering. Prefers the file named in config; falls back to the
-## fake sim's procedural map (exposed as `map_data`).
-static func load_map(config: Dictionary, sim: Object) -> Dictionary:
-	var p := str(config.get("map", DEFAULT_MAP))
-	if FileAccess.file_exists(p):
-		var d = JSON.parse_string(FileAccess.get_file_as_string(p))
-		if d is Dictionary:
-			return d
-	if sim and "map_data" in sim:
-		return sim.map_data
-	return {"name": "empty", "width": 64, "height": 64, "tiles": [], "starts": [{"x": 8, "y": 8}, {"x": 55, "y": 55}], "resources": []}
+## Picker rows: one per (catalog model, backend) pair, recommended + fitting first.
+## Each row: {label, note, controller: §6 dict}. Placeholder (not yet trained) models last.
+static func model_choices() -> Array:
+	var out: Array = []
+	var cat := AiModelCatalog.new()
+	var ram := AiModelCatalog.system_ram_gb()
+	var models: Array = cat.entries().duplicate()
+	models.sort_custom(func(a, b):
+		var ka := [1 if a.get("placeholder", false) else 0, 1 if float(a.get("ram_gb", 0)) > ram and ram > 0 else 0, 0 if a.get("recommended", false) else 1]
+		var kb := [1 if b.get("placeholder", false) else 0, 1 if float(b.get("ram_gb", 0)) > ram and ram > 0 else 0, 0 if b.get("recommended", false) else 1]
+		return ka < kb)
+	for e in models:
+		for be in e.get("backends", ["ollama"]):
+			var cc: Dictionary = cat.controller_config(str(e.id), str(be))
+			if cc.is_empty():
+				continue
+			var tags: PackedStringArray = []
+			if e.get("recommended", false):
+				tags.append("recommended")
+			if e.get("placeholder", false):
+				tags.append("placeholder")
+			if ram > 0 and float(e.get("ram_gb", 0)) > ram:
+				tags.append("needs %d GB RAM" % int(e.ram_gb))
+			if be != "ollama" and e.has("hf"):
+				tags.append("downloaded" if cat.is_downloaded(e) else "not downloaded")
+			var label := "%s · %s" % [str(e.get("display_name", e.id)), str(be).replace("_", "-")]
+			var note := "%s @ %s · %.1f GB · %s" % [str(cc.get("model", "")), str(cc.get("base_url", "")), float(e.get("size_gb", 0)), str(e.get("license", ""))]
+			if not tags.is_empty():
+				note += "  [" + ", ".join(tags) + "]"
+			if e.has("notes"):
+				note += "\n" + str(e.notes)
+			out.append({"label": label, "note": note, "controller": cc})
+	return out
 
-## Controller per §6 controller config. Returns null for humans.
-## Tries the AI lane's files first, in order; falls back to the dev bot.
-static func create_controller(cfg: Dictionary, player: int) -> Object:
-	var t := str(cfg.get("type", "scripted"))
-	if t == "human":
-		return null
-	var c: Object = null
-	# 1) a factory the AI lane may provide
-	for fp in ["res://ai/controller_factory.gd", "res://ai/controllers.gd"]:
-		if c == null and ResourceLoader.exists(fp):
-			var f: GDScript = load(fp)
-			for m in f.get_script_method_list():
-				if m.name in ["create", "make", "create_controller"]:
-					var is_static: bool = (int(m.flags) & METHOD_FLAG_STATIC) != 0
-					c = f.call(m.name, cfg, player) if is_static else f.new().call(m.name, cfg, player)
-					break
-	# 2) well-known per-type scripts
-	if c == null:
-		var cands: Array = []
-		match t:
-			"scripted": cands = ["res://ai/scripted_bot.gd", "res://ai/scripted_controller.gd", "res://ai/bot.gd"]
-			"llm": cands = ["res://ai/llm_controller.gd", "res://ai/llm_bot.gd"]
-			"remote_api": cands = ["res://ai/remote_controller.gd", "res://ai/llm_controller.gd"]
-		for cp in cands:
-			if ResourceLoader.exists(cp):
-				var s: GDScript = load(cp)
-				c = _try_new(s, cfg, player)
-				if c:
-					break
-	if c == null:
-		c = load(DEV_BOT_PATH).new(player, str(cfg.get("level", "normal")))
-		if t != "scripted":
-			c.set_meta("fallback_note", "%s controller not available yet (AI lane) - running dev bot" % t)
-	if "player" in c:
-		c.player = player
-	return c
-
-static func _try_new(s: GDScript, cfg: Dictionary, player: int) -> Object:
-	# Accept _init(), _init(cfg), _init(cfg, player), _init(player, cfg)
-	var argc := 0
-	for m in s.get_script_method_list():
-		if m.name == "_init":
-			argc = m.args.size()
-	match argc:
-		0:
-			var o: Object = s.new()
-			if o.has_method("configure"):
-				o.configure(cfg)
-			elif o.has_method("setup"):
-				o.setup(cfg)
-			return o
-		1: return s.new(cfg)
-		_: return s.new(cfg, player)
-
-## Model catalog entries for the picker: [{id, label, backend, model, ...}]
-static func model_catalog() -> Array:
-	if ResourceLoader.exists(CATALOG_PATH):
-		var s: GDScript = load(CATALOG_PATH)
-		var src: Variant = null
-		for m in s.get_script_method_list():
-			if m.name in ["entries", "list_models", "models", "catalog", "all", "list"]:
-				src = s.call(m.name) if (int(m.flags) & METHOD_FLAG_STATIC) != 0 else s.new().call(m.name)
-				break
-		if src == null:
-			var consts := s.get_script_constant_map()
-			for k in ["MODELS", "CATALOG", "ENTRIES"]:
-				if consts.has(k):
-					src = consts[k]
-					break
-		if src is Array and not src.is_empty():
-			var out: Array = []
-			for e in src:
-				if e is Dictionary:
-					out.append(e)
-				elif e is String:
-					out.append({"id": e, "label": e, "backend": "ollama", "model": e})
-			return out
-	# stub until the AI lane lands
-	return [
-		{"id": "qwen2.5-7b-ollama", "label": "Qwen2.5 7B Instruct (Ollama)", "backend": "ollama", "model": "qwen2.5:7b-instruct", "base_url": "http://127.0.0.1:11434"},
-		{"id": "gemma3-4b-ollama", "label": "Gemma 3 4B (Ollama)", "backend": "ollama", "model": "gemma3:4b", "base_url": "http://127.0.0.1:11434"},
-		{"id": "llama-server-local", "label": "llama-server (local GGUF)", "backend": "llama_server", "model": "local", "base_url": "http://127.0.0.1:8080"},
-		{"id": "mlx-local", "label": "MLX server (local)", "backend": "mlx", "model": "local", "base_url": "http://127.0.0.1:8081"},
-	]
-
-## A city map for decorative backdrops (menu): the real default map if present,
-## else the dev fake sim's procedural district.
+## A city map for decorative backdrops (menu).
 static func backdrop_map() -> Dictionary:
-	if FileAccess.file_exists(DEFAULT_MAP):
-		var d = JSON.parse_string(FileAccess.get_file_as_string(DEFAULT_MAP))
-		if d is Dictionary and d.has("tiles"):
-			return d
-	return load(FAKE_SIM_PATH).new({}).map_data
+	return load_map({"map": DEFAULT_MAP})

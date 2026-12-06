@@ -249,7 +249,12 @@ func _build_alerts() -> void:
 	_alerts.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(_alerts)
 
+var _recent_alerts := {}
 func alert(text: String, color: Color = Art.AMBER, secs: float = 3.0) -> void:
+	var now := Time.get_ticks_msec()
+	if now - int(_recent_alerts.get(text, -100000)) < 4000:
+		return   # same alert still on screen
+	_recent_alerts[text] = now
 	var l := UiTheme.neon_label(text, 17, color)
 	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_alerts.add_child(l)

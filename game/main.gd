@@ -53,6 +53,7 @@ func _ready() -> void:
 		var t: Node = load("res://ui/dev/ui_selftest.gd").new()
 		if str(opts["ui-selftest"]) != "true":
 			t.out_png = str(opts["ui-selftest"])
+		t.e2e = opts.has("ui-e2e")
 		add_child(t)
 
 func _opts() -> Dictionary:

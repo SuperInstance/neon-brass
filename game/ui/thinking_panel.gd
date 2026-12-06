@@ -35,6 +35,10 @@ func begin(player: int, tick: int) -> void:
 	if cards.has(player):
 		cards[player].begin(tick)
 
+func partial(player: int, text: String) -> void:
+	if cards.has(player):
+		cards[player].partial(text)
+
 func set_collapsed_all(v: bool) -> void:
 	for c in cards.values():
 		c.set_collapsed(v)
@@ -61,6 +65,7 @@ class Card extends PanelContainer:
 	var _since := 0
 	var _since_tick := 0
 	var _count := 0
+	var _last_push_ms := -100000
 	var _total_cost := 0
 	var _total_ms := 0
 
@@ -138,9 +143,14 @@ class Card extends PanelContainer:
 		if th == "":
 			th = "[i](no reasoning text)[/i]"
 		_full = "[color=#8892b0]tick %d[/color]  %s" % [int(d.get("tick", 0)), th.replace("[", "[lb]") if not th.begins_with("[i]") else th]
-		_shown = 0.0
 		_text.text = _full
-		_text.visible_characters = 0
+		# typewriter only when decisions are far enough apart to read it (LLMs); fast
+		# scripted bots / high game speeds show the text at once
+		var now := Time.get_ticks_msec()
+		var fast := now - _last_push_ms < 900
+		_last_push_ms = now
+		_shown = float(_text.get_total_character_count()) if fast else 0.0
+		_text.visible_characters = -1 if fast else 0
 		var lines: PackedStringArray = []
 		var cmds: Array = d.get("commands", [])
 		var results: Array = d.get("results", [])
@@ -150,11 +160,12 @@ class Card extends PanelContainer:
 				continue
 			var ok := true
 			var err := ""
-			if i < results.size() and results[i] is Dictionary:
+			var known := i < results.size() and results[i] is Dictionary
+			if known:
 				ok = bool(results[i].get("ok", true))
 				err = str(results[i].get("error", ""))
 			lines.append("%s [color=#%s]%s[/color] %s%s" % [
-				"[color=#5f5]✓[/color]" if ok else "[color=#f55]✗[/color]",
+				("[color=#5f5]✓[/color]" if ok else "[color=#f55]✗[/color]") if known else "[color=#fc5]›[/color]",
 				Art.CYAN.to_html(false) if ok else "ff7777",
 				str(c.get("tool", "?")), _args(c),
 				(" [color=#f77](%s)[/color]" % err) if err != "" else ""])
@@ -165,6 +176,18 @@ class Card extends PanelContainer:
 		_status.text = "decided @ tick %d   cost %d ticks (%d ms)" % [int(d.get("tick", 0)), cost, ms]
 		_status.add_theme_color_override("font_color", Color("#" + cost_col))
 		_stats.text = "%d decisions · avg %.0f ms · total think cost %d ticks (%.1f s game time)" % [_count, float(_total_ms) / _count, _total_cost, _total_cost / 20.0]
+
+	## Streaming reasoning (Controller.thinking_partial): full text so far.
+	func partial(text: String) -> void:
+		var th := text.strip_edges()
+		if th == "":
+			return
+		if th.length() > 1800:
+			th = "…" + th.substr(th.length() - 1800)
+		_full = "[color=#8892b0]tick %d[/color]  [color=#fc5]…[/color] %s" % [_since_tick, th.replace("[", "[lb]")]
+		_text.text = _full
+		_shown = float(_text.get_total_character_count())
+		_text.visible_characters = -1
 
 	func _args(c: Dictionary) -> String:
 		var parts: PackedStringArray = []
@@ -186,7 +209,7 @@ class Card extends PanelContainer:
 			_status.add_theme_color_override("font_color", Art.AMBER)
 		var total := _text.get_total_character_count()
 		if _text.visible_characters >= 0 and _shown < total:
-			_shown = minf(total, _shown + delta * 420.0)
+			_shown = minf(total, _shown + delta * maxf(420.0, total * 2.5))
 			_text.visible_characters = int(_shown)
 			if int(_shown) >= total:
 				_text.visible_characters = -1

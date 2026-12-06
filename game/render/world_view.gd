@@ -13,10 +13,6 @@ var H := 64
 var factions: Array = ["hackers", "suits"]
 var local_player := 0
 var fog_enabled := true
-## Buildings in view(): x,y = footprint centre (true) or top-left tile (false).
-## Auto-detected from the first building seen unless anchor_locked (spec §2 leaves it open).
-var building_pos_is_center := true
-var anchor_locked := false
 
 var cam: CameraRig
 var vfx: Vfx
@@ -90,7 +86,7 @@ func _build_environment() -> void:
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	env.ambient_light_color = Color(0.3, 0.3, 0.42)
-	env.ambient_light_energy = 0.4
+	env.ambient_light_energy = 0.55
 	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
 	env.tonemap_exposure = 1.1
 	env.glow_enabled = true
@@ -443,29 +439,27 @@ func set_rain(on: bool) -> void:
 func _process(delta: float) -> void:
 	if cam and _rain:
 		_rain.global_position = cam.global_position + Vector3(0, 12, 2)
+	# Units grow a little as the camera pulls back so armies stay readable when zoomed out.
+	var us := clampf(cam.dist / 24.0, 1.0, 1.9) if cam else 1.0
 	for id in visuals:
 		var v: EntityVisual = visuals[id]
+		if v.kind == "unit":
+			v.scale = Vector3(us, 1.0, us)
 		var tp: Variant = null
 		var tid := int(v.data.get("target", -1))
 		if tid >= 0 and visuals.has(tid):
 			tp = visuals[tid].global_position
 		v.interpolate(alpha, delta, tp)
 
-## Feed one Sim.view(player) result.
+## Feed one Sim.view(player) result (docs/sim.md): x,y are centres in float tiles for
+## every kind (buildings also carry top-left tx,ty and w,h); "ghost" marks a last-known
+## enemy building; visible/explored are W*H byte arrays (1 = yes).
 func sync(view: Dictionary) -> void:
 	var seen := {}
 	_visible = view.get("visible", PackedByteArray())
-	if not anchor_locked:
-		_detect_anchor(view.get("entities", []))
 	for e in view.get("entities", []):
 		var id := int(e.id)
 		seen[id] = true
-		var ed: Dictionary = e
-		if str(e.kind) == "building" and not building_pos_is_center:
-			var fp := GameData.footprint(str(e.type))
-			ed = e.duplicate()
-			ed.x = float(e.x) + fp * 0.5
-			ed.y = float(e.y) + fp * 0.5
 		var v: EntityVisual = visuals.get(id)
 		if v == null or v.owner_id != int(e.get("owner", -1)):
 			if v:
@@ -474,70 +468,19 @@ func sync(view: Dictionary) -> void:
 			add_child(v)
 			var owner := int(e.get("owner", -1))
 			var fac: String = factions[owner] if owner >= 0 and owner < factions.size() else ""
-			var fp := float(GameData.footprint(str(e.type))) if str(e.kind) == "building" else 1.0
-			v.setup(ed, fac, fp)
+			var fp := float(e.get("w", GameData.footprint(str(e.type)))) if str(e.kind) == "building" else 1.0
+			v.setup(e, fac, fp)
 			visuals[id] = v
 		else:
-			v.update_from(ed)
-		if fog_enabled and str(e.kind) == "building" and int(e.get("owner", -1)) != local_player:
-			v.set_last_known(not _tile_visible(float(ed.x), float(ed.y)))
+			v.update_from(e)
+		if str(e.kind) == "building" and int(e.get("owner", -1)) != local_player:
+			v.set_last_known(bool(e.get("ghost", false)))
 	for id in visuals.keys():
 		if not seen.has(id):
 			visuals[id].queue_free()
 			visuals.erase(id)
 	if fog_enabled:
-		var vis: PackedByteArray = view.get("visible", PackedByteArray())
-		var expl: PackedByteArray = view.get("explored", PackedByteArray())
-		if vis.size() < W * H:
-			vis = _local_visibility(view.get("entities", []))
-			expl = _local_explored
-			_visible = vis
-		_update_fog(vis, expl)
-
-func _detect_anchor(ents: Array) -> void:
-	for e in ents:
-		if str(e.get("kind", "")) != "building":
-			continue
-		var fp := GameData.footprint(str(e.type))
-		var x := float(e.x)
-		var y := float(e.y)
-		var starts: Array = map.get("starts", [])
-		var o := int(e.get("owner", -1))
-		if str(e.type) == "hq" and o >= 0 and o < starts.size():
-			var s: Dictionary = starts[o]
-			if absf(x - float(s.x)) < 0.01 and absf(y - float(s.y)) < 0.01:
-				building_pos_is_center = false
-			elif absf(x - (float(s.x) + fp * 0.5)) < 0.01:
-				building_pos_is_center = true
-			else:
-				continue
-		elif fp % 2 == 1:
-			building_pos_is_center = not (is_equal_approx(x, roundf(x)) and is_equal_approx(y, roundf(y)))
-		else:
-			continue
-		anchor_locked = true
-		print("[ui] building anchor: ", "centre" if building_pos_is_center else "top-left")
-		return
-
-## Fallback when a sim's view() has no fog arrays: approximate vision from own entities.
-var _local_explored := PackedByteArray()
-func _local_visibility(ents: Array) -> PackedByteArray:
-	var vis := PackedByteArray()
-	vis.resize(W * H)
-	if _local_explored.size() != W * H:
-		_local_explored.resize(W * H)
-	for e in ents:
-		if int(e.get("owner", -1)) != local_player:
-			continue
-		var r := 9 if str(e.kind) == "building" else 7
-		var cx := int(float(e.x))
-		var cy := int(float(e.y))
-		for y in range(maxi(0, cy - r), mini(H, cy + r + 1)):
-			for x in range(maxi(0, cx - r), mini(W, cx + r + 1)):
-				if (x - cx) * (x - cx) + (y - cy) * (y - cy) <= r * r:
-					vis[y * W + x] = 1
-					_local_explored[y * W + x] = 1
-	return vis
+		_update_fog(view.get("visible", PackedByteArray()), view.get("explored", PackedByteArray()))
 
 func _tile_visible(x: float, y: float) -> bool:
 	var i := clampi(int(y), 0, H - 1) * W + clampi(int(x), 0, W - 1)

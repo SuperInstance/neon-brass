@@ -1,41 +1,39 @@
 class_name MatchDriver
 extends Node
-## Rendered match loop used by GameScreen. Delegates to the HARNESS lane's
-## MatchRunner (runner/match_runner.gd: spec §8 scheduling, traces, replays) via
-## Runner.prepare_match(); MatchRunner.advance_realtime() steps Sim at 20 Hz * speed.
-## If the runner is unavailable it falls back to a minimal built-in loop (same rules,
-## no traces) so the UI stays separable. GameScreen only listens to the signals.
+## Rendered match loop used by GameScreen.
+##  * Live play/spectate: the HARNESS lane's MatchRunner (Runner.prepare_match) owns the
+##    Sim, controllers, §8 think-time scheduling, traces and replays; we call
+##    advance_realtime(delta) each frame (20 Hz * speed) and forward its signals.
+##  * Replay (spec §13): rebuild Sim(config) via runner/factory.gd, re-submit recorded
+##    actions at their tick, and re-emit the sidecar thinking (+ the commands that decision
+##    produced) so the thinking panels play back too.
+## GameScreen only listens to the signals below.
 
 signal ticked(tick: int)
 signal events(evts: Array)
 signal decision(player: int, result: Dictionary)
 signal thinking_started(player: int, tick: int)
+signal thinking_partial(player: int, text: String)
 signal human_result(cmd: Dictionary, result: Dictionary)
 signal game_over(winner: int)
 
 const TICK_HZ := 20.0
 const TICK_MS := 50
-const MAX_STEPS_PER_FRAME := 60
-const MAX_COMMANDS := 12
+const MAX_STEPS_PER_FRAME := 200
 const RUNNER_PATH := "res://runner/runner.gd"
+const U := preload("res://runner/rutil.gd")
+const Factory := preload("res://runner/factory.gd")
 
 var sim: Object
-var runner: Object = null           # MatchRunner when available
+var runner: Object = null           # MatchRunner (live matches)
 var config: Dictionary
 var speed := 1.0
 var paused := false
 var alpha := 0.0                    # interpolation fraction for rendering
-var time_mode := "realtime"
 var obs_cache: Array = [{}, {}]
 var finished := false
 var error := ""
 
-# built-in fallback loop state
-var controllers: Array = [null, null]
-var ready_tick: Array = [0, 0]
-var busy: Array = [false, false]
-var last_cost: Array = [{"ms": 0, "ticks": 0}, {"ms": 0, "ticks": 0}]
-var _acc := 0.0
 var _last_event_tick := 0
 var _last_obs_tick := -1
 var _advancing := false
@@ -43,96 +41,109 @@ var _advancing := false
 # replay playback state
 var replay_mode := false
 var replay_info: Dictionary = {}
+var replay_path := ""
+var _acc := 0.0
 var _actions: Array = []
 var _ai := 0
 var _thoughts: Array = []
 var _ti := 0
+var _end_tick := 0
 
-## args: CLI user args to pass to Runner.prepare_match (overrides); config: §6 dict.
-func start(p_config: Dictionary, args: PackedStringArray = PackedStringArray(["--ui"])) -> void:
+## args: CLI user args passed to Runner.prepare_match (overrides); config: §6 dict.
+## Returns false (and sets `error`) when the runner could not set the match up.
+func start(p_config: Dictionary, args: PackedStringArray = PackedStringArray(["--ui"])) -> bool:
 	config = p_config.duplicate(true)
-	config["time_mode"] = "realtime"   # rendered play is realtime; speed scales the clock
-	config["headless"] = false
-	speed = float(config.get("speed", 1.0))
-	time_mode = "realtime"
-	if ResourceLoader.exists(RUNNER_PATH):
-		var R: GDScript = load(RUNNER_PATH)
-		var r: Dictionary = R.prepare_match(args, config)
-		if r.get("runner") != null:
-			runner = r.runner
-			sim = runner.sim
-			config = runner.config
-			speed = float(runner.speed)
-			runner.decision_started.connect(func(p, t): thinking_started.emit(p, t))
-			runner.decision_made.connect(func(p, info): decision.emit(p, info))
-		else:
-			error = str(r.get("error", "runner setup failed"))
-			push_warning("[ui] Runner.prepare_match failed: %s - using built-in loop" % error)
-	if runner == null:
-		sim = SimFactory.create_sim(config)
-		var players: Array = config.get("players", [])
-		for p in 2:
-			var cfg: Dictionary = players[p].get("controller", {"type": "scripted"}) if p < players.size() else {"type": "scripted"}
-			controllers[p] = SimFactory.create_controller(cfg, p)
+	if not config.is_empty():
+		config["time_mode"] = "realtime"   # rendered play is realtime; speed scales the clock
+		config["headless"] = false
+	var R: GDScript = load(RUNNER_PATH)
+	var r: Dictionary = R.prepare_match(args, config)
+	if r.get("runner") == null:
+		error = str(r.get("error", "runner setup failed"))
+		push_error("[ui] Runner.prepare_match failed: %s" % error)
+		return false
+	runner = r.runner
+	sim = runner.sim
+	config = runner.config
+	speed = float(runner.speed)
+	runner.decision_started.connect(func(p, t): thinking_started.emit(p, t))
+	runner.decision_made.connect(func(p, info): decision.emit(p, info))
+	for a in runner.agents:
+		var ctl: Object = a.get("controller")
+		if ctl and ctl.has_signal("thinking_partial"):
+			ctl.thinking_partial.connect(func(p, text): thinking_partial.emit(p, text))
 	_last_event_tick = int(sim.tick)
 	_refresh_obs()
+	return true
 
-## Rendered replay (spec §13): rebuild Sim(config), re-submit actions at their tick.
-func start_replay(path: String) -> void:
+## Rendered replay (spec §13). Returns false when the file can't be read.
+func start_replay(path: String) -> bool:
 	replay_mode = true
-	var p := path
-	if not p.begins_with("res://") and not p.begins_with("user://") and not p.is_absolute_path():
-		var root := OS.get_environment("NB_OUT_ROOT")
-		if root == "":
-			root = ProjectSettings.globalize_path("res://").path_join("..").simplify_path()
-		p = root.path_join(p)
-	var d = JSON.parse_string(FileAccess.get_file_as_string(p)) if FileAccess.file_exists(p) else null
-	if not (d is Dictionary):
-		error = "cannot read replay " + p
+	replay_path = U.resolve_path(path)
+	var d = U.read_json(replay_path)
+	if not (d is Dictionary) or not d.has("config"):
+		error = "cannot read replay " + replay_path
 		push_error(error)
-		d = {"config": MatchSetup.quick_config("hackers", "suits", {"type": "scripted"}, {"type": "scripted"}), "actions": []}
+		return false
 	replay_info = d
 	config = d.get("config", {})
-	speed = 1.0
-	if ResourceLoader.exists("res://runner/factory.gd"):
-		sim = load("res://runner/factory.gd").make_sim(config)
-	else:
-		sim = SimFactory.create_sim(config)
+	sim = Factory.make_sim(config)
 	_actions = d.get("actions", [])
-	var side := p.replace(".replay.json", ".thinking.jsonl")
-	if FileAccess.file_exists(side):
-		for line in FileAccess.get_file_as_string(side).split("\n"):
-			var j = JSON.parse_string(line) if line.strip_edges() != "" else null
-			if j is Dictionary:
-				_thoughts.append(j)
-		_thoughts.sort_custom(func(a, b): return int(a.get("tick", 0)) < int(b.get("tick", 0)))
+	_end_tick = int(d.get("ticks", int(config.get("max_ticks", 72000))))
+	_load_sidecar(load("res://runner/replay_io.gd").sidecar_path(replay_path))
 	_last_event_tick = int(sim.tick)
 	_refresh_obs()
+	return true
+
+func _load_sidecar(side: String) -> void:
+	if not FileAccess.file_exists(side):
+		return
+	for line in FileAccess.get_file_as_string(side).split("\n"):
+		var j = JSON.parse_string(line) if line.strip_edges() != "" else null
+		if j is Dictionary:
+			_thoughts.append(j)
+	_thoughts.sort_custom(func(a, b): return int(a.get("tick", 0)) < int(b.get("tick", 0)))
+	# Attach to each decision the commands it produced: same player's actions recorded from
+	# its apply_tick up to (not incl.) that player's next decision's apply_tick.
+	var by_p := [[], []]
+	for th in _thoughts:
+		by_p[clampi(int(th.get("player", 0)), 0, 1)].append(th)
+	for p in 2:
+		var list: Array = by_p[p]
+		for i in list.size():
+			var a0 := int(list[i].get("apply_tick", list[i].get("tick", 0)))
+			var a1: int = int(list[i + 1].get("apply_tick", 1 << 30)) if i + 1 < list.size() else (1 << 30)
+			var cmds: Array = []
+			for act in _actions:
+				var at := int(act.get("tick", 0))
+				if int(act.get("player", -1)) == p and at >= a0 and at < a1:
+					cmds.append(act.get("cmd", {}))
+				if at >= a1:
+					break
+			list[i]["commands"] = cmds
 
 func _replay_process(delta: float) -> void:
 	_acc += delta * TICK_HZ * speed
 	var steps := 0
-	var canon: Variant = load("res://runner/rutil.gd") if ResourceLoader.exists("res://runner/rutil.gd") else null
-	var end_tick := int(replay_info.get("ticks", 1 << 30))
 	while _acc >= 1.0 and steps < MAX_STEPS_PER_FRAME:
 		_acc -= 1.0
 		steps += 1
 		var t := int(sim.tick)
-		while _ai < _actions.size() and int(_actions[_ai].get("tick", 0)) <= t:
-			var a: Dictionary = _actions[_ai]
-			var cmd: Dictionary = a.get("cmd", {})
-			if canon:
-				cmd = canon.canon_cmd(cmd)
-			sim.submit(int(a.get("player", 0)), cmd, -1)
-			_ai += 1
 		while _ti < _thoughts.size() and int(_thoughts[_ti].get("tick", 0)) <= t:
 			var th: Dictionary = _thoughts[_ti]
-			decision.emit(int(th.get("player", 0)), {"tick": int(th.get("tick", 0)), "apply_tick": int(th.get("apply_tick", 0)),
-				"thinking": str(th.get("thinking", "")), "commands": th.get("commands", []), "latency_ms": int(th.get("latency_ms", 0)),
-				"cost_ticks": int(th.get("apply_tick", th.get("tick", 0))) - int(th.get("tick", 0))})
+			var p := int(th.get("player", 0))
+			var at := int(th.get("apply_tick", th.get("tick", 0)))
+			thinking_started.emit(p, int(th.get("tick", 0)))
+			decision.emit(p, {"tick": int(th.get("tick", 0)), "apply_tick": at, "thinking": str(th.get("thinking", "")),
+				"commands": th.get("commands", []), "latency_ms": (at - int(th.get("tick", 0))) * TICK_MS,
+				"cost_ticks": at - int(th.get("tick", 0)), "replay": true})
 			_ti += 1
+		while _ai < _actions.size() and int(_actions[_ai].get("tick", 0)) <= t:
+			var a: Dictionary = _actions[_ai]
+			sim.submit(int(a.get("player", 0)), U.canon_cmd(a.get("cmd", {})), -1)
+			_ai += 1
 		sim.step()
-		if int(sim.winner()) != -1 or int(sim.tick) >= end_tick:
+		if int(sim.winner()) != -1 or int(sim.tick) >= _end_tick:
 			finished = true
 			_after_steps()
 			var w := int(sim.winner())
@@ -147,19 +158,17 @@ func _replay_process(delta: float) -> void:
 ## true / false / null (unknown) — final state hash vs the recorded one.
 func replay_hash_matches() -> Variant:
 	var want := str(replay_info.get("final_hash_hex", ""))
-	if want == "" or not ResourceLoader.exists("res://runner/rutil.gd"):
+	if want == "":
 		return null
-	return load("res://runner/rutil.gd").hex64(int(sim.state_hash())) == want
+	return U.hex64(int(sim.state_hash())) == want
 
 func using_runner() -> bool:
 	return runner != null
 
 func is_human(p: int) -> bool:
-	if p < 0 or p > 1 or replay_mode:
+	if p < 0 or p > 1 or replay_mode or runner == null:
 		return false
-	if runner:
-		return not bool(runner.agents[p].get("is_ai", true))
-	return controllers[p] == null
+	return not bool(runner.agents[p].get("is_ai", true))
 
 func set_speed(s: float) -> void:
 	speed = clampf(s, 0.25, 16.0)
@@ -169,15 +178,15 @@ func set_speed(s: float) -> void:
 func toggle_pause() -> void:
 	paused = not paused
 
-## Human UI action -> Sim.submit (same §5 tool schema as AIs); traced by the runner.
+## Human UI action -> MatchRunner.submit_human (same §5 tool schema as AIs; traced).
 func submit_human(player: int, cmd: Dictionary) -> Dictionary:
-	if finished:
+	if finished or runner == null:
 		return {"ok": false, "error": "match_over"}
-	var r: Dictionary = runner.submit_human(player, cmd) if runner else sim.submit(player, cmd)
+	var r: Dictionary = runner.submit_human(player, cmd)
 	human_result.emit(cmd, r)
 	return r
 
-## Stop the match early (quit/surrender): writes trace end + replay when using the runner.
+## Stop the match early (quit/surrender): writes trace end + replay.
 func end_match() -> void:
 	if runner and not runner.finished:
 		runner.finish()
@@ -186,29 +195,26 @@ func end_match() -> void:
 func _process(delta: float) -> void:
 	if sim == null or finished or paused:
 		return
-	var t0 := int(sim.tick)
 	if replay_mode:
 		_replay_process(delta)
 		return
-	if runner:
-		if _advancing:
-			return
-		_advancing = true
-		runner.speed = speed
-		await runner.advance_realtime(delta)
-		_advancing = false
-		if not is_instance_valid(self):
-			return
-		alpha = clampf(float(runner._rt_accum) / TICK_MS, 0.0, 1.0)
-		if int(sim.tick) != t0:
-			_after_steps()
-		if runner.is_over() and not finished:
-			finished = true
-			runner.finish()
-			var w := int(sim.winner())
-			game_over.emit(w if w != -1 else 2)
+	if _advancing:
 		return
-	_builtin_process(delta)
+	var t0 := int(sim.tick)
+	_advancing = true
+	runner.speed = speed
+	await runner.advance_realtime(delta)
+	_advancing = false
+	if not is_instance_valid(self):
+		return
+	alpha = clampf(float(runner._rt_accum) / TICK_MS, 0.0, 1.0)
+	if int(sim.tick) != t0:
+		_after_steps()
+	if runner.is_over() and not finished:
+		finished = true
+		runner.finish()
+		var w := int(sim.winner())
+		game_over.emit(w if w != -1 else 2)
 
 func _after_steps() -> void:
 	ticked.emit(int(sim.tick))
@@ -223,69 +229,3 @@ func _refresh_obs() -> void:
 	_last_obs_tick = int(sim.tick)
 	for p in 2:
 		obs_cache[p] = sim.observe(p)
-
-# ------------------------------------------------------------------ built-in fallback loop
-func _builtin_process(delta: float) -> void:
-	_acc += delta * TICK_HZ * speed
-	var steps := 0
-	while _acc >= 1.0 and steps < MAX_STEPS_PER_FRAME:
-		_acc -= 1.0
-		steps += 1
-		_schedule_agents()
-		sim.step()
-		var w := int(sim.winner())
-		if w != -1 or int(sim.tick) >= int(config.get("max_ticks", 72000)):
-			finished = true
-			_after_steps()
-			game_over.emit(w if w != -1 else 2)
-			return
-	if steps >= MAX_STEPS_PER_FRAME:
-		_acc = minf(_acc, 2.0)
-	alpha = clampf(_acc, 0.0, 1.0)
-	if steps > 0:
-		_after_steps()
-
-func _schedule_agents() -> void:
-	var t := int(sim.tick)
-	for p in 2:
-		if controllers[p] == null or busy[p] or t < ready_tick[p]:
-			continue
-		_run_decision(p, t)
-
-func _run_decision(p: int, t: int) -> void:
-	busy[p] = true
-	thinking_started.emit(p, t)
-	var obs: Dictionary = sim.observe(p)
-	obs["last_decision"] = {"cost_ticks": last_cost[p].ticks, "cost_ms": last_cost[p].ms, "thinking_tokens": 0}
-	var ctx := {"tick": t, "last_cost": last_cost[p], "time_mode": time_mode, "player": p}
-	var t0 := Time.get_ticks_msec()
-	var res: Variant = await controllers[p].decide(obs, ctx)
-	if not is_instance_valid(self) or sim == null:
-		return
-	if not (res is Dictionary):
-		res = {"commands": [], "thinking": "(controller returned nothing)"}
-	var latency := int(res.get("latency_ms", Time.get_ticks_msec() - t0))
-	var cost := int(ceil(latency * 1.0 / TICK_MS))
-	var apply_tick := maxi(t + cost, int(sim.tick))
-	var wait := 0
-	var results: Array = []
-	var sent := 0
-	for c in res.get("commands", []):
-		if not (c is Dictionary):
-			continue
-		var tool := str(c.get("tool", ""))
-		if tool == "wait":
-			wait = maxi(wait, clampi(int(c.get("ticks", 1)), 1, 200))
-			results.append({"ok": true, "local": true})
-		elif tool == "note":
-			results.append({"ok": true, "local": true})
-		elif sent >= MAX_COMMANDS:
-			results.append({"ok": false, "error": "dropped_over_limit"})
-		else:
-			sent += 1
-			results.append(sim.submit(p, c, apply_tick + 1 if apply_tick <= int(sim.tick) else apply_tick))
-	ready_tick[p] = maxi(maxi(apply_tick, t + 1) + wait, int(sim.tick) + 1)
-	last_cost[p] = {"ms": latency, "ticks": cost}
-	busy[p] = false
-	decision.emit(p, {"tick": t, "apply_tick": apply_tick, "thinking": str(res.get("thinking", "")),
-		"commands": res.get("commands", []), "results": results, "latency_ms": latency, "cost_ticks": cost})
