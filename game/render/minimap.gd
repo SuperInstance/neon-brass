@@ -23,19 +23,20 @@ func setup(p_world: WorldView) -> void:
 	for y in map_h:
 		for x in map_w:
 			var c := world._tile(x, y)
-			var col := Color(0.2, 0.21, 0.3)          # street
+			var col := Color(0.3, 0.32, 0.44)          # street
 			if c == "#":
 				col = Color(0.05, 0.05, 0.09)         # city block
 				# lit edge on blocks next to streets
 				for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
 					if world._tile(x + d.x, y + d.y) != "#" and x + d.x >= 0 and y + d.y >= 0 and x + d.x < map_w and y + d.y < map_h:
-						col = Color(0.32, 0.2, 0.42)
+						col = Color(0.4, 0.26, 0.5)
 			elif c == "~":
 				col = Color(0.45, 0.32, 0.12)
 			img.set_pixel(x, y, col)
 	_terrain = ImageTexture.create_from_image(img)
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	clip_contents = true
+	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 
 func ping(tile: Vector2, color: Color) -> void:
 	_pings.append({"pos": tile, "color": color, "t": 0.0})
@@ -99,9 +100,22 @@ func _fog_overlay(src: Image) -> Image:
 	var img := Image.create(map_w, map_h, false, Image.FORMAT_RGBA8)
 	for y in map_h:
 		for x in map_w:
+			# visible: clear · explored (remembered): light veil · never seen: dark, with a
+			# bright rim where explored ground meets the unknown so the explored area reads at a glance
 			var v := src.get_pixel(x, y).r
-			var a := 0.0 if v > 0.9 else (0.38 if v > 0.3 else 0.62)
-			img.set_pixel(x, y, Color(0.0, 0.01, 0.04, a))
+			if v > 0.9:
+				img.set_pixel(x, y, Color(0, 0, 0, 0))
+			elif v > 0.3:
+				img.set_pixel(x, y, Color(0.02, 0.05, 0.1, 0.3))
+			else:
+				var edge := false
+				for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+					var nx: int = x + d.x
+					var ny: int = y + d.y
+					if nx >= 0 and ny >= 0 and nx < map_w and ny < map_h and src.get_pixel(nx, ny).r > 0.3:
+						edge = true
+						break
+				img.set_pixel(x, y, Color(0.35, 0.75, 1.0, 0.55) if edge else Color(0.0, 0.0, 0.02, 0.82))
 	return img
 
 func _gui_input(event: InputEvent) -> void:

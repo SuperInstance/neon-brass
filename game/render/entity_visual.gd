@@ -280,7 +280,8 @@ func _build_unit() -> void:
 	var brass := Mats.metal(Art.BRASS, 0.35, 0.9)
 	var brass_d := Mats.metal(Art.BRASS_DARK, 0.4, 0.85)
 	var dark := Mats.metal(Color(0.22, 0.23, 0.27), 0.5, 0.6)
-	var cloth := Mats.matte(Color(0.2, 0.22, 0.28) if hack else Color(0.26, 0.25, 0.28))
+	# Hackers: deep saturated teal so cyan light/rim reads as colour, not washed-out white
+	var cloth := Mats.matte(Color(0.03, 0.13, 0.19), 0.55) if hack else Mats.matte(Color(0.26, 0.25, 0.28))
 	var team_glow := Mats.glow(_team, 2.6)
 	var acc := Mats.glow(Art.faction_accent(faction), 2.2)
 	match type:
@@ -316,6 +317,7 @@ func _build_unit() -> void:
 			_cyl(_body, r, r * 0.8, 0.4, cloth, Vector3(0, 0.5, 0))
 			if hack:
 				_cyl(_body, 0.02, 0.14, 0.26, cloth, Vector3(0, 0.83, 0))                   # hood
+				_cyl(_body, r * 1.04, r * 1.0, 0.05, team_glow, Vector3(0, 0.56, 0), Vector3.ZERO, 12, true)  # chest band
 				_box(_body, Vector3(0.04, 0.04, 0.16), team_glow, Vector3(0.1, 0.79, 0), true)
 				_box(_body, Vector3(0.03, 0.34, 0.03), team_glow, Vector3(-0.13, 0.5, 0), true) # spine light
 				_box(_body, Vector3(0.6, 0.06, 0.06), dark, Vector3(0.25, 0.58, 0.11))       # rifle
@@ -375,7 +377,8 @@ func _build_unit() -> void:
 	height *= sc
 	footprint *= sc
 	# team outline (fresnel rim) on every solid part
-	var rim := Mats.rim(_team, 0.7)
+	# cyan has both G and B near 1, so additive light blooms it toward white: rim with a deeper cyan
+	var rim := Mats.rim(Color(0.0, 0.55, 1.0) if _team.b > _team.r else _team, 0.7)
 	for mi in _body.find_children("*", "MeshInstance3D", true, false):
 		if not mi.has_meta("glow"):
 			(mi as MeshInstance3D).material_overlay = rim
@@ -567,10 +570,12 @@ func _build_ring() -> void:
 	var c := Color(0.3, 1.0, 0.4)
 	if owner_id < 0:
 		c = Art.AMBER
-	_ring = _torus(self, footprint * 0.48, footprint * 0.48 + 0.06, Mats.glow(c, 2.0), Vector3(0, 0.05, 0))
+	# selection ring sits well outside the team ring (units) / plinth (buildings) so it reads
+	var rr := footprint * (0.66 if kind == "unit" else 0.62)
+	_ring = _torus(self, rr, rr + (0.1 if kind == "unit" else 0.14), Mats.glow(c, 3.2), Vector3(0, 0.06, 0))
 	_ring.scale = Vector3.ONE
 	_ring.visible = false
 
 func set_ring_color(c: Color) -> void:
 	if _ring:
-		_ring.material_override = Mats.glow(c, 2.0)
+		_ring.material_override = Mats.glow(c, 3.2)
