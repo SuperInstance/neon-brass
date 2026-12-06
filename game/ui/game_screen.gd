@@ -55,7 +55,7 @@ func start_replay(path: String) -> void:
 		_fail(driver.error)
 		return
 	_begin()
-	hud.alert("REPLAY  " + path.get_file(), Art.CYAN, 4.0)
+	hud.set_engine_note("REPLAY · " + path.get_file())
 
 ## Setup failed (bad config, missing replay): tell the user, then return to the menu.
 func _fail(msg: String) -> void:
@@ -119,7 +119,15 @@ func _begin() -> void:
 	var starts: Array = map.get("starts", [])
 	var focus_p := local_player if local_player >= 0 else 0
 	if focus_p < starts.size():
-		world.cam.focus(Vector2(float(starts[focus_p].x) + 1.5, float(starts[focus_p].y) + 4.0))
+		# own base, centred in the part of the screen the HUD leaves free
+		world.cam.dist = 21.0
+		world.cam._target_dist = 21.0
+		var hq := Vector2(float(starts[focus_p].x), float(starts[focus_p].y))
+		world.cam.focus(hq)
+		var a = world.cam.screen_to_tile(Vector2(800, 450))
+		var b = world.cam.screen_to_tile(Vector2(590, 340))
+		if a != null and b != null:
+			world.cam.focus(hq + (a as Vector2) - (b as Vector2))
 	if spectate:
 		world.cam.focus(Vector2(world.W * 0.5, world.H * 0.5 + 4))
 		world.cam._target_dist = 40.0
@@ -131,7 +139,8 @@ func _begin() -> void:
 	_update_selection_hud()
 	AudioManager.music("spectate" if spectate else "battle")
 	AudioManager.ambience(["rain", "city_hum", "neon_buzz"])
-	hud.alert("Match start — destroy the enemy HQ", Art.CYAN, 4.0)
+	if not driver.replay_mode:
+		hud.alert("Match start — destroy the enemy HQ", Art.CYAN, 3.0)
 
 # ------------------------------------------------------------------ frame
 func _process(delta: float) -> void:
