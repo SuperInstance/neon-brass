@@ -131,6 +131,12 @@ func _process(delta: float) -> void:
 		_update_resources()
 		_update_selection_hud()
 	_update_hover()
+	if hud.debug_visible():
+		hud.set_debug("fps %d · tick %d · entities %d · speed %s · %s · %s" % [Engine.get_frames_per_second(), int(sim.tick), world.visuals.size(), Hud._fmt_speed(driver.speed),
+			"runner" if driver.using_runner() else "built-in loop", "fake sim" if SimFactory.using_fake_sim() else "sim"])
+
+func _exit_tree() -> void:
+	UiTheme.set_cursor("ui.cursor.default")
 
 func _refresh_view() -> void:
 	_view_tick = int(sim.tick)
@@ -457,6 +463,7 @@ func _key(k: InputEventKey) -> void:
 		return
 	match kc:
 		KEY_F1: hud.toggle_help()
+		KEY_F3: hud.toggle_debug()
 		KEY_F2:
 			if spectate:
 				vision = vision + 1 if vision < 1 else -1
@@ -592,6 +599,22 @@ func _placement_ok(tile: Vector2i) -> bool:
 func _update_hover() -> void:
 	var mp := get_viewport().get_mouse_position()
 	world.hovered_id = world.entity_at_screen(mp) if mode != "build" else -1
+	var cur := "ui.cursor.default"
+	match mode:
+		"attack_move": cur = "ui.cursor.attack"
+		"hijack": cur = "ui.cursor.ability"
+		"build": cur = "ui.cursor.build"
+		"rally": cur = "ui.cursor.move"
+		_:
+			if world.hovered_id >= 0 and not _own_selected().is_empty():
+				var hv: EntityVisual = world.visuals[world.hovered_id]
+				if _is_enemy(world.hovered_id):
+					cur = "ui.cursor.attack"
+				elif hv.kind == "resource" and not _own_units_selected("worker").is_empty():
+					cur = "ui.cursor.gather"
+			elif world.hovered_id >= 0:
+				cur = "ui.cursor.select"
+	UiTheme.set_cursor(cur)
 	if mode == "build":
 		var gt = _ghost_tile(mp)
 		if gt != null:

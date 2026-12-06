@@ -144,6 +144,21 @@ func _build_bottom(world: WorldView) -> void:
 func set_engine_note(t: String) -> void:
 	_engine_note.text = t
 
+var _debug: Label
+func toggle_debug() -> void:
+	if _debug == null:
+		_debug = UiTheme.label("", 12, Art.LIME)
+		_debug.position = Vector2(12, 48)
+		root.add_child(_debug)
+		_debug.visible = false
+	_debug.visible = not _debug.visible
+
+func debug_visible() -> bool:
+	return _debug != null and _debug.visible
+
+func set_debug(t: String) -> void:
+	_debug.text = t
+
 ## Selection panel contents. info: {title, subtitle, hp, max_hp, lines:[String], queue:[{label, frac}], groups:[{label,count,color}]}
 func set_selection(info: Dictionary) -> void:
 	for c in _sel_box.get_children():

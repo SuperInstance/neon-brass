@@ -84,3 +84,20 @@ static func button(text: String, cb: Callable, tooltip: String = "") -> Button:
 		b.pressed.connect(cb)
 	b.pressed.connect(func(): AudioManager.ui("ui.click"))
 	return b
+
+static var _cursor_id := ""
+
+## Set the arrow cursor from an ASSETS cursor id (ui.cursor.*); falls back to default.
+static func set_cursor(id: String) -> void:
+	if id == _cursor_id:
+		return
+	_cursor_id = id
+	var tex := Art.texture(id)
+	if tex == null:
+		tex = Art.texture("ui.cursor.default")
+		id = "ui.cursor.default"
+	if tex == null:
+		Input.set_custom_mouse_cursor(null)
+		return
+	var hs: Array = Art.entry(id).get("hotspot", [0, 0])
+	Input.set_custom_mouse_cursor(tex, Input.CURSOR_ARROW, Vector2(hs[0], hs[1]))

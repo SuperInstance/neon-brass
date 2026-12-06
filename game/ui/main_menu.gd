@@ -12,19 +12,26 @@ var _main: VBoxContainer
 var _t := 0.0
 
 func _ready() -> void:
-	set_anchors_preset(Control.PRESET_FULL_RECT)
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	theme = UiTheme.get_theme()
 	_build_backdrop()
 	var shade := ColorRect.new()
-	shade.set_anchors_preset(Control.PRESET_FULL_RECT)
+	shade.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	shade.color = Color(0.0, 0.0, 0.03, 0.35)
 	shade.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(shade)
 	_pages = Control.new()
-	_pages.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_pages.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_pages.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_pages)
 	_build_main()
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--menu-page="):
+			match a.substr(12):
+				"setup": _open_setup(false)
+				"spectate": _open_setup(true)
+				"credits": _open_credits()
+				"settings": _open_settings()
 	AudioManager.music("menu")
 	AudioManager.ambience(["rain", "city"])
 
@@ -54,12 +61,21 @@ func _clear_page() -> void:
 
 func _build_main() -> void:
 	_clear_page()
+	var grad := Gradient.new()
+	grad.set_color(0, Color(0.0, 0.0, 0.03, 0.85))
+	grad.set_color(1, Color(0.0, 0.0, 0.03, 0.0))
+	var gt := GradientTexture2D.new()
+	gt.gradient = grad
+	var tr := TextureRect.new()
+	tr.texture = gt
+	tr.set_anchors_preset(Control.PRESET_LEFT_WIDE)
+	tr.offset_right = 760
+	tr.stretch_mode = TextureRect.STRETCH_SCALE
+	tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_pages.add_child(tr)
 	var v := VBoxContainer.new()
-	v.set_anchors_preset(Control.PRESET_CENTER_LEFT)
-	v.offset_left = 110
-	v.offset_top = -250
-	v.offset_right = 640
-	v.offset_bottom = 330
+	v.position = Vector2(110, 140)
+	v.size = Vector2(560, 640)
 	v.add_theme_constant_override("separation", 12)
 	_pages.add_child(v)
 	var title := UiTheme.neon_label("NEON BRASS", 78, Art.MAGENTA)
@@ -107,7 +123,7 @@ func _open_credits() -> void:
 	_clear_page()
 	var p := PanelContainer.new()
 	p.add_theme_stylebox_override("panel", UiTheme.panel(Art.CYAN.darkened(0.4)))
-	p.set_anchors_preset(Control.PRESET_FULL_RECT)
+	p.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	p.offset_left = 140
 	p.offset_right = -140
 	p.offset_top = 70

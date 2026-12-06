@@ -47,6 +47,8 @@ func _ready() -> void:
 		_start_match(MatchSetup.quick_config(str(opts.get("f0", "hackers")), str(opts.get("f1", "suits"))), _args)
 	else:
 		_show_menu()
+	if opts.has("debug") and _screen is GameScreen:
+		(_screen as GameScreen).hud.toggle_debug()
 	if opts.has("ui-selftest"):
 		var t: Node = load("res://ui/dev/ui_selftest.gd").new()
 		if str(opts["ui-selftest"]) != "true":
@@ -67,11 +69,7 @@ func _opts() -> Dictionary:
 	return o
 
 func _set_cursor() -> void:
-	var e := Art.entry("ui.cursor.default")
-	var tex := Art.texture("ui.cursor.default")
-	if tex:
-		var hs: Array = e.get("hotspot", [0, 0])
-		Input.set_custom_mouse_cursor(tex, Input.CURSOR_ARROW, Vector2(hs[0], hs[1]))
+	UiTheme.set_cursor("ui.cursor.default")
 
 func _clear() -> void:
 	if _screen:
