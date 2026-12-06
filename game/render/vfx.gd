@@ -154,6 +154,43 @@ func sparks(pos: Vector3, color: Color, amount: int, vel: float) -> void:
 	p.emitting = true
 	get_tree().create_timer(p.lifetime + 0.2).timeout.connect(p.queue_free)
 
+## Billboard flipbook from ASSETS frames (e.g. vfx.fireball); no-op if absent.
+func flipbook(id: String, pos: Vector3, size: float, life: float, additive := true, tint := Color.WHITE) -> void:
+	var frames := Art.frame_textures(id)
+	if frames.is_empty():
+		return
+	var f := _fx(pos, life)
+	var sp := Sprite3D.new()
+	sp.texture = frames[0]
+	sp.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	sp.shaded = false
+	sp.modulate = tint
+	sp.pixel_size = size / float(maxi(1, frames[0].get_width()))
+	sp.alpha_cut = SpriteBase3D.ALPHA_CUT_DISABLED if additive else SpriteBase3D.ALPHA_CUT_DISCARD
+	sp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	f.add_child(sp)
+	f.on_update = func(_n: Fx, k: float, _d: float) -> void:
+		sp.texture = frames[mini(frames.size() - 1, int(k * frames.size()))]
+		sp.modulate.a = tint.a * (1.0 - maxf(0.0, k - 0.7) / 0.3)
+
+## Burn mark left on the street; fades slowly.
+func scorch(pos: Vector3, size: float) -> void:
+	var texs := Art.textures("vfx.scorch")
+	if texs.is_empty():
+		return
+	var f := _fx(pos + Vector3(0, 0.02, 0), 18.0)
+	var sp := Sprite3D.new()
+	sp.texture = texs[randi() % texs.size()]
+	sp.axis = Vector3.AXIS_Y
+	sp.shaded = true
+	sp.modulate = Color(0.05, 0.04, 0.05, 0.85)
+	sp.pixel_size = size * 1.6 / float(maxi(1, sp.texture.get_width()))
+	sp.rotation.y = randf() * TAU
+	sp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	f.add_child(sp)
+	f.on_update = func(_n: Fx, k: float, _d: float) -> void:
+		sp.modulate.a = 0.85 * (1.0 - maxf(0.0, k - 0.6) / 0.4)
+
 # ------------------------------------------------------------------ explosions
 func explosion(pos: Vector3, size: float = 1.0, tint: Color = Color(1.0, 0.55, 0.15)) -> void:
 	var f := _fx(pos + Vector3(0, 0.3 * size, 0), 0.7 + size * 0.25)
@@ -191,6 +228,8 @@ func explosion(pos: Vector3, size: float = 1.0, tint: Color = Color(1.0, 0.55, 0
 		rm.albedo_color.a = (1.0 - k) * (1.0 - k) * 0.7
 		if l:
 			l.light_energy = 5.0 * size * (1.0 - k) * (1.0 - k)
+	flipbook("vfx.fireball", pos + Vector3(0, 0.5 * size, 0), 1.8 * size, 0.6 + 0.2 * size, false, Color(1, 1, 1, 0.95))
+	scorch(pos, size)
 	sparks(pos + Vector3(0, 0.3, 0), Color(1.0, 0.6, 0.2), int(28 * size * quality) + 4, 6.0 * size)
 	sparks(pos + Vector3(0, 0.3, 0), tint, int(10 * size * quality) + 2, 4.0 * size)
 	smoke(pos, size)
@@ -211,6 +250,9 @@ func smoke(pos: Vector3, size: float = 1.0) -> void:
 	m.vertex_color_use_as_albedo = true
 	m.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
 	m.albedo_texture = Mats.soft_dot_texture()
+	var smoke_tex := Art.texture("vfx.smoke_soft")
+	if smoke_tex:
+		m.albedo_texture = smoke_tex
 	p.material_override = m
 	p.direction = Vector3.UP
 	p.spread = 40.0

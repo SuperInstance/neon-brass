@@ -14,7 +14,9 @@ var factions: Array = ["hackers", "suits"]
 var local_player := 0
 var fog_enabled := true
 ## Buildings in view(): x,y = footprint centre (true) or top-left tile (false).
+## Auto-detected from the first building seen unless anchor_locked (spec §2 leaves it open).
 var building_pos_is_center := true
+var anchor_locked := false
 
 var cam: CameraRig
 var vfx: Vfx
@@ -73,7 +75,7 @@ func set_fog_enabled(on: bool) -> void:
 func _build_environment() -> void:
 	var env := Environment.new()
 	var sky_mat := ProceduralSkyMaterial.new()
-	sky_mat.sky_top_color = Color(0.16, 0.09, 0.26)
+	sky_mat.sky_top_color = Color(0.13, 0.08, 0.2)
 	sky_mat.sky_horizon_color = Color(0.5, 0.2, 0.45)
 	sky_mat.ground_horizon_color = Color(0.3, 0.12, 0.4)
 	sky_mat.ground_bottom_color = Color(0.05, 0.08, 0.16)
@@ -88,7 +90,7 @@ func _build_environment() -> void:
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	env.ambient_light_color = Color(0.3, 0.3, 0.42)
-	env.ambient_light_energy = 0.6
+	env.ambient_light_energy = 0.4
 	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
 	env.tonemap_exposure = 1.1
 	env.glow_enabled = true
@@ -108,13 +110,13 @@ func _build_environment() -> void:
 	env.fog_sky_affect = 0.0
 	env.adjustment_enabled = true
 	env.adjustment_contrast = 1.08
-	env.adjustment_saturation = 1.15
+	env.adjustment_saturation = 1.0
 	_env = WorldEnvironment.new()
 	_env.environment = env
 	add_child(_env)
 	var moon := DirectionalLight3D.new()
 	moon.light_color = Color(0.55, 0.62, 1.0)
-	moon.light_energy = 0.55
+	moon.light_energy = 0.45
 	moon.rotation = Vector3(deg_to_rad(-55), deg_to_rad(30), 0)
 	moon.shadow_enabled = true
 	moon.directional_shadow_max_distance = 60.0
@@ -453,6 +455,8 @@ func _process(delta: float) -> void:
 func sync(view: Dictionary) -> void:
 	var seen := {}
 	_visible = view.get("visible", PackedByteArray())
+	if not anchor_locked:
+		_detect_anchor(view.get("entities", []))
 	for e in view.get("entities", []):
 		var id := int(e.id)
 		seen[id] = true
@@ -489,6 +493,31 @@ func sync(view: Dictionary) -> void:
 			expl = _local_explored
 			_visible = vis
 		_update_fog(vis, expl)
+
+func _detect_anchor(ents: Array) -> void:
+	for e in ents:
+		if str(e.get("kind", "")) != "building":
+			continue
+		var fp := GameData.footprint(str(e.type))
+		var x := float(e.x)
+		var y := float(e.y)
+		var starts: Array = map.get("starts", [])
+		var o := int(e.get("owner", -1))
+		if str(e.type) == "hq" and o >= 0 and o < starts.size():
+			var s: Dictionary = starts[o]
+			if absf(x - float(s.x)) < 0.01 and absf(y - float(s.y)) < 0.01:
+				building_pos_is_center = false
+			elif absf(x - (float(s.x) + fp * 0.5)) < 0.01:
+				building_pos_is_center = true
+			else:
+				continue
+		elif fp % 2 == 1:
+			building_pos_is_center = not (is_equal_approx(x, roundf(x)) and is_equal_approx(y, roundf(y)))
+		else:
+			continue
+		anchor_locked = true
+		print("[ui] building anchor: ", "centre" if building_pos_is_center else "top-left")
+		return
 
 ## Fallback when a sim's view() has no fog arrays: approximate vision from own entities.
 var _local_explored := PackedByteArray()

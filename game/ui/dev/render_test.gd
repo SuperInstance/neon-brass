@@ -9,6 +9,7 @@ var out := "user://render_test.png"
 var focus := Vector2(10, 10)
 var dist := 22.0
 var nofog := false
+var shot_frame := 90
 
 func _initialize() -> void:
 	for a in OS.get_cmdline_user_args():
@@ -17,6 +18,8 @@ func _initialize() -> void:
 		elif a.begins_with("--focus="):
 			var p := a.substr(8).split(",")
 			focus = Vector2(float(p[0]), float(p[1]))
+		elif a.begins_with("--frame="):
+			shot_frame = int(a.substr(8))
 		elif a == "--nofog":
 			nofog = true
 		elif a.begins_with("--dist="):
@@ -50,7 +53,7 @@ func _process(delta: float) -> bool:
 	world.sync(sim.view(0))
 	world.play_events(sim.events_since(sim.tick - 3))
 	world.alpha = 1.0
-	if frames == 90:
+	if frames == shot_frame:
 		var img := root.get_viewport().get_texture().get_image()
 		img.save_png(out)
 		print("saved ", out, " tick=", sim.tick)

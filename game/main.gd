@@ -10,6 +10,7 @@ extends Node
 ##   --match=<cfg.json>        rendered match when the config has "headless": false
 ##   --replay=<replay.json>    rendered replay playback (thinking from the sidecar)
 ##   --seed= --p0= --p1= --f0= --f1= --speed=   overrides (same syntax as runner/cli.gd)
+##   --ui-selftest[=<png>]    DEV: drive the UI with synthetic input, print pass/fail JSON
 ##   --screenshot=<png> [--shot-after=<sec>] [--cam=x,y[,dist]]  save a frame and quit (verification)
 
 var _screen: Node
@@ -46,6 +47,11 @@ func _ready() -> void:
 		_start_match(MatchSetup.quick_config(str(opts.get("f0", "hackers")), str(opts.get("f1", "suits"))), _args)
 	else:
 		_show_menu()
+	if opts.has("ui-selftest"):
+		var t: Node = load("res://ui/dev/ui_selftest.gd").new()
+		if str(opts["ui-selftest"]) != "true":
+			t.out_png = str(opts["ui-selftest"])
+		add_child(t)
 
 func _opts() -> Dictionary:
 	var o := {}
