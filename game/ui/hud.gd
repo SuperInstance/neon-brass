@@ -1,0 +1,392 @@
+class_name Hud
+extends CanvasLayer
+## In-match HUD: top bar (resources/pop/clock/speed), minimap, selection panel,
+## command card, alerts, thinking panels, pause/help/menu and end-of-match screens.
+## Emits `action(name, arg)` for GameScreen to turn into sim commands.
+
+signal action(name: String, arg: Variant)
+
+var overlay: WorldOverlay
+var minimap: Minimap
+var thinking: ThinkingPanel
+var root: Control
+
+var _res_label: RichTextLabel
+var _clock: Label
+var _speed: Label
+var _pause_btn: Button
+var _sel_panel: PanelContainer
+var _sel_box: VBoxContainer
+var _cmd_grid: GridContainer
+var _cmd_title: Label
+var _alerts: VBoxContainer
+var _center: Control
+var _end_panel: PanelContainer
+var _help: PanelContainer
+var _menu: PanelContainer
+var _paused_label: Label
+var _vision_label: Label
+var _engine_note: Label
+var _think_scroll: ScrollContainer
+var _cmd_panel: PanelContainer
+var _top_buttons: Array = []
+var cinematic := false
+
+func build(world: WorldView, spectate: bool) -> void:
+	layer = 5
+	root = Control.new()
+	root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.theme = UiTheme.get_theme()
+	add_child(root)
+	overlay = WorldOverlay.new()
+	overlay.world = world
+	overlay.local_player = world.local_player
+	root.add_child(overlay)
+	_build_top(spectate)
+	_build_bottom(world)
+	_build_side()
+	_build_alerts()
+	_build_overlays()
+
+# ------------------------------------------------------------------ top bar
+func _build_top(spectate: bool) -> void:
+	var bar := PanelContainer.new()
+	bar.add_theme_stylebox_override("panel", UiTheme.box(Color(0.03, 0.035, 0.06, 0.92), Art.BRASS_DARK, 0, 0, 6))
+	bar.set_anchors_preset(Control.PRESET_TOP_WIDE)
+	bar.custom_minimum_size = Vector2(0, 40)
+	root.add_child(bar)
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 16)
+	bar.add_child(h)
+	var logo := UiTheme.neon_label("NEON BRASS", 18, Art.MAGENTA)
+	h.add_child(logo)
+	_res_label = RichTextLabel.new()
+	_res_label.bbcode_enabled = true
+	_res_label.fit_content = true
+	_res_label.scroll_active = false
+	_res_label.autowrap_mode = TextServer.AUTOWRAP_OFF
+	_res_label.custom_minimum_size = Vector2(560, 24)
+	_res_label.add_theme_font_size_override("normal_font_size", 16)
+	_res_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	h.add_child(_res_label)
+	_vision_label = UiTheme.label("", 13, Art.TEXT_DIM)
+	h.add_child(_vision_label)
+	_clock = UiTheme.label("00:00", 18, Art.TEXT)
+	h.add_child(_clock)
+	var b0 := UiTheme.button("–", func(): action.emit("speed_down", null), "Slower (-)")
+	_top_buttons.append(b0)
+	h.add_child(b0)
+	_speed = UiTheme.label("1x", 16, Art.CYAN)
+	_speed.custom_minimum_size = Vector2(44, 0)
+	_speed.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	h.add_child(_speed)
+	var b1 := UiTheme.button("+", func(): action.emit("speed_up", null), "Faster (+)")
+	_top_buttons.append(b1)
+	h.add_child(b1)
+	_pause_btn = UiTheme.button("❚❚", func(): action.emit("pause", null), "Pause (P)")
+	h.add_child(_pause_btn)
+	_top_buttons.append(_pause_btn)
+	for b in [UiTheme.button("?", func(): toggle_help(), "Help (F1)"), UiTheme.button("☰", func(): toggle_menu(), "Menu (Esc)")]:
+		_top_buttons.append(b)
+		h.add_child(b)
+
+func set_resources_text(bb: String) -> void:
+	_res_label.text = bb
+
+func set_clock(tick: int, speed: float, paused: bool) -> void:
+	var s := tick / 20
+	_clock.text = "%02d:%02d" % [s / 60, s % 60]
+	_speed.text = _fmt_speed(speed)
+	_pause_btn.text = "▶" if paused else "❚❚"
+	_paused_label.visible = paused and not cinematic
+
+func set_vision_text(t: String) -> void:
+	_vision_label.text = t
+
+# ------------------------------------------------------------------ bottom
+func _build_bottom(world: WorldView) -> void:
+	var bottom := HBoxContainer.new()
+	bottom.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
+	bottom.offset_top = -236
+	bottom.offset_left = 8
+	bottom.offset_right = -8
+	bottom.offset_bottom = -8
+	bottom.add_theme_constant_override("separation", 8)
+	bottom.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(bottom)
+	var mm_panel := PanelContainer.new()
+	mm_panel.add_theme_stylebox_override("panel", UiTheme.panel())
+	bottom.add_child(mm_panel)
+	minimap = Minimap.new()
+	minimap.custom_minimum_size = Vector2(212, 212)
+	mm_panel.add_child(minimap)
+	minimap.setup(world)
+	_sel_panel = PanelContainer.new()
+	_sel_panel.add_theme_stylebox_override("panel", UiTheme.panel())
+	_sel_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_sel_panel.custom_minimum_size = Vector2(520, 0)
+	bottom.add_child(_sel_panel)
+	_sel_box = VBoxContainer.new()
+	_sel_panel.add_child(_sel_box)
+	var cmd_panel := PanelContainer.new()
+	_cmd_panel = cmd_panel
+	cmd_panel.add_theme_stylebox_override("panel", UiTheme.panel())
+	cmd_panel.custom_minimum_size = Vector2(340, 0)
+	bottom.add_child(cmd_panel)
+	var cv := VBoxContainer.new()
+	cmd_panel.add_child(cv)
+	_cmd_title = UiTheme.label("COMMANDS", 11, Art.TEXT_DIM)
+	cv.add_child(_cmd_title)
+	_cmd_grid = GridContainer.new()
+	_cmd_grid.columns = 3
+	_cmd_grid.add_theme_constant_override("h_separation", 6)
+	_cmd_grid.add_theme_constant_override("v_separation", 6)
+	cv.add_child(_cmd_grid)
+	# spacer to keep panels from stealing clicks above them
+	_engine_note = UiTheme.label("", 11, Art.TEXT_DIM)
+	_engine_note.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	_engine_note.position = Vector2(12, -258)
+	_engine_note.offset_top = -258
+	_engine_note.offset_bottom = -242
+	root.add_child(_engine_note)
+
+## Broadcast/video layout: world + top bar + minimap + thinking panels; no command UI.
+func set_cinematic(on: bool) -> void:
+	cinematic = on
+	_sel_panel.visible = not on
+	_cmd_panel.visible = not on
+	for b in _top_buttons:
+		b.visible = not on
+	_think_scroll.offset_bottom = -8 if on else -250
+	_think_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER if on else ScrollContainer.SCROLL_MODE_AUTO
+	_engine_note.visible = not on
+	if on:
+		for c in _alerts.get_children():
+			c.queue_free()
+
+func hide_end() -> void:
+	_end_panel.visible = false
+
+func set_engine_note(t: String) -> void:
+	_engine_note.text = t
+
+var _debug: Label
+func toggle_debug() -> void:
+	if _debug == null:
+		_debug = UiTheme.label("", 12, Art.LIME)
+		_debug.position = Vector2(12, 48)
+		root.add_child(_debug)
+		_debug.visible = false
+	_debug.visible = not _debug.visible
+
+func debug_visible() -> bool:
+	return _debug != null and _debug.visible
+
+func set_debug(t: String) -> void:
+	_debug.text = t
+
+## Selection panel contents. info: {title, subtitle, hp, max_hp, lines:[String], queue:[{label, frac}], groups:[{label,count,color}]}
+func set_selection(info: Dictionary) -> void:
+	for c in _sel_box.get_children():
+		c.queue_free()
+	if info.is_empty():
+		_sel_box.add_child(UiTheme.label("Nothing selected", 14, Art.TEXT_DIM))
+		_sel_box.add_child(UiTheme.label("Left-click or drag to select.  Right-click to command.  F1 for controls.", 12, Art.TEXT_DIM))
+		return
+	var head := HBoxContainer.new()
+	_sel_box.add_child(head)
+	var col: Color = info.get("color", Art.CYAN)
+	head.add_child(UiTheme.neon_label(str(info.get("title", "")), 20, col))
+	var sub := UiTheme.label("   " + str(info.get("subtitle", "")), 13, Art.TEXT_DIM)
+	head.add_child(sub)
+	if info.has("max_hp"):
+		var hpb := ProgressBar.new()
+		hpb.max_value = maxi(1, int(info.max_hp))
+		hpb.value = int(info.get("hp", 0))
+		hpb.show_percentage = false
+		hpb.custom_minimum_size = Vector2(300, 10)
+		var fill := StyleBoxFlat.new()
+		fill.bg_color = Color(0.3, 1.0, 0.45) if hpb.value > hpb.max_value * 0.5 else (Color(1, 0.8, 0.2) if hpb.value > hpb.max_value * 0.25 else Color(1, 0.25, 0.25))
+		hpb.add_theme_stylebox_override("fill", fill)
+		hpb.add_theme_stylebox_override("background", UiTheme.box(Color(0.1, 0.1, 0.12), Color(0, 0, 0), 0, 2, 0))
+		_sel_box.add_child(hpb)
+		_sel_box.add_child(UiTheme.label("HP %d / %d" % [int(info.hp), int(info.max_hp)], 12, Art.TEXT_DIM))
+	for l in info.get("lines", []):
+		_sel_box.add_child(UiTheme.label(str(l), 13, Art.TEXT))
+	var q: Array = info.get("queue", [])
+	if not q.is_empty():
+		var qh := HBoxContainer.new()
+		qh.add_child(UiTheme.label("Queue:", 12, Art.TEXT_DIM))
+		for i in q.size():
+			var item: Dictionary = q[i]
+			var b := UiTheme.button(str(item.label), func(): action.emit("cancel", i), "Click to cancel (refund)")
+			b.add_theme_font_size_override("font_size", 12)
+			if i == 0 and item.has("frac"):
+				b.text = "%s %d%%" % [item.label, int(float(item.frac) * 100)]
+			qh.add_child(b)
+		_sel_box.add_child(qh)
+	var groups: Array = info.get("groups", [])
+	if not groups.is_empty():
+		var gh := HFlowContainer.new()
+		for g in groups:
+			var b := UiTheme.button("%s ×%d" % [g.label, g.count], func(): action.emit("select_type", g.type), "Select only these")
+			b.add_theme_color_override("font_color", g.get("color", Art.TEXT))
+			gh.add_child(b)
+		_sel_box.add_child(gh)
+
+## Command card: [{id, label, hotkey, enabled, tooltip}]
+func set_commands(title: String, cmds: Array) -> void:
+	_cmd_title.text = title
+	for c in _cmd_grid.get_children():
+		c.queue_free()
+	for c in cmds:
+		var b := UiTheme.button("%s\n[%s]" % [c.label, c.hotkey] if str(c.get("hotkey", "")) != "" else str(c.label), func(): action.emit(str(c.id), c.get("arg", null)), str(c.get("tooltip", "")))
+		b.custom_minimum_size = Vector2(102, 52)
+		b.add_theme_font_size_override("font_size", 13)
+		b.disabled = not bool(c.get("enabled", true))
+		_cmd_grid.add_child(b)
+
+# ------------------------------------------------------------------ thinking (right side)
+func _build_side() -> void:
+	_think_scroll = ScrollContainer.new()
+	_think_scroll.set_anchors_preset(Control.PRESET_RIGHT_WIDE)
+	_think_scroll.offset_left = -420
+	_think_scroll.offset_right = -8
+	_think_scroll.offset_top = 48
+	_think_scroll.offset_bottom = -250
+	_think_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_think_scroll.mouse_filter = Control.MOUSE_FILTER_PASS
+	root.add_child(_think_scroll)
+	thinking = ThinkingPanel.new()
+	thinking.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_think_scroll.add_child(thinking)
+
+func toggle_thinking() -> void:
+	_think_scroll.visible = not _think_scroll.visible
+
+# ------------------------------------------------------------------ alerts
+func _build_alerts() -> void:
+	_alerts = VBoxContainer.new()
+	_alerts.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	_alerts.offset_top = 52
+	_alerts.offset_left = -300
+	_alerts.offset_right = 300
+	_alerts.alignment = BoxContainer.ALIGNMENT_BEGIN
+	_alerts.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(_alerts)
+
+var _recent_alerts := {}
+func alert(text: String, color: Color = Art.AMBER, secs: float = 3.0) -> void:
+	var now := Time.get_ticks_msec()
+	if now - int(_recent_alerts.get(text, -100000)) < 4000:
+		return   # same alert still on screen
+	_recent_alerts[text] = now
+	var l := UiTheme.neon_label(text, 17, color)
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_alerts.add_child(l)
+	if _alerts.get_child_count() > 4:
+		_alerts.get_child(0).queue_free()
+	var tw := l.create_tween()
+	tw.tween_interval(secs)
+	tw.tween_property(l, "modulate:a", 0.0, 0.6)
+	tw.tween_callback(l.queue_free)
+
+# ------------------------------------------------------------------ overlays
+func _build_overlays() -> void:
+	_paused_label = UiTheme.neon_label("PAUSED", 46, Art.CYAN)
+	_paused_label.set_anchors_preset(Control.PRESET_CENTER)
+	_paused_label.offset_left = -120
+	_paused_label.offset_right = 120
+	_paused_label.offset_top = -160
+	_paused_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_paused_label.visible = false
+	root.add_child(_paused_label)
+	_help = _center_panel(560, 520)
+	var hv := VBoxContainer.new()
+	_help.add_child(hv)
+	hv.add_child(UiTheme.neon_label("CONTROLS", 24, Art.CYAN))
+	var txt := RichTextLabel.new()
+	txt.bbcode_enabled = true
+	txt.custom_minimum_size = Vector2(520, 430)
+	txt.add_theme_font_size_override("normal_font_size", 14)
+	txt.text = """[color=#ffb347]Camera[/color]  Arrows / WASD*, screen edge, middle-drag, wheel zoom, minimap click
+[color=#ffb347]Select[/color]  Left-click, drag box, Shift add, double-click = all of type on screen
+[color=#ffb347]Command[/color]  Right-click: move / attack / gather / rally
+[color=#ffb347]A[/color] attack-move (then click)   [color=#ffb347]S[/color] stop   [color=#ffb347]H[/color] hijack (Hacker infantry)
+[color=#ffb347]B[/color] build barracks   [color=#ffb347]F[/color] build factory  (worker selected, Shift = keep placing)
+[color=#ffb347]Q[/color] train (building selected)   [color=#ffb347]R[/color] set rally
+[color=#ffb347]Ctrl+0-9[/color] set group   [color=#ffb347]0-9[/color] recall (twice = jump)
+[color=#ffb347].[/color] idle worker   [color=#ffb347]Home[/color] jump to HQ   [color=#ffb347]Space[/color] last alert
+[color=#ffb347]P[/color] pause   [color=#ffb347]+ / -[/color] speed   [color=#ffb347]Tab[/color] thinking panels   [color=#ffb347]Alt[/color] all health bars
+[color=#ffb347]F2[/color] vision: all / P1 / P2 (spectate)   [color=#ffb347]Esc[/color] cancel / menu
+
+* A and S act as hotkeys while units are selected; arrows always pan."""
+	hv.add_child(txt)
+	hv.add_child(UiTheme.button("Close", func(): _help.visible = false))
+	_menu = _center_panel(320, 260)
+	var mv := VBoxContainer.new()
+	mv.add_theme_constant_override("separation", 10)
+	_menu.add_child(mv)
+	mv.add_child(UiTheme.neon_label("MENU", 24, Art.MAGENTA))
+	mv.add_child(UiTheme.button("Resume", func(): toggle_menu()))
+	mv.add_child(UiTheme.button("Controls", func(): _menu.visible = false; toggle_help()))
+	mv.add_child(UiTheme.button("Surrender / Quit to menu", func(): action.emit("quit_to_menu", null)))
+	mv.add_child(UiTheme.button("Exit game", func(): action.emit("exit", null)))
+	_end_panel = _center_panel(520, 300)
+
+func _center_panel(w: float, h: float) -> PanelContainer:
+	var p := PanelContainer.new()
+	p.add_theme_stylebox_override("panel", UiTheme.panel(Art.CYAN.darkened(0.4)))
+	p.set_anchors_preset(Control.PRESET_CENTER)
+	p.offset_left = -w * 0.5
+	p.offset_right = w * 0.5
+	p.offset_top = -h * 0.5 - 60
+	p.offset_bottom = h * 0.5 - 60
+	p.visible = false
+	root.add_child(p)
+	return p
+
+func toggle_help() -> void:
+	_help.visible = not _help.visible
+
+func toggle_menu() -> void:
+	_menu.visible = not _menu.visible
+
+func any_modal_open() -> bool:
+	return _help.visible or _menu.visible or _end_panel.visible
+
+func close_modals() -> bool:
+	if _help.visible or _menu.visible:
+		_help.visible = false
+		_menu.visible = false
+		return true
+	return false
+
+func show_end(title: String, color: Color, lines: Array) -> void:
+	for c in _end_panel.get_children():
+		c.queue_free()
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 10)
+	v.alignment = BoxContainer.ALIGNMENT_CENTER
+	_end_panel.add_child(v)
+	var t := UiTheme.neon_label(title, 52, color)
+	t.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(t)
+	for l in lines:
+		var ll := UiTheme.label(str(l), 15, Art.TEXT)
+		ll.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		v.add_child(ll)
+	var hb := HBoxContainer.new()
+	hb.alignment = BoxContainer.ALIGNMENT_CENTER
+	hb.add_theme_constant_override("separation", 12)
+	hb.add_child(UiTheme.button("Keep watching", func(): _end_panel.visible = false))
+	hb.add_child(UiTheme.button("Rematch", func(): action.emit("rematch", null)))
+	hb.add_child(UiTheme.button("Main menu", func(): action.emit("quit_to_menu", null)))
+	v.add_child(hb)
+	_end_panel.visible = true
+	_end_panel.modulate.a = 0.0
+	_end_panel.create_tween().tween_property(_end_panel, "modulate:a", 1.0, 0.8)
+
+static func _fmt_speed(s: float) -> String:
+	return ("%dx" % int(s)) if is_equal_approx(s, roundf(s)) else ("%.2fx" % s).replace("0x", "x").replace(".50x", ".5x")

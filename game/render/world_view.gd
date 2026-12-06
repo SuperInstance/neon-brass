@@ -1,0 +1,658 @@
+class_name WorldView
+extends Node3D
+## Draws a Sim: night-city terrain, towers, neon, rain/steam, entities, VFX, fog.
+## Pure consumer of Sim.view()/events_since() dicts (spec §2/§4) + the map JSON.
+
+const GROUND_SHADER := preload("res://render/shaders/ground.gdshader")
+const TOWER_SHADER := preload("res://render/shaders/tower.gdshader")
+const CHUNK := 8
+
+var map: Dictionary
+var W := 64
+var H := 64
+var factions: Array = ["hackers", "suits"]
+var local_player := 0
+var fog_enabled := true
+
+var cam: CameraRig
+var vfx: Vfx
+var visuals: Dictionary = {}    # id -> EntityVisual
+var alpha := 1.0                # interpolation fraction supplied by the driver
+var hovered_id := -1
+
+var _fog_img: Image
+var _fog_tex: ImageTexture
+var _fog_mats: Array[ShaderMaterial] = []
+var _visible := PackedByteArray()
+var _env: WorldEnvironment
+var _rain: CPUParticles3D
+var _rng := RandomNumberGenerator.new()
+var _vents: Array = []
+var fog_version := 0
+
+func setup(p_map: Dictionary, p_factions: Array, p_local: int, p_fog: bool) -> void:
+	map = p_map
+	W = int(map.get("width", 64))
+	H = int(map.get("height", 64))
+	factions = p_factions
+	local_player = p_local
+	fog_enabled = p_fog and p_local >= 0
+	_rng.seed = hash(str(map.get("name", "map")))
+	Mats.clear()
+	_fog_img = Image.create(W, H, false, Image.FORMAT_L8)
+	_fog_img.fill(Color(1, 1, 1) if not fog_enabled else Color(0, 0, 0))
+	_fog_tex = ImageTexture.create_from_image(_fog_img)
+	_build_environment()
+	_build_ground()
+	_build_city()
+	_build_props()
+	_build_rain()
+	vfx = Vfx.new()
+	add_child(vfx)
+	cam = CameraRig.new()
+	cam.bounds = Rect2(0, 0, W, H)
+	add_child(cam)
+	vfx.shake.connect(func(a): cam.add_shake(a))
+	for m in Mats.fog_materials:
+		_register_fog(m)
+
+func _register_fog(m: ShaderMaterial) -> void:
+	m.set_shader_parameter("fog_tex", _fog_tex)
+	m.set_shader_parameter("map_size", Vector2(W, H))
+	m.set_shader_parameter("fog_enabled", 1.0 if fog_enabled else 0.0)
+	_fog_mats.append(m)
+
+func set_fog_enabled(on: bool) -> void:
+	fog_enabled = on
+	for m in _fog_mats:
+		m.set_shader_parameter("fog_enabled", 1.0 if on else 0.0)
+
+# ------------------------------------------------------------------ environment
+func _build_environment() -> void:
+	var env := Environment.new()
+	var sky_mat := ProceduralSkyMaterial.new()
+	sky_mat.sky_top_color = Color(0.13, 0.08, 0.2)
+	sky_mat.sky_horizon_color = Color(0.5, 0.2, 0.45)
+	sky_mat.ground_horizon_color = Color(0.3, 0.12, 0.4)
+	sky_mat.ground_bottom_color = Color(0.05, 0.08, 0.16)
+	sky_mat.sky_curve = 0.12
+	sky_mat.ground_curve = 0.06
+	sky_mat.sun_angle_max = 1.0
+	sky_mat.sky_energy_multiplier = 1.6
+	var sky := Sky.new()
+	sky.sky_material = sky_mat
+	env.sky = sky
+	env.background_mode = Environment.BG_SKY
+	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = Color(0.3, 0.3, 0.42)
+	env.ambient_light_energy = 0.55
+	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	env.tonemap_exposure = 1.1
+	env.glow_enabled = true
+	env.glow_intensity = 0.9
+	env.glow_strength = 1.05
+	env.glow_bloom = 0.04
+	env.glow_hdr_threshold = 0.85
+	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_ADDITIVE
+	env.set_glow_level(0, 0.0)
+	env.set_glow_level(1, 1.0)
+	env.set_glow_level(2, 0.8)
+	env.set_glow_level(3, 0.6)
+	env.set_glow_level(4, 0.3)
+	env.fog_enabled = true
+	env.fog_light_color = Color(0.08, 0.06, 0.16)
+	env.fog_density = 0.008
+	env.fog_sky_affect = 0.0
+	env.adjustment_enabled = true
+	env.adjustment_contrast = 1.08
+	env.adjustment_saturation = 1.0
+	_env = WorldEnvironment.new()
+	_env.environment = env
+	add_child(_env)
+	var moon := DirectionalLight3D.new()
+	moon.light_color = Color(0.55, 0.62, 1.0)
+	moon.light_energy = 0.45
+	moon.rotation = Vector3(deg_to_rad(-55), deg_to_rad(30), 0)
+	moon.shadow_enabled = true
+	moon.directional_shadow_max_distance = 60.0
+	add_child(moon)
+
+# ------------------------------------------------------------------ ground
+func _tile(x: int, y: int) -> String:
+	if x < 0 or y < 0 or x >= W or y >= H:
+		return "#"
+	var rows: Array = map.get("tiles", [])
+	if y >= rows.size():
+		return "."
+	var row: String = rows[y]
+	return row[x] if x < row.length() else "."
+
+func _build_ground() -> void:
+	var mimg := Image.create(W, H, false, Image.FORMAT_RGB8)
+	for y in H:
+		for x in W:
+			var c := _tile(x, y)
+			var blocked := 1.0 if c == "#" else 0.0
+			var deco := 1.0 if c == "~" else 0.0
+			var side := 0.0
+			if c != "#":
+				for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 1), Vector2i(-1, -1), Vector2i(1, -1), Vector2i(-1, 1)]:
+					var nx: int = x + d.x
+					var ny: int = y + d.y
+					if nx >= 0 and ny >= 0 and nx < W and ny < H and _tile(nx, ny) == "#":
+						side = 1.0
+			mimg.set_pixel(x, y, Color(blocked, deco, side))
+	var mtex := ImageTexture.create_from_image(mimg)
+	var mat := ShaderMaterial.new()
+	mat.shader = GROUND_SHADER
+	mat.set_shader_parameter("map_tex", mtex)
+	_register_fog(mat)
+	# chunked so each chunk gets its own nearby lights (gl_compatibility per-object light limit)
+	var pm := PlaneMesh.new()
+	pm.size = Vector2(CHUNK, CHUNK)
+	pm.subdivide_width = 0
+	pm.subdivide_depth = 0
+	for cy in range(0, H, CHUNK):
+		for cx in range(0, W, CHUNK):
+			var mi := MeshInstance3D.new()
+			mi.mesh = pm
+			mi.material_override = mat
+			mi.position = Vector3(cx + CHUNK * 0.5, 0, cy + CHUNK * 0.5)
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			add_child(mi)
+	# outer apron so the map edge isn't a void
+	var apron := MeshInstance3D.new()
+	var ap := PlaneMesh.new()
+	ap.size = Vector2(W + 80, H + 80)
+	apron.mesh = ap
+	apron.position = Vector3(W * 0.5, -0.02, H * 0.5)
+	apron.material_override = Mats.matte(Color(0.012, 0.013, 0.02), 0.9)
+	add_child(apron)
+
+# ------------------------------------------------------------------ city
+func _components() -> Array:
+	var seen := {}
+	var comps: Array = []
+	for y in H:
+		for x in W:
+			if _tile(x, y) != "#" or seen.has(Vector2i(x, y)):
+				continue
+			var comp: Array = []
+			var stack: Array = [Vector2i(x, y)]
+			seen[Vector2i(x, y)] = true
+			while not stack.is_empty():
+				var p: Vector2i = stack.pop_back()
+				comp.append(p)
+				for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+					var q: Vector2i = p + d
+					if q.x >= 0 and q.y >= 0 and q.x < W and q.y < H and _tile(q.x, q.y) == "#" and not seen.has(q):
+						seen[q] = true
+						stack.append(q)
+			comps.append(comp)
+	return comps
+
+func _tower_mat(seed: float, fog: bool) -> ShaderMaterial:
+	var m := ShaderMaterial.new()
+	m.shader = TOWER_SHADER
+	m.set_shader_parameter("seed", seed)
+	m.set_shader_parameter("window_density", 0.3 + _rng.randf() * 0.2)
+	if fog:
+		_register_fog(m)
+	else:
+		m.set_shader_parameter("fog_enabled", 0.0)
+	return m
+
+func _build_city() -> void:
+	var box := BoxMesh.new()
+	box.size = Vector3.ONE
+	var mats := [_tower_mat(1.0, true), _tower_mat(2.0, true), _tower_mat(3.0, true)]
+	var neon_cols := [Art.CYAN, Art.MAGENTA, Art.AMBER, Art.VIOLET, Art.LIME]
+	var light_budget := 14
+	for comp in _components():
+		var h := _rng.randf_range(2.5, 7.5)
+		var mn := Vector2i(9999, 9999)
+		var mx := Vector2i(-1, -1)
+		for p in comp:
+			mn = Vector2i(mini(mn.x, p.x), mini(mn.y, p.y))
+			mx = Vector2i(maxi(mx.x, p.x), maxi(mx.y, p.y))
+		var rect_full: bool = comp.size() == (mx.x - mn.x + 1) * (mx.y - mn.y + 1)
+		var mat: ShaderMaterial = mats[_rng.randi() % mats.size()]
+		if rect_full:
+			_tower(box, mat, Vector3(mn.x, 0, mn.y), Vector3(mx.x - mn.x + 1, h, mx.y - mn.y + 1))
+		else:
+			for p in comp:
+				_tower(box, mat, Vector3(p.x, 0, p.y), Vector3(1, h, 1))
+		# neon sign on the street-facing side + brass roof tank / pipes
+		var cx := (mn.x + mx.x + 1) * 0.5
+		var cz := (mn.y + mx.y + 1) * 0.5
+		var col: Color = neon_cols[_rng.randi() % neon_cols.size()]
+		var sign_h := _rng.randf_range(1.2, minf(h - 0.4, 3.5))
+		var vertical := _rng.randf() < 0.5
+		var size := Vector3(0.12, 1.6, 0.4) if vertical else Vector3(0.12, 0.35, 1.4)
+		var face := _rng.randi() % 4
+		var pos := Vector3(cx, sign_h, cz)
+		var ext := Vector2((mx.x - mn.x + 1) * 0.5 + 0.08, (mx.y - mn.y + 1) * 0.5 + 0.08)
+		match face:
+			0: pos.x += ext.x
+			1: pos.x -= ext.x
+			2:
+				pos.z += ext.y
+				size = Vector3(size.z, size.y, size.x)
+			3:
+				pos.z -= ext.y
+				size = Vector3(size.z, size.y, size.x)
+		var sign := MeshInstance3D.new()
+		var sm := BoxMesh.new()
+		sm.size = size
+		sign.mesh = sm
+		sign.material_override = Mats.neon(col, 2.6, 0.3 if _rng.randf() < 0.3 else 0.0, _rng.randf() * 10.0, true)
+		sign.position = pos
+		sign.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(sign)
+		if light_budget > 0 and _rng.randf() < 0.75:
+			light_budget -= 1
+			var l := OmniLight3D.new()
+			l.light_color = col
+			l.light_energy = 1.6
+			l.omni_range = 5.5
+			l.omni_attenuation = 1.2
+			var out := (pos - Vector3(cx, pos.y, cz)).normalized()
+			l.position = pos + out * 0.8 - Vector3(0, sign_h * 0.6, 0)
+			add_child(l)
+		if _rng.randf() < 0.6:
+			var tank := MeshInstance3D.new()
+			var cm := CylinderMesh.new()
+			cm.top_radius = 0.3
+			cm.bottom_radius = 0.3
+			cm.height = 0.7
+			tank.mesh = cm
+			tank.material_override = Mats.metal(Art.BRASS_DARK, 0.5, 0.8)
+			tank.position = Vector3(cx, h + 0.35, cz)
+			add_child(tank)
+	# skyline ring outside the playable map (no fog, dimmer)
+	var sky_mat := _tower_mat(9.0, false)
+	sky_mat.set_shader_parameter("window_density", 0.22)
+	for i in 90:
+		var side := i % 4
+		var t := _rng.randf()
+		var depth := _rng.randf_range(1.0, 10.0)
+		var w := _rng.randf_range(2.0, 5.0)
+		var d := _rng.randf_range(2.0, 5.0)
+		var h := _rng.randf_range(4.0, 16.0)
+		var p := Vector3.ZERO
+		match side:
+			0: p = Vector3(t * (W + 16) - 8, 0, -depth - d)
+			1: p = Vector3(t * (W + 16) - 8, 0, H + depth)
+			2: p = Vector3(-depth - w, 0, t * (H + 16) - 8)
+			3: p = Vector3(W + depth, 0, t * (H + 16) - 8)
+		_tower(box, sky_mat, p, Vector3(w, h, d))
+		if _rng.randf() < 0.35:
+			var s := MeshInstance3D.new()
+			var sm := BoxMesh.new()
+			sm.size = Vector3(w * 0.7, 0.3, d * 0.7) if _rng.randf() < 0.5 else Vector3(0.15, h * 0.4, 0.15)
+			s.mesh = sm
+			s.material_override = Mats.neon(neon_cols[_rng.randi() % neon_cols.size()], 2.0, 0.0, 0.0, false)
+			s.position = p + Vector3(w * 0.5, h * _rng.randf_range(0.5, 1.0), d * 0.5)
+			add_child(s)
+
+func _tower(box: BoxMesh, mat: Material, corner: Vector3, size: Vector3) -> void:
+	var mi := MeshInstance3D.new()
+	mi.mesh = box
+	mi.material_override = mat
+	mi.scale = size
+	mi.position = corner + Vector3(size.x * 0.5, size.y * 0.5, size.z * 0.5)
+	add_child(mi)
+
+# ------------------------------------------------------------------ props
+func _build_props() -> void:
+	var brass := Mats.metal(Art.BRASS, 0.35, 0.9)
+	var dark := Mats.metal(Art.IRON, 0.6, 0.5)
+	for y in H:
+		for x in W:
+			if _tile(x, y) != "~":
+				continue
+			# steam vent: brass pipe stack + continuous steam
+			var base := Vector3(x + 0.5, 0, y + 0.5)
+			var pipe := MeshInstance3D.new()
+			var cm := CylinderMesh.new()
+			cm.top_radius = 0.12
+			cm.bottom_radius = 0.16
+			cm.height = 0.9
+			pipe.mesh = cm
+			pipe.material_override = brass
+			pipe.position = base + Vector3(0, 0.45, 0)
+			add_child(pipe)
+			var elbow := MeshInstance3D.new()
+			var bm := CylinderMesh.new()
+			bm.top_radius = 0.08
+			bm.bottom_radius = 0.08
+			bm.height = 0.8
+			elbow.mesh = bm
+			elbow.material_override = dark
+			elbow.rotation = Vector3(0, 0, PI / 2)
+			elbow.position = base + Vector3(0.35, 0.25, 0)
+			add_child(elbow)
+			_vents.append(base + Vector3(0, 0.95, 0))
+			var p := CPUParticles3D.new()
+			p.amount = 10
+			p.lifetime = 2.5
+			var q := QuadMesh.new()
+			q.size = Vector2(0.7, 0.7)
+			p.mesh = q
+			var m := StandardMaterial3D.new()
+			m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			m.vertex_color_use_as_albedo = true
+			m.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+			m.albedo_texture = Mats.soft_dot_texture()
+			p.material_override = m
+			p.direction = Vector3.UP
+			p.spread = 12.0
+			p.initial_velocity_min = 0.6
+			p.initial_velocity_max = 1.1
+			p.gravity = Vector3(0.25, 0.1, 0.0)
+			p.scale_amount_min = 0.8
+			p.scale_amount_max = 1.8
+			var sc := Curve.new()
+			sc.add_point(Vector2(0, 0.4))
+			sc.add_point(Vector2(1, 1.8))
+			p.scale_amount_curve = sc
+			var g := Gradient.new()
+			g.set_color(0, Color(0.75, 0.8, 0.9, 0.22))
+			g.set_color(1, Color(0.5, 0.55, 0.7, 0.0))
+			p.color_ramp = g
+			p.position = base + Vector3(0, 0.95, 0)
+			add_child(p)
+	# street lamps along open tiles next to sidewalks, sparse
+	var lamp_mat := Mats.glow(Color(1.0, 0.75, 0.45), 2.2)
+	var count := 0
+	for y in range(2, H - 2, 6):
+		for x in range(2, W - 2, 6):
+			if _tile(x, y) != "." or count > 40:
+				continue
+			var near_block := false
+			for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+				if _tile(x + d.x, y + d.y) == "#":
+					near_block = true
+			if not near_block and _rng.randf() > 0.25:
+				continue
+			count += 1
+			var pole := MeshInstance3D.new()
+			var cm := CylinderMesh.new()
+			cm.top_radius = 0.04
+			cm.bottom_radius = 0.06
+			cm.height = 1.8
+			cm.radial_segments = 6
+			pole.mesh = cm
+			pole.material_override = dark
+			pole.position = Vector3(x + 0.15, 0.9, y + 0.15)
+			add_child(pole)
+			var bulb := MeshInstance3D.new()
+			var sm := SphereMesh.new()
+			sm.radius = 0.1
+			sm.height = 0.2
+			bulb.mesh = sm
+			bulb.material_override = lamp_mat
+			bulb.position = Vector3(x + 0.15, 1.85, y + 0.15)
+			bulb.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			add_child(bulb)
+			if count % 2 == 0 and count <= 24:
+				var l := OmniLight3D.new()
+				l.light_color = Color(1.0, 0.72, 0.42)
+				l.light_energy = 1.3
+				l.omni_range = 4.5
+				l.position = Vector3(x + 0.15, 1.6, y + 0.15)
+				add_child(l)
+
+func _build_rain() -> void:
+	_rain = CPUParticles3D.new()
+	_rain.amount = 900
+	_rain.lifetime = 0.9
+	_rain.preprocess = 1.0
+	var q := QuadMesh.new()
+	q.size = Vector2(0.015, 0.5)
+	_rain.mesh = q
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.albedo_color = Color(0.55, 0.65, 0.9, 0.28)
+	m.billboard_mode = BaseMaterial3D.BILLBOARD_FIXED_Y
+	_rain.material_override = m
+	_rain.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+	_rain.emission_box_extents = Vector3(22, 0.5, 18)
+	_rain.direction = Vector3(0.15, -1, 0)
+	_rain.spread = 2.0
+	_rain.initial_velocity_min = 16.0
+	_rain.initial_velocity_max = 20.0
+	_rain.gravity = Vector3.ZERO
+	_rain.local_coords = false
+	add_child(_rain)
+
+func set_rain(on: bool) -> void:
+	if _rain:
+		_rain.emitting = on
+		_rain.visible = on
+
+# ------------------------------------------------------------------ per-frame
+func _process(delta: float) -> void:
+	if cam and _rain:
+		_rain.global_position = cam.global_position + Vector3(0, 12, 2)
+	# Units grow a little as the camera pulls back so armies stay readable when zoomed out.
+	var us := clampf(cam.dist / 24.0, 1.0, 1.9) if cam else 1.0
+	for id in visuals:
+		var v: EntityVisual = visuals[id]
+		if v.kind == "unit":
+			v.scale = Vector3(us, 1.0, us)
+		var tp: Variant = null
+		var tid := int(v.data.get("target", -1))
+		if tid >= 0 and visuals.has(tid):
+			tp = visuals[tid].global_position
+		v.interpolate(alpha, delta, tp)
+
+## Feed one Sim.view(player) result (docs/sim.md): x,y are centres in float tiles for
+## every kind (buildings also carry top-left tx,ty and w,h); "ghost" marks a last-known
+## enemy building; visible/explored are W*H byte arrays (1 = yes).
+func sync(view: Dictionary) -> void:
+	var seen := {}
+	_visible = view.get("visible", PackedByteArray())
+	for e in view.get("entities", []):
+		var id := int(e.id)
+		seen[id] = true
+		var v: EntityVisual = visuals.get(id)
+		if v == null or v.owner_id != int(e.get("owner", -1)):
+			if v:
+				v.queue_free()
+			v = EntityVisual.new()
+			add_child(v)
+			var owner := int(e.get("owner", -1))
+			var fac: String = factions[owner] if owner >= 0 and owner < factions.size() else ""
+			var fp := float(e.get("w", GameData.footprint(str(e.type)))) if str(e.kind) == "building" else 1.0
+			v.setup(e, fac, fp)
+			visuals[id] = v
+		else:
+			v.update_from(e)
+		if str(e.kind) == "building" and int(e.get("owner", -1)) != local_player:
+			v.set_last_known(bool(e.get("ghost", false)))
+	for id in visuals.keys():
+		if not seen.has(id):
+			visuals[id].queue_free()
+			visuals.erase(id)
+	if fog_enabled:
+		_update_fog(view.get("visible", PackedByteArray()), view.get("explored", PackedByteArray()))
+
+func _tile_visible(x: float, y: float) -> bool:
+	var i := clampi(int(y), 0, H - 1) * W + clampi(int(x), 0, W - 1)
+	return i < _visible.size() and _visible[i] != 0
+
+func _update_fog(vis: PackedByteArray, expl: PackedByteArray) -> void:
+	if vis.size() < W * H:
+		return
+	var data := PackedByteArray()
+	data.resize(W * H)
+	for i in W * H:
+		data[i] = 255 if vis[i] != 0 else (110 if (i < expl.size() and expl[i] != 0) else 0)
+	if data == _fog_img.get_data():
+		return
+	_fog_img.set_data(W, H, false, Image.FORMAT_L8, data)
+	_fog_tex.update(_fog_img)
+	fog_version += 1
+
+func fog_image() -> Image:
+	return _fog_img
+
+# ------------------------------------------------------------------ events -> VFX
+func play_events(events: Array, sim_speed: float = 1.0) -> void:
+	vfx.quality = clampf(1.5 / maxf(sim_speed, 1.0), 0.25, 1.0)
+	for ev in events:
+		var p := Vector3(float(ev.get("x", 0)), 0, float(ev.get("y", 0)))
+		if fog_enabled and not _tile_visible(p.x, p.z) and int(ev.get("owner", -2)) != local_player:
+			continue
+		var owner := int(ev.get("owner", -1))
+		var col := Art.team_color(owner)
+		match str(ev.type):
+			"shot":
+				var src: EntityVisual = visuals.get(int(ev.get("from", -1)))
+				var dst: EntityVisual = visuals.get(int(ev.get("to", -1)))
+				var a := src.muzzle_world() if src else p + Vector3(0, 0.5, 0)
+				var b := dst.global_position + Vector3(0, dst.height * 0.45, 0) if dst else a + Vector3(1, 0, 0)
+				var ut := str(ev.get("unit_type", src.type if src else "infantry"))
+				if src:
+					src.on_fire()
+				var fac: String = factions[owner] if owner >= 0 and owner < factions.size() else "hackers"
+				match ut:
+					"tank":
+						if fac == "hackers":
+							vfx.bolt(a, b, Art.LIME, "tesla")
+							vfx.muzzle(a, Art.LIME, 0.8)
+						else:
+							vfx.bolt(a, b, Art.AMBER, "shell")
+							vfx.muzzle(a, Color(1.0, 0.7, 0.3), 1.1)
+							vfx.steam_burst(a, 4)
+							cam.add_shake(0.06)
+					"worker":
+						vfx.impact(b, col, 0.3)
+					_:
+						vfx.bolt(a, b, col, "laser")
+						vfx.muzzle(a, col, 0.45)
+			"hit":
+				pass  # impacts are spawned when the bolt lands
+			"death":
+				var ut := str(ev.get("unit_type", ""))
+				var size := 0.7
+				if ut == "tank":
+					size = 1.4
+				elif ut in ["hq", "barracks", "factory"]:
+					size = 2.6
+				vfx.explosion(p, size, col)
+			"build_start":
+				vfx.pulse(p, Art.AMBER, 2.0, 0.6)
+			"build_done":
+				vfx.pulse(p, col, 2.5, 0.8)
+				vfx.steam_burst(p + Vector3(0, 0.5, 0), 12)
+			"train_done":
+				vfx.pulse(p, col, 0.8, 0.5)
+			"deposit":
+				vfx.sparks(p + Vector3(0, 0.4, 0), Art.AMBER, 4, 1.5)
+			"gather":
+				vfx.sparks(p + Vector3(0, 0.5, 0), Art.AMBER, 3, 1.2)
+			"ability":
+				var src2: EntityVisual = visuals.get(int(ev.get("from", -1)))
+				var a2 := src2.global_position + Vector3(0, 0.5, 0) if src2 else p + Vector3(-1, 0.5, 0)
+				vfx.arc(a2, p + Vector3(0, 0.4, 0), Art.LIME)
+			"hq_destroyed":
+				vfx.explosion(p, 4.0, col)
+				cam.add_shake(1.0)
+
+# ------------------------------------------------------------------ picking
+func entity_at_screen(sp: Vector2) -> int:
+	var best := -1
+	var bd := 1e9
+	for id in visuals:
+		var v: EntityVisual = visuals[id]
+		if v.last_known:
+			continue
+		var c := cam.camera.unproject_position(v.global_position + Vector3(0, v.height * 0.4, 0))
+		if cam.camera.is_position_behind(v.global_position):
+			continue
+		var r := 18.0 * v.footprint * 22.0 / maxf(cam.dist, 1.0)
+		r = maxf(r, 14.0)
+		var d := c.distance_to(sp)
+		if d < r and d < bd:
+			bd = d
+			best = id
+	return best
+
+func entities_in_rect(r: Rect2) -> Array:
+	var out: Array = []
+	for id in visuals:
+		var v: EntityVisual = visuals[id]
+		var c := cam.camera.unproject_position(v.global_position + Vector3(0, 0.3, 0))
+		if r.has_point(c):
+			out.append(id)
+	return out
+
+func screen_pos(id: int, h_extra: float = 0.0) -> Variant:
+	var v: EntityVisual = visuals.get(id)
+	if v == null or cam.camera.is_position_behind(v.global_position):
+		return null
+	return cam.camera.unproject_position(v.global_position + Vector3(0, v.height + h_extra, 0))
+
+func set_selected(ids: Array) -> void:
+	var s := {}
+	for i in ids:
+		s[i] = true
+	for id in visuals:
+		var v: EntityVisual = visuals[id]
+		v.selected = s.has(id)
+		if v.selected:
+			var c := Color(0.3, 1.0, 0.45)
+			if v.owner_id >= 0 and v.owner_id != local_player and local_player >= 0:
+				c = Color(1.0, 0.25, 0.25)
+			elif v.owner_id < 0:
+				c = Art.AMBER
+			v.set_ring_color(c)
+
+# ------------------------------------------------------------------ build ghost
+var _ghost: Node3D
+var _ghost_mat: StandardMaterial3D
+var _ghost_type := ""
+
+## Footprint preview at top-left tile `tile` (int coords); valid tints green/red.
+func show_ghost(type: String, tile: Vector2i, valid: bool, faction: String) -> void:
+	var fp := GameData.footprint(type)
+	if _ghost == null or _ghost_type != type:
+		if _ghost:
+			_ghost.queue_free()
+		_ghost_type = type
+		_ghost = Node3D.new()
+		add_child(_ghost)
+		_ghost_mat = StandardMaterial3D.new()
+		_ghost_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_ghost_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_ghost_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		var box := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = Vector3(fp - 0.1, 1.2, fp - 0.1)
+		box.mesh = bm
+		box.material_override = _ghost_mat
+		box.position = Vector3(fp * 0.5, 0.6, fp * 0.5)
+		_ghost.add_child(box)
+		var pad := MeshInstance3D.new()
+		var pm := PlaneMesh.new()
+		pm.size = Vector2(fp, fp)
+		pad.mesh = pm
+		pad.material_override = _ghost_mat
+		pad.position = Vector3(fp * 0.5, 0.03, fp * 0.5)
+		_ghost.add_child(pad)
+	_ghost.visible = true
+	_ghost.position = Vector3(tile.x, 0, tile.y)
+	_ghost_mat.albedo_color = Color(0.2, 1.0, 0.45, 0.35) if valid else Color(1.0, 0.15, 0.2, 0.4)
+
+func hide_ghost() -> void:
+	if _ghost:
+		_ghost.visible = false
+
+func tile_blocked(x: int, y: int) -> bool:
+	return _tile(x, y) == "#"
