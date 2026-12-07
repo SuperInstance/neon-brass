@@ -56,7 +56,7 @@
   },
   {
    "id": "qwen3-1.7b",
-   "display_name": "Qwen3 1.7B (Q8_0, thinking)",
+   "display_name": "Qwen3 1.7B (default)",
    "family": "qwen3",
    "params": "1.7B",
    "backends": [

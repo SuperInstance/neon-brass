@@ -10,6 +10,7 @@ extends SceneTree
 ##   --detect (list backends + catalog and exit)
 ##   --pull=<catalog id or ollama tag> (ollama /api/pull with progress)
 ##   --download=<catalog id> (resumable GGUF download to user://models/)  --serve (then spawn llama-server and smoke it)
+##   --min-free-gb=N (pull/download: free space that must remain afterwards; default 2)
 ## Exit: 0 = got >= 1 valid command each run, 2 = model answered but no valid command, 1 = backend error.
 
 const Factory = preload("res://ai/controller_factory.gd")
@@ -45,7 +46,7 @@ func _main() -> void:
 	if a.has("detect"):
 		code = await _detect()
 	elif a.has("pull"):
-		code = await _pull(String(a.pull))
+		code = await _pull(String(a.pull), a)
 	elif a.has("download"):
 		code = await _download(a)
 	else:
@@ -69,11 +70,13 @@ func _detect() -> int:
 	return 0
 
 
-func _pull(id: String) -> int:
+func _pull(id: String, a: Dictionary = {}) -> int:
 	var cat = Catalog.new()
 	var e: Dictionary = cat.find(id)
 	var tag: String = String(e.get("ollama", id)) if not e.is_empty() else id
 	var d = Downloader.new()
+	if a.has("min-free-gb"):
+		d.min_free_after = int(float(a["min-free-gb"]) * 1e9)
 	var last := [0]
 	d.progress.connect(func(_i, done, total, status):
 		var now := Time.get_ticks_msec()
@@ -81,7 +84,7 @@ func _pull(id: String) -> int:
 			last[0] = now
 			print("  %s %s %s" % [status, _mb(done), ("/ " + _mb(total)) if total > 0 else ""]))
 	var t0 := Time.get_ticks_msec()
-	var r: Dictionary = await d.ollama_pull(tag)
+	var r: Dictionary = await d.ollama_pull(tag, 3600000, int(float(e.get("size_gb", 0)) * 1e9) if not e.is_empty() else 0)
 	print(JSON.stringify({"pull": tag, "ok": r.ok, "error": r.error, "wall_ms": Time.get_ticks_msec() - t0, "frames": frames}))
 	return 0 if r.ok else 1
 
@@ -93,6 +96,8 @@ func _download(a: Dictionary) -> int:
 		print(JSON.stringify({"error": "unknown catalog id " + String(a.download)}))
 		return 1
 	var d = Downloader.new()
+	if a.has("min-free-gb"):
+		d.min_free_after = int(float(a["min-free-gb"]) * 1e9)
 	var last := [0]
 	d.progress.connect(func(_i, done, total, status):
 		var now := Time.get_ticks_msec()
