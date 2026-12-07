@@ -16,6 +16,7 @@ func _init() -> void:
 	var args := OS.get_cmdline_user_args()
 	var t0 := Time.get_ticks_msec()
 	test_commands()
+	test_stale_ids()
 	test_economy()
 	test_placement_and_build()
 	test_training()
@@ -129,6 +130,51 @@ func test_commands() -> void:
 	check(s.submit(1, {"tool": "stop", "units": [w1]}).get("error", "ok") == "dead", "dead entity -> dead")
 	var log := s.action_log()
 	check(log.size() >= 2, "action log records applied commands")
+
+
+func _kill(s: SimScript, id: int) -> void:
+	var e = s.debug_ent(id)
+	e.hp = 0
+	e.alive = false
+	s._dead.append(e)
+	s._cleanup()
+
+
+## Issue #24: stale ids in multi-unit commands are skipped, not fatal.
+func test_stale_ids() -> void:
+	section("multi-unit commands skip dead/unknown ids")
+	var s := small()
+	var a := s.debug_spawn(0, "infantry", 6, 6)
+	var b := s.debug_spawn(0, "infantry", 7, 6)
+	var c := s.debug_spawn(0, "infantry", 8, 6)
+	var e1 := first_of(s, 1, "worker")
+	run(s, 2)
+	_kill(s, a)
+	var r := s.submit(0, {"tool": "move", "units": [a, b], "x": 10, "y": 10})
+	check(r["ok"] and r.get("skipped", []) == [a], "move with one dead id: ok, skipped=[dead] (%s)" % [r])
+	check(not r.has("units"), "move result does not expose the internal unit list")
+	r = s.submit(0, {"tool": "stop", "units": [9999, b]})
+	check(r["ok"] and r.get("skipped", []) == [9999], "unknown id skipped (%s)" % [r])
+	check(s.submit(0, {"tool": "move", "units": [a], "x": 10, "y": 10}).get("error", "ok") == "dead", "only dead ids -> dead")
+	var r2 := s.submit(0, {"tool": "move", "units": [9999, a], "x": 10, "y": 10})
+	check(r2.get("error", "ok") == "dead", "no live ids -> error of the lowest id (ids are sorted) (%s)" % [r2])
+	check(s.submit(0, {"tool": "move", "units": [a, e1], "x": 10, "y": 10}).get("error", "ok") == "not_owner", "live enemy id still -> not_owner")
+	check(s.submit(0, {"tool": "move", "units": [b], "x": 10, "y": 10}).get("skipped", null) == null, "no skips -> no skipped key")
+	r = s.submit(0, {"tool": "build", "unit": b, "building": "barracks", "x": 3, "y": 3})
+	check(not r.has("units") and not r.has("skipped"), "single-unit command result unchanged (%s)" % [r])
+	# apply-time: units alive at submit, one dies before the command applies
+	run(s, 1)
+	r = s.submit(0, {"tool": "attack_move", "units": [b, c], "x": 12, "y": 12}, s.tick + 20)
+	check(r["ok"] and not r.has("skipped"), "delayed attack_move accepted")
+	_kill(s, b)
+	run(s, 25)
+	var uc = s.debug_ent(c)
+	check(uc.order == SimScript.O_AMOVE, "delayed command still applied to the survivor (order %d)" % uc.order)
+	var noted := false
+	for nt in s.players[0].notes:
+		if String(nt[1]).begins_with("attack_move applied without 1"):
+			noted = true
+	check(noted, "apply-time skip leaves a note for the controller")
 
 
 func test_economy() -> void:
