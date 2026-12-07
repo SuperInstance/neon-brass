@@ -44,6 +44,13 @@ var _ended := false
 var director: Director
 var auto_cam := false
 var show_cam_label := true     # MovieMode turns it off (it runs its own camera)
+## Hotseat (#20): both players human on one screen. F4 passes the seat: the match pauses
+## behind an opaque handover screen, then view, fog, selection, groups and camera switch.
+var hotseat := false
+var _seat_cam := {}            # player -> [cam position, target dist]
+var _seat_groups := {}         # player -> control groups
+var _handover: CanvasLayer
+var _handover_was_paused := false
 
 func start(p_config: Dictionary, run_args: PackedStringArray = PackedStringArray(["--ui"])) -> void:
 	driver = MatchDriver.new()
@@ -94,6 +101,7 @@ func _begin() -> void:
 		if local_player == -1 and driver.is_human(p):
 			local_player = p
 	spectate = local_player == -1
+	hotseat = not spectate and driver.is_human(0) and driver.is_human(1)
 	var map := SimFactory.load_map(config, sim)
 	world = WorldView.new()
 	add_child(world)
@@ -150,35 +158,37 @@ func _begin() -> void:
 	if not driver.replay_mode:
 		hud.alert("Match start — destroy the enemy HQ", Art.CYAN, 3.0)
 	if not spectate:
-		_start_economy()
+		for p in ([0, 1] if hotseat else [local_player]):
+			_start_economy(p)
+	if hotseat:
+		hud.alert("Hotseat: P1 starts. F4 passes the seat to the other player.", Art.CYAN, 5.0)
 
 ## Human player: starting workers go to the nearest brass and the HQ rallies new workers
 ## there too (two ordinary §5 commands, so they are traced and replayed like any click).
-func _start_economy() -> void:
-	var hq := -1
+func _start_economy(p: int) -> void:
+	# from the player's own view (in hotseat the other seat's base is under fog here)
+	var ents: Array = sim.view(p).get("entities", [])
+	var hq := {}
 	var workers: Array = []
-	for id in world.visuals:
-		var v: EntityVisual = world.visuals[id]
-		if v.owner_id == local_player and v.type == "hq":
-			hq = id
-		elif v.owner_id == local_player and v.type == "worker":
-			workers.append(id)
-	if hq < 0:
+	for e in ents:
+		if int(e.get("owner", -1)) == p and str(e.get("type", "")) == "hq":
+			hq = e
+		elif int(e.get("owner", -1)) == p and str(e.get("type", "")) == "worker":
+			workers.append(int(e.id))
+	if hq.is_empty():
 		return
-	var hp: Vector3 = world.visuals[hq].position
-	var node := -1
+	var hp := Vector2(float(hq.x), float(hq.y))
+	var node := {}
 	var bd := 1e9
-	for id in world.visuals:
-		var v: EntityVisual = world.visuals[id]
-		if v.kind == "resource" and v.position.distance_to(hp) < bd:
-			bd = v.position.distance_to(hp)
-			node = id
-	if node < 0:
+	for e in ents:
+		if str(e.get("kind", "")) == "resource" and Vector2(float(e.x), float(e.y)).distance_to(hp) < bd:
+			bd = Vector2(float(e.x), float(e.y)).distance_to(hp)
+			node = e
+	if node.is_empty():
 		return
-	var np: Vector3 = world.visuals[node].position
 	if not workers.is_empty():
-		driver.submit_human(local_player, {"tool": "gather", "units": workers, "node": node})
-	driver.submit_human(local_player, {"tool": "set_rally", "building": hq, "x": snappedf(np.x, 0.1), "y": snappedf(np.z, 0.1), "node": node})
+		driver.submit_human(p, {"tool": "gather", "units": workers, "node": int(node.id)})
+	driver.submit_human(p, {"tool": "set_rally", "building": int(hq.id), "x": snappedf(float(node.x), 0.1), "y": snappedf(float(node.y), 0.1), "node": int(node.id)})
 
 # ------------------------------------------------------------------ frame
 func _process(delta: float) -> void:
@@ -249,7 +259,8 @@ func _on_events(evs: Array) -> void:
 				if owner == local_player:
 					hud.alert("%s complete" % GameData.display_name(str(ev.get("unit_type", "")), factions[owner]), Art.LIME, 2.0)
 					hud.minimap.ping(pos, Art.LIME)
-					_default_rally(int(ev.get("to", -1)), str(ev.get("unit_type", "")), pos)
+				if owner == local_player or (hotseat and owner >= 0):
+					_default_rally(int(ev.get("to", -1)), str(ev.get("unit_type", "")), pos, owner)
 			"train_done":
 				pass
 			"death":
@@ -281,7 +292,7 @@ func _on_game_over(w: int) -> void:
 	var title := "DRAW"
 	var col := Art.AMBER
 	if w == 0 or w == 1:
-		if spectate:
+		if spectate or hotseat:
 			title = "P%d %s WINS" % [w + 1, factions[w].to_upper()]
 			col = Art.team_color(w)
 		elif w == local_player:
@@ -290,9 +301,9 @@ func _on_game_over(w: int) -> void:
 		else:
 			title = "DEFEAT"
 			col = Color(1, 0.25, 0.3)
-	AudioManager.music("victory" if (w == local_player or spectate) else "defeat")
+	AudioManager.music("victory" if (w == local_player or spectate or hotseat) else "defeat")
 	AudioManager.duck(10.0, 3.0)
-	if not spectate:
+	if not spectate and not hotseat:
 		AudioManager.sfx("announce.victory" if w == local_player else ("announce.draw" if w != 0 and w != 1 else "announce.defeat"), 0.0, 0.0)
 	hud.show_end(title, col, lines)
 
@@ -498,6 +509,10 @@ func _select_box(r: Rect2, additive: bool) -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if sim == null:
 		return
+	if _handover:
+		if event is InputEventKey and event.pressed and not event.echo and (event as InputEventKey).keycode in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE]:
+			_take_seat()
+		return
 	if event is InputEventMouseButton:
 		_mouse_button(event)
 	elif event is InputEventMouseMotion:
@@ -556,6 +571,7 @@ func _key(k: InputEventKey) -> void:
 	match kc:
 		KEY_F1: hud.toggle_help()
 		KEY_F3: hud.toggle_debug()
+		KEY_F4: pass_seat()
 		KEY_F2:
 			if spectate:
 				vision = vision + 1 if vision < 1 else -1
@@ -809,13 +825,15 @@ func _command_ground(t: Vector2) -> void:
 
 ## New barracks/factory (human): rally a few tiles out toward the enemy HQ so trained units
 ## gather at a staging point in front of the base instead of idling in the doorway.
-func _default_rally(id: int, type: String, pos: Vector2) -> void:
-	if id < 0 or _rally_set.has(id) or local_player < 0 or not type in ["barracks", "factory"]:
+func _default_rally(id: int, type: String, pos: Vector2, owner: int = -2) -> void:
+	if owner == -2:
+		owner = local_player
+	if id < 0 or _rally_set.has(id) or owner < 0 or local_player < 0 or not type in ["barracks", "factory"]:
 		return
 	var starts: Array = world.map.get("starts", [])
 	var enemy := Vector2(world.W * 0.5, world.H * 0.5)
-	if starts.size() > 1 - local_player and local_player >= 0:
-		enemy = Vector2(float(starts[1 - local_player].x), float(starts[1 - local_player].y))
+	if starts.size() > 1 - owner:
+		enemy = Vector2(float(starts[1 - owner].x), float(starts[1 - owner].y))
 	var dir := (enemy - pos).normalized()
 	if dir == Vector2.ZERO:
 		dir = Vector2(1, 1).normalized()
@@ -973,3 +991,80 @@ func _idle_worker() -> void:
 			_set_selection([id])
 			return
 	hud.alert("No idle workers", Art.TEXT_DIM, 1.0)
+
+# ------------------------------------------------------------------ hotseat (#20)
+## Hide the screen and hand control to the other human. The match is paused until the
+## next player takes the seat, so neither sees the other's view or loses time.
+func pass_seat() -> void:
+	if not hotseat or _handover != null or _ended:
+		return
+	_seat_cam[local_player] = [world.cam.position, world.cam._target_dist]
+	_seat_groups[local_player] = groups
+	_cancel_mode()
+	selection = []
+	_mouse_down = false
+	_dragging = false
+	hud.overlay.dragging = false
+	_update_selection_hud()
+	_handover_was_paused = driver.paused
+	driver.paused = true
+	var nxt := 1 - local_player
+	var col := Art.team_color(nxt)
+	_handover = CanvasLayer.new()
+	_handover.layer = 30
+	add_child(_handover)
+	var bg := ColorRect.new()
+	bg.color = Color(0.02, 0.02, 0.05)
+	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	bg.mouse_filter = Control.MOUSE_FILTER_STOP
+	bg.theme = UiTheme.get_theme()
+	_handover.add_child(bg)
+	var v := VBoxContainer.new()
+	v.set_anchors_preset(Control.PRESET_CENTER)
+	v.offset_left = -420
+	v.offset_right = 420
+	v.offset_top = -120
+	v.offset_bottom = 120
+	v.alignment = BoxContainer.ALIGNMENT_CENTER
+	v.add_theme_constant_override("separation", 18)
+	bg.add_child(v)
+	var t := UiTheme.neon_label("PLAYER %d · %s" % [nxt + 1, factions[nxt].to_upper()], 40, col)
+	t.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(t)
+	var l := UiTheme.label("Player %d, look away: the match is paused.\nPlayer %d, take the seat and press Enter or click below." % [local_player + 1, nxt + 1], 17, Art.TEXT)
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(l)
+	var b := UiTheme.button("Take the seat ›", func(): _take_seat())
+	b.custom_minimum_size = Vector2(260, 52)
+	b.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	b.add_theme_font_size_override("font_size", 20)
+	v.add_child(b)
+	_handover.set_meta("next", nxt)
+
+func _take_seat() -> void:
+	if _handover == null:
+		return
+	var nxt: int = _handover.get_meta("next")
+	_handover.queue_free()
+	_handover = null
+	local_player = nxt
+	world.local_player = nxt
+	hud.overlay.local_player = nxt
+	AudioManager.faction = factions[nxt]
+	groups = _seat_groups.get(nxt, {})
+	if _seat_cam.has(nxt):
+		world.cam.position = _seat_cam[nxt][0]
+		world.cam._target_dist = _seat_cam[nxt][1]
+	else:
+		var starts: Array = world.map.get("starts", [])
+		if nxt < starts.size():
+			world.cam._target_dist = 21.0
+			look_at_tile(Vector2(float(starts[nxt].x), float(starts[nxt].y)), false)
+	_refresh_view()
+	_update_resources()
+	_update_selection_hud()
+	driver.paused = _handover_was_paused
+	hud.alert("P%d %s at the controls (F4 passes the seat)" % [nxt + 1, factions[nxt].capitalize()], Art.team_color(nxt), 2.5)
+
+func handover_showing() -> bool:
+	return _handover != null

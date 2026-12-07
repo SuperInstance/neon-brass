@@ -45,6 +45,7 @@ const HELP_ROWS := [
 	["minimap", "click: jump, R-click: move", "Tab", "thinking panels"],
 	["P", "pause", "+ / -", "game speed"],
 	["C", "spectate: follow action", "F2", "spectate: vision"],
+	["F4", "hotseat: pass the seat", "", ""],
 ]
 
 func build(world: WorldView, spectate: bool) -> void:

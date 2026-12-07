@@ -242,7 +242,7 @@ func _refresh() -> void:
 			humans += 1
 	var w: PackedStringArray = []
 	if humans == 2:
-		w.append("Two humans share one screen: only Player 1 can be controlled in this build.")
+		w.append("Hotseat: both players share this screen. F4 passes the seat (the match pauses and the screen is hidden while you swap).")
 	if humans == 0:
 		w.append("No human: spectate mode (free camera, both thinking panels, F2 cycles vision).")
 	for s in _slots:

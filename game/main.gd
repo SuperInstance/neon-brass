@@ -14,6 +14,7 @@ extends Node
 ##   --playtest=<dir> [--playtest-speed=4]   DEV: play a full match through the UI, screenshots + JSON
 ##   --perf[=<secs>] [--perf-label=x] [--perf-exp=a,b]  DEV: frame-time profile, one JSON line
 ##                                    (toggles and scenarios: ui/dev/perf_run.gd)
+##   --hotseat-check[=dir]            DEV: --play --p1=human, F4 handover through real input (#20)
 ##   --panel-fit[=png]                DEV: thinking cards stay on screen with worst-case text (#28)
 ##   --perf-census                    DEV: count meshes/casters/lights per entity type
 ##   --screenshot=<png> [--shot-after=<sec>] [--cam=x,y[,dist]]  save a frame and quit (verification)
@@ -78,6 +79,11 @@ func _ready() -> void:
 		pr.label = str(opts.get("perf-label", ""))
 		pr.exp = str(opts.get("perf-exp", ""))
 		add_child(pr)
+	if opts.has("hotseat-check"):
+		var hc: Node = load("res://ui/dev/hotseat_check.gd").new()
+		if str(opts["hotseat-check"]) != "true":
+			hc.out_dir = str(opts["hotseat-check"])
+		add_child(hc)
 	if opts.has("panel-fit"):
 		var pf: Node = load("res://ui/dev/panel_fit.gd").new()
 		if str(opts["panel-fit"]) != "true":
