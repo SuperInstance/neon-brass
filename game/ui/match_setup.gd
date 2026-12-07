@@ -24,6 +24,19 @@ var _maps: Array = []
 var _speed: OptionButton
 var _warn: Label
 
+# --- "Get model" (#29): AiModelDownloader.ensure() per slot, with progress and the free-space guard
+## Installed state per catalog choice index: {status: checking|ready|missing|unavailable|
+## downloading|error, msg, done, total, phase}. Downloads keep running if the slot switches model.
+var _model_state := {}
+var _backends := {}          # AiModelDownloader.detect_backends() result; empty while checking
+var _overrides := {}         # choice index -> controller config from ensure() (llama-server port)
+var _downloads := {}         # choice index -> AiModelDownloader while running
+## Test hooks (ui/dev/model_get_check.gd): point at a mock Ollama, force the space guard.
+var ollama_url_override := ""
+var min_free_override := -1
+## llama-server processes started from this screen; main.gd stops them on quit.
+static var spawned_pids: Array = []
+
 static func quick_config(f0: String, f1: String, c0: Dictionary = {"type": "human"}, c1: Dictionary = {"type": "scripted", "level": "normal"}, seed: int = -1) -> Dictionary:
 	var ts := Time.get_datetime_string_from_system().replace(":", "").replace("-", "").replace("T", "_")
 	return {
@@ -118,6 +131,11 @@ func _ready() -> void:
 	go.add_theme_font_size_override("font_size", 20)
 	row.add_child(go)
 	_refresh()
+	_detect_backends()
+
+func _exit_tree() -> void:
+	for dl in _downloads.values():
+		dl.cancel()
 
 func _slot_card(i: int) -> Control:
 	var col := Art.team_color(i)
@@ -159,6 +177,24 @@ func _slot_card(i: int) -> Control:
 	model.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	mb.add_child(model)
 	v.add_child(mb)
+	var gr := HBoxContainer.new()
+	gr.add_theme_constant_override("separation", 10)
+	var get_btn := UiTheme.button("Get model", func(): _on_get_pressed(i))
+	get_btn.custom_minimum_size = Vector2(150, 34)
+	gr.add_child(get_btn)
+	var gv := VBoxContainer.new()
+	gv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	gv.add_theme_constant_override("separation", 2)
+	var bar := ProgressBar.new()
+	bar.custom_minimum_size = Vector2(0, 12)
+	bar.show_percentage = false
+	bar.max_value = 1.0
+	gv.add_child(bar)
+	var gst := UiTheme.label("", 12, Art.TEXT_DIM)
+	gst.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	gv.add_child(gst)
+	gr.add_child(gv)
+	v.add_child(gr)
 	var note := UiTheme.label("", 12, Art.TEXT_DIM)
 	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	v.add_child(note)
@@ -179,7 +215,8 @@ func _slot_card(i: int) -> Control:
 	rb.add_child(r2)
 	rb.add_child(UiTheme.label("The key is read from this environment variable; it is never written to configs.", 11, Art.TEXT_DIM))
 	v.add_child(rb)
-	slot = {"faction": fac, "ctrl": ctrl, "model": model, "model_box": mb, "note": note, "remote_box": rb, "remote_model": rm, "key_env": ke}
+	slot = {"faction": fac, "ctrl": ctrl, "model": model, "model_box": mb, "note": note,
+		"get_row": gr, "get_btn": get_btn, "bar": bar, "get_status": gst, "remote_box": rb, "remote_model": rm, "key_env": ke}
 	ctrl.item_selected.connect(func(_i): _refresh())
 	model.item_selected.connect(func(_i): _refresh())
 	_slots.append(slot)
@@ -196,9 +233,11 @@ func _refresh() -> void:
 		var c: Dictionary = CONTROLLERS[s.ctrl.selected][1]
 		s.model_box.visible = c.type == "llm"
 		s.remote_box.visible = c.type == "remote_api"
+		s.get_row.visible = c.type == "llm" and s.model.selected >= 0 and s.model.selected < _catalog.size()
 		s.note.text = ""
 		if c.type == "llm" and s.model.selected >= 0 and s.model.selected < _catalog.size():
 			s.note.text = str(_catalog[s.model.selected].note)
+			_show_model_state(s, s.model.selected)
 		if c.type == "human":
 			humans += 1
 	var w: PackedStringArray = []
@@ -208,9 +247,11 @@ func _refresh() -> void:
 		w.append("No human: spectate mode (free camera, both thinking panels, F2 cycles vision).")
 	for s in _slots:
 		var c: Dictionary = CONTROLLERS[s.ctrl.selected][1]
-		if c.type == "llm":
-			w.append("Local LLM slots need the model served first (ollama pull <tag>, or llama-server with the GGUF).")
+		if c.type == "llm" and s.model.selected >= 0 and str(model_state(s.model.selected).status) in ["missing", "error"]:
+			w.append("A Local LLM slot's model is not installed yet: press Get model (or ollama pull <tag> yourself).")
 			break
+	if not _downloads.is_empty():
+		w.append("Downloading a model: START waits until it finishes or you cancel it.")
 	_warn.text = "  ".join(w)
 
 func build_config() -> Dictionary:
@@ -223,6 +264,8 @@ func build_config() -> Dictionary:
 			"llm":
 				if s.model.selected >= 0 and s.model.selected < _catalog.size():
 					base.merge(_catalog[s.model.selected].controller, true)
+					if _overrides.has(s.model.selected):
+						base.merge(_overrides[s.model.selected], true)
 				base["max_think_ms"] = 20000
 			"remote_api":
 				base["model"] = s.remote_model.text.strip_edges()
@@ -236,4 +279,142 @@ func build_config() -> Dictionary:
 	return cfg
 
 func _start() -> void:
+	if not _downloads.is_empty():
+		_refresh()
+		return
 	start.emit(build_config())
+
+# ------------------------------------------------------------------ Get model (#29)
+func _downloader() -> AiModelDownloader:
+	var dl := AiModelDownloader.new()
+	if ollama_url_override != "":
+		dl.ollama_url = ollama_url_override
+	if min_free_override >= 0:
+		dl.min_free_after = min_free_override
+	return dl
+
+func _detect_backends() -> void:
+	_backends = {}
+	_refresh()
+	var r: Dictionary = await _downloader().detect_backends()
+	if not is_inside_tree():
+		return
+	_backends = r
+	_model_state.clear()
+	_refresh()
+
+func model_state(idx: int) -> Dictionary:
+	if _model_state.has(idx):
+		return _model_state[idx]
+	return _compute_state(idx)
+
+## Installed/missing/unavailable for one catalog choice, from the detected backends.
+func _compute_state(idx: int) -> Dictionary:
+	if idx < 0 or idx >= _catalog.size():
+		return {"status": "unavailable", "msg": ""}
+	var ch: Dictionary = _catalog[idx]
+	var e: Dictionary = ch.get("entry", {})
+	var gb := float(e.get("size_gb", 0))
+	if _backends.is_empty():
+		return {"status": "checking", "msg": "Checking installed models…"}
+	if e.get("placeholder", false):
+		return {"status": "unavailable", "msg": "Placeholder: this fine-tune is not published yet."}
+	match str(ch.get("backend", "ollama")):
+		"ollama":
+			var ol: Dictionary = _backends.get("ollama", {})
+			if not ol.get("running", false):
+				return {"status": "unavailable", "msg": "Ollama is installed but not running: start the Ollama app or run `ollama serve`, then reopen this screen." if ol.get("installed", false) else "Ollama not found: install it from ollama.com, or pick a llama-server entry."}
+			var tag := str(e.get("ollama", ""))
+			for m in ol.get("models", []):
+				if str(m) == tag or str(m) == tag + ":latest":
+					return {"status": "ready", "msg": "Installed in Ollama (%s)." % tag}
+			return {"status": "missing", "msg": "Not installed: %.1f GB download, %s free." % [gb, _free_text(AiModelDownloader.ollama_models_dir())]}
+		"llama_server":
+			var ls: Dictionary = _backends.get("llama_server", {})
+			if not ls.get("installed", false):
+				return {"status": "unavailable", "msg": "llama-server not found: install llama.cpp (brew install llama.cpp), or pick an Ollama entry."}
+			if AiModelCatalog.new().is_downloaded(e):
+				if _overrides.has(idx):
+					return {"status": "ready", "msg": "Downloaded; llama-server running at %s." % _overrides[idx].base_url}
+				return {"status": "missing", "msg": "Downloaded. Press Start server to launch llama-server with it.", "downloaded": true}
+			return {"status": "missing", "msg": "Not downloaded: %.1f GB from Hugging Face, %s free." % [gb, _free_text(AiModelCatalog.MODELS_DIR)]}
+	return {"status": "unavailable", "msg": ""}
+
+func _free_text(path: String) -> String:
+	var f := AiModelDownloader.free_bytes(path)
+	return "%.1f GB" % (f / 1e9) if f >= 0 else "unknown space"
+
+func _show_model_state(s: Dictionary, idx: int) -> void:
+	var st := model_state(idx)
+	var status := str(st.status)
+	s.get_status.text = str(st.get("msg", ""))
+	s.get_status.add_theme_color_override("font_color", {"ready": Art.LIME, "error": Color(1, 0.45, 0.45), "unavailable": Art.AMBER}.get(status, Art.TEXT_DIM))
+	s.bar.visible = status == "downloading"
+	if status == "downloading" and float(st.get("total", 0)) > 0:
+		s.bar.value = float(st.done) / float(st.total)
+	s.get_btn.visible = status in ["missing", "downloading", "error"]
+	s.get_btn.disabled = false
+	if status == "downloading":
+		s.get_btn.text = "Cancel"
+	elif st.get("downloaded", false):
+		s.get_btn.text = "Start server"
+	else:
+		s.get_btn.text = "Retry" if status == "error" else "Get model"
+
+func _on_get_pressed(slot_i: int) -> void:
+	var s: Dictionary = _slots[slot_i]
+	var idx: int = s.model.selected
+	if idx < 0 or idx >= _catalog.size():
+		return
+	if _downloads.has(idx):
+		_downloads[idx].cancel()
+		return
+	_get_model(idx)
+
+## Runs AiModelDownloader.ensure() for one catalog choice (Ollama pull, or GGUF download +
+## llama-server). The downloader refuses when the disk would drop under 2 GB free.
+func _get_model(idx: int) -> void:
+	var ch: Dictionary = _catalog[idx]
+	var e: Dictionary = ch.entry
+	var backend := str(ch.backend)
+	var dl := _downloader()
+	_downloads[idx] = dl
+	_model_state[idx] = {"status": "downloading", "msg": "Starting…", "done": 0, "total": 0}
+	dl.progress.connect(func(_id: String, done: int, total: int, phase: String) -> void:
+		if not is_inside_tree():
+			return
+		var txt := phase if phase != "" else "downloading"
+		if total > 0:
+			txt = "%s  %.2f / %.2f GB  (%d%%)" % [txt, done / 1e9, total / 1e9, int(100.0 * done / total)]
+		_model_state[idx] = {"status": "downloading", "msg": txt, "done": done, "total": total}
+		_refresh())
+	_refresh()
+	var cfg: Dictionary
+	if backend == "llama_server" and AiModelCatalog.new().is_downloaded(e):
+		_model_state[idx].msg = "Starting llama-server…"
+		_refresh()
+		var sv: Dictionary = await dl.spawn_llama_server(AiModelCatalog.new().local_gguf_path(e))
+		cfg = AiModelCatalog.new().controller_config(str(e.id), "llama_server", sv.base_url) if sv.ok else {"error": sv.error}
+		if sv.ok:
+			cfg["server_pid"] = sv.pid
+	else:
+		cfg = await dl.ensure(e, backend)
+	spawned_pids.append_array(dl.spawned_pids)
+	if not is_inside_tree():
+		return
+	_downloads.erase(idx)
+	if cfg.has("error"):
+		var err := str(cfg.error)
+		if dl.cancelled:
+			err = "Cancelled." + (" Partial files are kept so the next try resumes." if backend == "llama_server" else "")
+		_model_state[idx] = {"status": "error", "msg": err}
+	else:
+		if backend == "llama_server":
+			_overrides[idx] = cfg
+			_model_state.erase(idx)
+		else:
+			var ol: Dictionary = _backends.get("ollama", {})
+			if ol.has("models"):
+				ol.models.append(str(e.get("ollama", "")))
+			_model_state.erase(idx)
+	_refresh()

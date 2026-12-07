@@ -157,6 +157,12 @@ func _apply_cam() -> void:
 		g.world.cam.dist = _cam_override[2]
 		g.world.cam._target_dist = _cam_override[2]
 
+## llama-server processes started by the model picker's "Get model" (#29) die with the game.
+func _exit_tree() -> void:
+	for pid in MatchSetup.spawned_pids:
+		if OS.is_process_running(int(pid)):
+			OS.kill(int(pid))
+
 func _process(delta: float) -> void:
 	if _shot_path == "":
 		return

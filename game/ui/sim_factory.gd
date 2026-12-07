@@ -57,7 +57,7 @@ static func model_choices() -> Array:
 				note += "  [" + ", ".join(tags) + "]"
 			if e.has("notes"):
 				note += "\n" + str(e.notes)
-			out.append({"label": label, "note": note, "controller": cc})
+			out.append({"label": label, "note": note, "controller": cc, "entry": e, "backend": str(be)})
 	return out
 
 ## A city map for decorative backdrops (menu).
