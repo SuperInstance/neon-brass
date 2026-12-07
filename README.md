@@ -1,5 +1,19 @@
 # Neon Brass
 
+## Quick start (macOS, Godot 4.7)
+```
+git clone https://github.com/statechangelabs/neon-brass && cd neon-brass
+godot --headless --path game --import      # once
+scripts/play.sh                            # menu (--play: human vs bot, --spectate: watch bots)
+```
+Controls: F1 in game. Headless bot-vs-bot with traces: `godot --headless --path game -s res://runner/cli_main.gd -- --match=default --seed=7`. Batches, HALO export, video and tests: see [docs/HANDOFF.md](docs/HANDOFF.md) and [docs/harness.md](docs/harness.md), [docs/video.md](docs/video.md), [docs/ai.md](docs/ai.md).
+
+Local LLM players: install [Ollama](https://ollama.com), pick a model in match setup (recommended default `qwen3:1.7b`); the game pulls it on first use.
+
+Work is tracked in [GitHub issues](https://github.com/statechangelabs/neon-brass/issues). Interfaces: [docs/spec.md](docs/spec.md). Asset credits and licences: [ASSETS.md](ASSETS.md).
+
+---
+
 A 1v1 real-time strategy game built in Godot 4. The setting is a steampunk city lit with neon, where Hackers fight Corporate Suits. Either player slot can be a human (mouse and keyboard) or an AI. A data-collection mode runs AI-vs-AI matches at high speed and records traces for post-training small local models, using White Circle's HALO framework.
 
 *Neon Brass* is a working title.
