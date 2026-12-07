@@ -14,6 +14,7 @@ extends Node
 ##   --playtest=<dir> [--playtest-speed=4]   DEV: play a full match through the UI, screenshots + JSON
 ##   --perf[=<secs>] [--perf-label=x] [--perf-exp=a,b]  DEV: frame-time profile, one JSON line
 ##                                    (toggles and scenarios: ui/dev/perf_run.gd)
+##   --panel-fit[=png]                DEV: thinking cards stay on screen with worst-case text (#28)
 ##   --perf-census                    DEV: count meshes/casters/lights per entity type
 ##   --screenshot=<png> [--shot-after=<sec>] [--cam=x,y[,dist]]  save a frame and quit (verification)
 ##   --movie                   video capture mode for --replay / --spectate (see docs/video.md):
@@ -77,6 +78,11 @@ func _ready() -> void:
 		pr.label = str(opts.get("perf-label", ""))
 		pr.exp = str(opts.get("perf-exp", ""))
 		add_child(pr)
+	if opts.has("panel-fit"):
+		var pf: Node = load("res://ui/dev/panel_fit.gd").new()
+		if str(opts["panel-fit"]) != "true":
+			pf.out_png = str(opts["panel-fit"])
+		add_child(pf)
 	if opts.has("perf-census"):
 		add_child(load("res://ui/dev/perf_census.gd").new())
 	if opts.has("ui-selftest"):

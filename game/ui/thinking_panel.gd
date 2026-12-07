@@ -73,7 +73,9 @@ class Card extends PanelContainer:
 		player = p
 		var col := Art.team_color(p)
 		add_theme_stylebox_override("panel", UiTheme.panel(col.darkened(0.35)))
-		custom_minimum_size = Vector2(400, 0)
+		# #28: the card must never grow past the side column; long lines wrap instead
+		custom_minimum_size = Vector2(380, 0)
+		size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		mouse_filter = Control.MOUSE_FILTER_STOP
 		var v := VBoxContainer.new()
 		v.add_theme_constant_override("separation", 4)
@@ -98,6 +100,7 @@ class Card extends PanelContainer:
 		_toggle.pressed.connect(func(): set_collapsed(not collapsed))
 		head.add_child(_toggle)
 		_status = UiTheme.label("waiting for first decision", 12, Art.AMBER)
+		_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		v.add_child(_status)
 		_body = VBoxContainer.new()
 		v.add_child(_body)
@@ -105,7 +108,7 @@ class Card extends PanelContainer:
 		_text.bbcode_enabled = true
 		_text.fit_content = false
 		_text.scroll_following = true
-		_text.custom_minimum_size = Vector2(380, 120)
+		_text.custom_minimum_size = Vector2(0, 120)
 		_text.add_theme_font_size_override("normal_font_size", 13)
 		_text.add_theme_color_override("default_color", Color(0.82, 0.86, 0.95))
 		var mf := Art.font("font.mono")
@@ -115,11 +118,12 @@ class Card extends PanelContainer:
 		_body.add_child(UiTheme.label("TOOL CALLS", 11, Art.TEXT_DIM))
 		_tools = RichTextLabel.new()
 		_tools.bbcode_enabled = true
-		_tools.custom_minimum_size = Vector2(380, 64)
+		_tools.custom_minimum_size = Vector2(0, 64)
 		_tools.add_theme_font_size_override("normal_font_size", 12)
 		_tools.add_theme_color_override("default_color", Color(0.75, 0.8, 0.9))
 		_body.add_child(_tools)
 		_stats = UiTheme.label("", 11, Art.TEXT_DIM)
+		_stats.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		_body.add_child(_stats)
 
 	func set_collapsed(v: bool) -> void:
