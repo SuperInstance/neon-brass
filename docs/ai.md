@@ -18,6 +18,7 @@ after a fresh checkout so `class_name`s resolve.
 | Detect local backends | `... llm_smoke.gd -- --detect` |
 | Pull an Ollama model (streamed progress) | `... llm_smoke.gd -- --pull=qwen3-4b` |
 | Download a GGUF (resumable) and serve it with llama-server | `... llm_smoke.gd -- --download=gemma3-1b --serve` |
+| In-game model picker check through the real UI (window needed; screenshots + JSON) | `godot --path game --resolution 1600x900 -s res://ai/dev/picker_check.gd -- --model=qwen3:1.7b --watch=300` (shots go to `user://picker_check/`, or `--out=DIR`) |
 | Bot vs bot on the AI-lane fake world | `godot --headless --path game -s res://ai/dev/bot_match.gd -- --p0=hard --p1=normal --world=fake` |
 | Regenerate `game/ai/tools.json` | `godot --headless --path game -s res://ai/dev/export_tools.gd` |
 
@@ -191,6 +192,37 @@ godot --headless --path game -s res://runner/cli_main.gd -- --match=default \
 ```
 
 The default model is **qwen3:1.7b** (catalog `"default"`, the only `recommended` entry). It won 5 of 6 games against easy, it is about 4× faster than qwen2.5:7b, it needs 1.8 GB and about 5 GB RAM, and it supports native tools in Ollama. qwen2.5:7b-instruct is the stronger-looking but slower alternative for machines with 9+ GB free.
+
+### In-game model picker check (#27)
+
+`ai/dev/picker_check.gd` drives the real menus. It uses no flags in `main.gd` and does not create the config directly.
+1. It loads `main.tscn` and clicks **Spectate AI vs AI**.
+2. It sets Player 1 to *Scripted · easy*.
+3. It opens the Player 2 **Model** dropdown, picks another model, then picks **Qwen3 1.7B (default) · ollama**.
+4. It sets the speed to 2x and clicks **START MATCH**.
+5. It watches the match and prints a JSON summary.
+
+Buttons get synthetic mouse clicks; dropdowns are opened with a mouse press, then navigated with arrow keys and Enter. The model list is long, so its popup opens over the button, and a mouse release there would pick whatever row lies under the cursor.
+
+Result on a 1600×900 window (Apple Silicon laptop, Ollama):
+- **Picker:** the default qwen3:1.7b is first in the list. Its note shows the Ollama tag, URL, size, licence, `[recommended]` and the benchmark line.
+- **Match config:** the built config was `{"type":"llm","backend":"ollama","model":"qwen3:1.7b"}`. Lite mode then added `think: false` and `max_tokens: 384` on its own.
+- **Play:** the LLM made 83 decisions at an average of 1.12 s. Its 109 commands were train, build, gather and attack_move.
+- **Outcome:** qwen3:1.7b won at tick 4898 (4:04 game clock at 2x), 25 kills to 6. An earlier full run also won, at tick 4799.
+- **Thinking panel:** the LLM card fills in during play. While a request is in flight it shows "thinking… 1.2s (≈ 24 ticks of game time)". After each decision it shows the model's text with a typewriter effect, then the tool calls, then running stats ("84 decisions · avg 1119 ms · total think cost …").
+
+The panel shows the model's reply, not streamed reasoning. Lite mode turns thinking off for speed, so no `thinking_partial` events arrive (0 in the run). The text is what the model wrote: usually `USE 1,2`, sometimes a sentence ("The advisor suggests training infantry at barracks 25 and 43, and attacking the enemy hq area… USE 1,2,3"). The tool-call list under it shows what the picks did.
+
+Screenshots:
+- [`picker_setup.png`](screens/picker_setup.png)
+- [`picker_model_dropdown.png`](screens/picker_model_dropdown.png)
+- [`picker_match_20s.png`](screens/picker_match_20s.png)
+- [`picker_match_90s.png`](screens/picker_match_90s.png)
+- [`picker_game_over.png`](screens/picker_game_over.png)
+
+Gaps (filed for the UI lane):
+- #29: the picker cannot pull a missing model. It only warns that the model must be served first. `AiModelDownloader.ensure()` could back a "Get model" button.
+- #28: the thinking panels run about 10 px past the right edge at 1600×900, which cuts off their stats lines.
 
 ## Models
 
