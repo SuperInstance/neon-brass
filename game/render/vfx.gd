@@ -12,13 +12,43 @@ const MAX_LIGHTS := 12
 var _lights_live := 0
 var _quad: QuadMesh
 var _spark_mesh: QuadMesh
-var quality := 1.0     # lower at high sim speeds to keep fps
+var quality := 1.0     # lower at high sim speeds to keep fps (set by WorldView)
+
+## Effect budget (#18): every effect is a node with its own _process and additive overdraw.
+## Above FX_SOFT live effects the particle counts scale down; above FX_HARD cosmetic extras
+## (sparks, steam, debris, flashes) are skipped. Scorch marks are capped separately.
+const FX_SOFT := 140
+const FX_HARD := 320
+const MAX_SCORCH := 24
+var _scorches: Array = []
+var _spark_mat: StandardMaterial3D
+var _ramps := {}   # Color -> Gradient (spark colour ramps are shared)
 
 func _ready() -> void:
 	_quad = QuadMesh.new()
 	_quad.size = Vector2(1, 1)
 	_spark_mesh = QuadMesh.new()
 	_spark_mesh.size = Vector2(0.06, 0.06)
+	_spark_mat = StandardMaterial3D.new()
+	_spark_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_spark_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	_spark_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_spark_mat.vertex_color_use_as_albedo = true
+	_spark_mat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	_spark_mat.albedo_texture = Mats.soft_dot_texture()
+	# Load effect art up front: the first unit death used to stall ~80 ms loading flipbooks (#18).
+	for id in ["vfx.fireball", "vfx.flash", "vfx.explosion", "vfx.debris", "vfx.steam"]:
+		Art.frame_textures(id)
+	for id in ["vfx.debris", "vfx.fire", "vfx.muzzle_flash_soft", "vfx.smoke_soft", "vfx.scorch"]:
+		Art.textures(id)
+
+## 1.0 when few effects are alive, falling to 0.25 at FX_HARD.
+func load_scale() -> float:
+	return clampf(1.0 - float(get_child_count() - FX_SOFT) / float(FX_HARD - FX_SOFT) * 0.75, 0.25, 1.0)
+
+## True when cosmetic extras should be skipped.
+func saturated() -> bool:
+	return get_child_count() >= FX_HARD
 
 class Fx extends Node3D:
 	var life := 0.3
@@ -146,7 +176,8 @@ func impact(pos: Vector3, color: Color, size: float = 0.6) -> void:
 		m.albedo_color.a = 1.0 - k
 
 func sparks(pos: Vector3, color: Color, amount: int, vel: float) -> void:
-	if amount <= 0:
+	amount = int(amount * load_scale())
+	if amount <= 0 or saturated():
 		return
 	var p := CPUParticles3D.new()
 	p.one_shot = true
@@ -155,14 +186,8 @@ func sparks(pos: Vector3, color: Color, amount: int, vel: float) -> void:
 	p.lifetime = 0.45
 	p.explosiveness = 1.0
 	p.mesh = _spark_mesh
-	var m := StandardMaterial3D.new()
-	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	m.vertex_color_use_as_albedo = true
-	m.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
-	m.albedo_texture = Mats.soft_dot_texture()
-	p.material_override = m
+	p.material_override = _spark_mat
+	p.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	p.direction = Vector3.UP
 	p.spread = 80.0
 	p.initial_velocity_min = vel * 0.4
@@ -170,9 +195,12 @@ func sparks(pos: Vector3, color: Color, amount: int, vel: float) -> void:
 	p.gravity = Vector3(0, -9.0, 0)
 	p.scale_amount_min = 0.8
 	p.scale_amount_max = 2.0
-	var g := Gradient.new()
-	g.set_color(0, color.lerp(Color.WHITE, 0.6) * 2.0)
-	g.set_color(1, Color(color.r, color.g, color.b, 0.0))
+	var g: Gradient = _ramps.get(color)
+	if g == null:
+		g = Gradient.new()
+		g.set_color(0, color.lerp(Color.WHITE, 0.6) * 2.0)
+		g.set_color(1, Color(color.r, color.g, color.b, 0.0))
+		_ramps[color] = g
 	p.color_ramp = g
 	add_child(p)
 	p.global_position = pos
@@ -182,7 +210,7 @@ func sparks(pos: Vector3, color: Color, amount: int, vel: float) -> void:
 ## Billboard flipbook from ASSETS frames (e.g. vfx.fireball); no-op if absent.
 func flipbook(id: String, pos: Vector3, size: float, life: float, additive := true, tint := Color.WHITE) -> void:
 	var frames := Art.frame_textures(id)
-	if frames.is_empty():
+	if frames.is_empty() or saturated():
 		return
 	var f := _fx(pos, life)
 	var sp := Sprite3D.new()
@@ -200,6 +228,8 @@ func flipbook(id: String, pos: Vector3, size: float, life: float, additive := tr
 
 ## Flipbook lying on the street (top-down asset art such as vfx.explosion).
 func ground_flipbook(id: String, pos: Vector3, size: float, life: float) -> void:
+	if saturated():
+		return
 	var frames := Art.frame_textures(id)
 	if frames.is_empty():
 		var t := Art.texture(id)
@@ -262,6 +292,8 @@ func burn(pos: Vector3, size: float, life: float) -> void:
 
 ## One rising puff of steam from the ASSETS flipbook (vfx.steam); soft dot fallback.
 func steam_puff(pos: Vector3, size: float = 0.9) -> void:
+	if get_child_count() >= FX_SOFT:
+		return
 	var frames := Art.frame_textures("vfx.steam")
 	var f := _fx(pos, 1.6)
 	var sp := Sprite3D.new()
@@ -285,7 +317,11 @@ func scorch(pos: Vector3, size: float) -> void:
 	var texs := Art.textures("vfx.scorch")
 	if texs.is_empty():
 		return
+	_scorches = _scorches.filter(func(n): return is_instance_valid(n))
+	while _scorches.size() >= MAX_SCORCH:
+		(_scorches.pop_front() as Node).queue_free()
 	var f := _fx(pos + Vector3(0, 0.02, 0), 18.0)
+	_scorches.append(f)
 	var sp := Sprite3D.new()
 	sp.texture = texs[randi() % texs.size()]
 	sp.axis = Vector3.AXIS_Y
@@ -346,9 +382,11 @@ func explosion(pos: Vector3, size: float = 1.0, tint: Color = Color(1.0, 0.55, 0
 	shake.emit(0.3 * size * clampf(1.2 - d / 28.0, 0.0, 1.0))
 
 func smoke(pos: Vector3, size: float = 1.0) -> void:
+	if saturated():
+		return
 	var p := CPUParticles3D.new()
 	p.one_shot = true
-	p.amount = int(10 * quality) + 2
+	p.amount = int(10 * quality * load_scale()) + 2
 	p.lifetime = 2.2
 	p.explosiveness = 0.9
 	var q := QuadMesh.new()
@@ -442,6 +480,9 @@ func arc(a: Vector3, b: Vector3, color: Color, life: float = 0.45) -> void:
 
 ## Rising steam/drift puffs at a point (one-shot burst)
 func steam_burst(pos: Vector3, amount: int = 8) -> void:
+	amount = int(amount * quality * load_scale())
+	if amount <= 0 or saturated():
+		return
 	var p := CPUParticles3D.new()
 	p.one_shot = true
 	p.amount = amount

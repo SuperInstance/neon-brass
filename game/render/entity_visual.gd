@@ -140,6 +140,15 @@ func set_last_known(v: bool) -> void:
 		l.visible = not v
 
 # --------------------------------------------------------------- helpers
+## Rough size of a part relative to the unit body: its AABB volume in _body space.
+func _part_volume(mi: MeshInstance3D) -> float:
+	var sz := mi.get_aabb().size
+	var n: Node = mi
+	while n != _body and n is Node3D:
+		sz *= (n as Node3D).scale.abs()
+		n = n.get_parent()
+	return maxf(sz.x, 0.01) * maxf(sz.y, 0.01) * maxf(sz.z, 0.01)
+
 func _mesh(parent: Node3D, mesh: Mesh, mat: Material, pos: Vector3, rot: Vector3 = Vector3.ZERO, glow: bool = false) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
 	mi.mesh = mesh
@@ -379,9 +388,22 @@ func _build_unit() -> void:
 	# team outline (fresnel rim) on every solid part
 	# cyan has both G and B near 1, so additive light blooms it toward white: rim with a deeper cyan
 	var rim := Mats.rim(Color(0.0, 0.55, 1.0) if _team.b > _team.r else _team, 0.7)
+	# #18: each rim overlay and each shadow caster is an extra draw per part. Tiny details
+	# (straps, lenses, barrels) get neither; only the major parts cast the unit's shadow.
+	var solids: Array = []
+	var biggest := 0.0
 	for mi in _body.find_children("*", "MeshInstance3D", true, false):
 		if not mi.has_meta("glow"):
-			(mi as MeshInstance3D).material_overlay = rim
+			var vol := _part_volume(mi as MeshInstance3D)
+			solids.append([mi, vol])
+			biggest = maxf(biggest, vol)
+	for e in solids:
+		var mi: MeshInstance3D = e[0]
+		var rel: float = e[1] / maxf(biggest, 1e-6)
+		if rel >= 0.04:
+			mi.material_overlay = rim
+		if rel < 0.25:
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_team_base(footprint)
 
 ## Neon ring + soft team-coloured pool under a unit.

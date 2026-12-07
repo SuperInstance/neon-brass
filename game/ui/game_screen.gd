@@ -35,6 +35,7 @@ var _mouse_down := false
 var _dragging := false
 var _last_click := 0
 var _last_click_id := -1
+var _rally_set := {}            # building id -> true once the human set a rally (don't override)
 var _last_group := {"slot": -1, "t": 0}
 var _last_alert_pos: Variant = null
 var _cmd_sig := ""
@@ -42,6 +43,7 @@ var _ended := false
 ## Spectate: auto-follow action camera (Director); C toggles, manual panning switches to free.
 var director: Director
 var auto_cam := false
+var show_cam_label := true     # MovieMode turns it off (it runs its own camera)
 
 func start(p_config: Dictionary, run_args: PackedStringArray = PackedStringArray(["--ui"])) -> void:
 	driver = MatchDriver.new()
@@ -103,6 +105,7 @@ func _begin() -> void:
 	hud.minimap.jump.connect(_minimap_jump)
 	hud.minimap.right_clicked.connect(func(t): _right_click_tile(t))
 	world.cam.moved.connect(_on_manual_cam)
+	world.cam.zoomed.connect(_on_user_zoom)
 	world.cam.key_block = func(): return _has_own_units_selected()
 	driver.events.connect(_on_events)
 	driver.decision.connect(func(p, r): hud.thinking.push(p, r))
@@ -134,6 +137,7 @@ func _begin() -> void:
 		add_child(director)
 		director.setup(world, "follow")
 		director.free_center = Vector2(590, 350)
+		director.free_rect = Rect2(20, 50, 1150, 600)
 		driver.events.connect(func(evs): director.on_events(evs, int(sim.tick)))
 		set_auto_cam(true, false)
 	hud.set_engine_note("")
@@ -142,7 +146,7 @@ func _begin() -> void:
 	_refresh_view()
 	_update_selection_hud()
 	AudioManager.music("spectate" if spectate else "battle")
-	AudioManager.ambience(["rain", "city_hum", "neon_buzz"])
+	AudioManager.ambience(["rain", "city", "neon_buzz"])
 	if not driver.replay_mode:
 		hud.alert("Match start — destroy the enemy HQ", Art.CYAN, 3.0)
 	if not spectate:
@@ -181,7 +185,9 @@ func _process(delta: float) -> void:
 	if sim == null:
 		return
 	if int(sim.tick) != _view_tick:
+		var pt := Perf.t0()
 		_refresh_view()
+		Perf.add("view_sync", pt)
 	world.alpha = driver.alpha if not driver.paused else 1.0
 	hud.overlay.selection = selection
 	hud.overlay.show_all_bars = Input.is_key_pressed(KEY_ALT)
@@ -189,12 +195,14 @@ func _process(delta: float) -> void:
 	hud.set_clock(int(sim.tick), driver.speed, driver.paused)
 	if auto_cam and director:
 		director.update(delta, int(sim.tick))
+	var ph := Perf.t0()
 	_hud_t += delta
 	if _hud_t > 0.2:
 		_hud_t = 0.0
 		_update_resources()
 		_update_selection_hud()
 	_update_hover()
+	Perf.add("hud_input", ph)
 	if hud.debug_visible():
 		hud.set_debug("fps %d · tick %d · entities %d · speed %s · %s" % [Engine.get_frames_per_second(), int(sim.tick), world.visuals.size(), Hud._fmt_speed(driver.speed),
 			"replay" if driver.replay_mode else "runner"])
@@ -205,7 +213,10 @@ func _exit_tree() -> void:
 func _refresh_view() -> void:
 	_view_tick = int(sim.tick)
 	var who := local_player if not spectate else vision
-	world.sync(sim.view(who))
+	var pv := Perf.t0()
+	var vw: Dictionary = sim.view(who)
+	Perf.add("sim_view", pv)
+	world.sync(vw)
 	# drop dead / no-longer-visible ids from selection
 	var keep: Array = []
 	for id in selection:
@@ -217,14 +228,20 @@ func _refresh_view() -> void:
 		_cmd_sig = ""
 
 func _on_events(evs: Array) -> void:
+	var pt := Perf.t0()
 	world.play_events(evs, driver.speed)
+	Perf.add("events_vfx", pt)
+	pt = Perf.t0()
 	AudioManager.on_events(evs, world.cam.focus_tile(), factions)
+	Perf.add("events_audio", pt)
 	for ev in evs:
 		var owner := int(ev.get("owner", -1))
 		var pos := Vector2(float(ev.get("x", 0)), float(ev.get("y", 0)))
 		match str(ev.type):
 			"alert":
 				if owner == local_player or spectate:
+					if not spectate and hud.alert_is_new("Under attack!"):
+						AudioManager.sfx("ack.under_attack", -2.0, 0.0)
 					hud.alert(("P%d " % (owner + 1) if spectate else "") + "Under attack!", Color(1, 0.3, 0.3))
 					hud.minimap.ping(pos, Color(1, 0.3, 0.3))
 					_last_alert_pos = pos
@@ -232,6 +249,7 @@ func _on_events(evs: Array) -> void:
 				if owner == local_player:
 					hud.alert("%s complete" % GameData.display_name(str(ev.get("unit_type", "")), factions[owner]), Art.LIME, 2.0)
 					hud.minimap.ping(pos, Art.LIME)
+					_default_rally(int(ev.get("to", -1)), str(ev.get("unit_type", "")), pos)
 			"train_done":
 				pass
 			"death":
@@ -273,6 +291,9 @@ func _on_game_over(w: int) -> void:
 			title = "DEFEAT"
 			col = Color(1, 0.25, 0.3)
 	AudioManager.music("victory" if (w == local_player or spectate) else "defeat")
+	AudioManager.duck(10.0, 3.0)
+	if not spectate:
+		AudioManager.sfx("announce.victory" if w == local_player else ("announce.draw" if w != 0 and w != 1 else "announce.defeat"), 0.0, 0.0)
 	hud.show_end(title, col, lines)
 
 func _clock(t: int) -> String:
@@ -290,7 +311,7 @@ func _update_resources() -> void:
 		parts.append("[color=#%s]P%d %s[/color]  [color=#ffc25a]◆ %d[/color] brass   [color=#9fe8ff]● %d/%d[/color]" % [c, p + 1, factions[p].capitalize(), int(r.get("brass", 0)), int(r.get("pop", 0)), int(r.get("pop_cap", 40))])
 	hud.set_resources_text("      ".join(parts))
 	if spectate:
-		hud.set_vision_text(("cam: follow [C]" if auto_cam else "cam: free [C]") + "   vision: " + ("all" if vision < 0 else "P%d" % (vision + 1)) + " [F2]")
+		hud.set_vision_text(("" if not show_cam_label else ("cam: follow [C]   " if auto_cam else "cam: free [C]   ")) + "vision: " + ("all" if vision < 0 else "P%d" % (vision + 1)) + " [F2]")
 
 func _own_building_obs(id: int) -> Dictionary:
 	if local_player < 0 and not spectate:
@@ -786,10 +807,36 @@ func _command_ground(t: Vector2) -> void:
 	elif _own_selected().any(func(i): return world.visuals[i].kind == "building"):
 		_rally(t, -1)
 
+## New barracks/factory (human): rally a few tiles out toward the enemy HQ so trained units
+## gather at a staging point in front of the base instead of idling in the doorway.
+func _default_rally(id: int, type: String, pos: Vector2) -> void:
+	if id < 0 or _rally_set.has(id) or local_player < 0 or not type in ["barracks", "factory"]:
+		return
+	var starts: Array = world.map.get("starts", [])
+	var enemy := Vector2(world.W * 0.5, world.H * 0.5)
+	if starts.size() > 1 - local_player and local_player >= 0:
+		enemy = Vector2(float(starts[1 - local_player].x), float(starts[1 - local_player].y))
+	var dir := (enemy - pos).normalized()
+	if dir == Vector2.ZERO:
+		dir = Vector2(1, 1).normalized()
+	var fp := float(GameData.footprint(type))
+	var t := pos
+	for d in [fp * 0.5 + 3.5, fp * 0.5 + 2.5, fp * 0.5 + 4.5, fp * 0.5 + 1.8]:
+		var c: Vector2 = pos + dir * d
+		if c.x > 0.5 and c.y > 0.5 and c.x < world.W - 0.5 and c.y < world.H - 0.5 and not world.tile_blocked(int(c.x), int(c.y)):
+			t = c
+			break
+	if t == pos:
+		return
+	var r := driver.submit_human(local_player, {"tool": "set_rally", "building": id, "x": snappedf(t.x, 0.1), "y": snappedf(t.y, 0.1)})
+	if bool(r.get("ok", false)):
+		world.vfx.click_marker(Vector3(t.x, 0, t.y), Color(0.3, 1.0, 0.5))
+
 func _rally(t: Vector2, target: int) -> void:
 	for id in _own_selected():
 		if world.visuals[id].kind != "building":
 			continue
+		_rally_set[id] = true
 		var cmd := {"tool": "set_rally", "building": id, "x": snappedf(t.x, 0.1), "y": snappedf(t.y, 0.1)}
 		if target >= 0 and world.visuals.has(target) and world.visuals[target].kind == "resource":
 			cmd.node = target
@@ -873,9 +920,15 @@ func set_auto_cam(on: bool, announce := true) -> void:
 	if on:
 		director.setup(world, "follow")
 		director.free_center = Vector2(590, 350)
+		director.free_rect = Rect2(20, 50, 1150, 600)
 	if announce:
 		hud.alert("Camera: follow action" if on else "Camera: free  (C = follow action)", Art.CYAN, 1.4)
 	_update_resources()
+
+## Wheel while following: scale the follow-cam's framing instead of fighting it.
+func _on_user_zoom(f: float) -> void:
+	if auto_cam and director:
+		director.zoom_bias = clampf(director.zoom_bias * f, 0.35, 3.5)
 
 func _on_manual_cam() -> void:
 	if auto_cam:

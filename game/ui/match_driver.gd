@@ -244,14 +244,18 @@ func _process(delta: float) -> void:
 	if sim == null or finished or paused:
 		return
 	if replay_mode:
+		var pt := Perf.t0()
 		_replay_process(delta)
+		Perf.add("sim_steps", pt)
 		return
 	if _advancing:
 		return
 	var t0 := int(sim.tick)
 	_advancing = true
 	runner.speed = speed
+	var pt := Perf.t0()
 	await runner.advance_realtime(delta)
+	Perf.add("sim_steps", pt)
 	_advancing = false
 	if not is_instance_valid(self):
 		return

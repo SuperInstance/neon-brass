@@ -56,6 +56,11 @@ func _to_mini(t: Vector2) -> Vector2:
 func _draw() -> void:
 	if world == null:
 		return
+	var pt := Perf.t0()
+	_draw_inner()
+	Perf.add("minimap", pt)
+
+func _draw_inner() -> void:
 	var r := Rect2(Vector2.ZERO, size)
 	draw_rect(r, Color(0, 0, 0, 0.9))
 	draw_texture_rect(_terrain, r, false)

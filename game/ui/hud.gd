@@ -295,6 +295,10 @@ func _build_alerts() -> void:
 	root.add_child(_alerts)
 
 var _recent_alerts := {}
+## true when alert(text) would show now (not a repeat still on screen)
+func alert_is_new(text: String) -> bool:
+	return Time.get_ticks_msec() - int(_recent_alerts.get(text, -100000)) >= 4000
+
 func alert(text: String, color: Color = Art.AMBER, secs: float = 3.0) -> void:
 	var now := Time.get_ticks_msec()
 	if now - int(_recent_alerts.get(text, -100000)) < 4000:
