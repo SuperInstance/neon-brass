@@ -330,6 +330,8 @@ func submit(player: int, cmd: Dictionary, apply_tick: int = -1) -> Dictionary:
 	var at := tick if apply_tick < 0 else maxi(apply_tick, tick)
 	_seq += 1
 	_queue.append([at, _seq, player, norm])
+	if r.has("skipped"):
+		return {"ok": true, "apply_tick": at, "skipped": r["skipped"]}
 	return {"ok": true, "apply_tick": at}
 
 
@@ -1046,17 +1048,43 @@ func _ent_err(id: int) -> String:
 	return "no_such_entity"
 
 
+## Validates a unit list. Dead or unknown ids are skipped (a controller's ids go stale between
+## observing and the command being applied); the command fails with that error only when no
+## listed unit is left. Live ids that are not own units still reject the whole command.
+## ok result: {"ok": true, "units": live ids in order, "skipped": skipped ids}.
 func _check_units(p: int, ids: Array) -> Dictionary:
+	var live: Array = []
+	var skipped: Array = []
+	var first_err := ""
+	var first_id := -1
 	for id in ids:
 		var e := _ent_err(id)
 		if e != "":
-			return _err(e, "unit %d" % id)
+			if first_err == "":
+				first_err = e
+				first_id = id
+			skipped.append(id)
+			continue
 		var u: Ent = ents[id]
 		if u.kind != K_UNIT:
 			return _err("bad_args", "%d is not a unit" % id)
 		if u.owner != p:
 			return _err("not_owner", "unit %d" % id)
-	return {"ok": true}
+		live.append(id)
+	if live.is_empty():
+		if first_err == "":
+			return _err("bad_args", "no units listed")
+		return _err(first_err, "unit %d" % first_id)
+	return {"ok": true, "units": live, "skipped": skipped}
+
+
+## Public result for a command checked with _check_units: drops the internal unit list and
+## reports skipped ids only when there were some.
+func _units_ok(r: Dictionary) -> Dictionary:
+	var sk: Array = r.get("skipped", [])
+	if sk.is_empty():
+		return {"ok": true}
+	return {"ok": true, "skipped": sk}
 
 
 func _check_own_building(p: int, id: int) -> Dictionary:
@@ -1119,14 +1147,16 @@ func _check(p: int, c: Dictionary, ex: bool) -> Dictionary:
 	match tool:
 		"move", "attack_move", "stop":
 			var r := _check_units(p, c["units"])
-			if not r["ok"] or not ex:
+			if not r["ok"]:
 				return r
-			if tool == "stop":
-				for id in c["units"]:
-					_set_idle(ents[id])
-			else:
-				_group_move(c["units"], roundi(float(c["x"]) * MT), roundi(float(c["y"]) * MT), O_MOVE if tool == "move" else O_AMOVE)
-			return r
+			var us: Array = r["units"]
+			if ex:
+				if tool == "stop":
+					for id in us:
+						_set_idle(ents[id])
+				else:
+					_group_move(us, roundi(float(c["x"]) * MT), roundi(float(c["y"]) * MT), O_MOVE if tool == "move" else O_AMOVE)
+			return _units_ok(r)
 		"attack":
 			var r := _check_units(p, c["units"])
 			if not r["ok"]:
@@ -1140,26 +1170,28 @@ func _check(p: int, c: Dictionary, ex: bool) -> Dictionary:
 				return _err("bad_args", "target must be an enemy unit or building")
 			if not _vis(p, t):
 				return _err("not_visible", "target %d" % tid)
+			var us: Array = r["units"]
 			var armed := false
-			for id in c["units"]:
+			for id in us:
 				if ents[id].dmg > 0:
 					armed = true
 			if not armed:
 				return _err("bad_args", "no unit in the list can attack")
 			if ex:
-				for id in c["units"]:
+				for id in us:
 					var u: Ent = ents[id]
 					if u.dmg > 0:
 						_clear_orders(u)
 						u.order = O_ATTACK
 						u.target = tid
 						u.chase_tile = -1
-			return r
+			return _units_ok(r)
 		"gather":
 			var r := _check_units(p, c["units"])
 			if not r["ok"]:
 				return r
-			for id in c["units"]:
+			var us: Array = r["units"]
+			for id in us:
 				if ents[id].carry_cap <= 0:
 					return _err("bad_args", "unit %d cannot gather" % id)
 			var nid: int = c["node"]
@@ -1172,14 +1204,15 @@ func _check(p: int, c: Dictionary, ex: bool) -> Dictionary:
 			if pl.explored[nd.ty * W + nd.tx] == 0:
 				return _err("not_visible", "node %d" % nid)
 			if ex:
-				for id in c["units"]:
+				for id in us:
 					_start_gather(ents[id], nid)
-			return r
+			return _units_ok(r)
 		"build":
 			var uid: int = c["unit"]
 			var r := _check_units(p, [uid])
 			if not r["ok"]:
 				return r
+			r = {"ok": true}
 			var u: Ent = ents[uid]
 			if u.type != "worker":
 				return _err("bad_args", "only workers build")
@@ -1287,6 +1320,7 @@ func _check(p: int, c: Dictionary, ex: bool) -> Dictionary:
 			var r := _check_units(p, [uid])
 			if not r["ok"]:
 				return r
+			r = {"ok": true}
 			var u: Ent = ents[uid]
 			if u.ability == "" or u.ability != String(c["ability"]):
 				return _err("no_ability", "%s %s has no ability '%s'" % [u.faction, u.type, c["ability"]])
@@ -1312,7 +1346,8 @@ func _check(p: int, c: Dictionary, ex: bool) -> Dictionary:
 			return r
 		"group":
 			if c["op"] == "set":
-				return _check_units(p, c["units"])
+				var r := _check_units(p, c["units"])
+				return r if not r["ok"] else _units_ok(r)
 			return {"ok": true}
 	return _err("bad_tool")
 
@@ -1373,6 +1408,8 @@ func _apply_due(t: int) -> void:
 		var r := _check(p, c, true)
 		if r["ok"]:
 			_log.append({"tick": t, "player": p, "cmd": c})
+			if r.has("skipped"):
+				_note(p, "%s applied without %d dead/unknown unit id(s) %s" % [c["tool"], r["skipped"].size(), r["skipped"]])
 		else:
 			_note(p, "%s rejected at apply: %s" % [c["tool"], r["error"]])
 

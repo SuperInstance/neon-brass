@@ -67,6 +67,14 @@ The self-test covers:
 
 A queued command is re-validated when it is applied. If the world changed and it now fails (for example, the unit died), it is dropped, left out of `action_log`, and shows up in `observe().events` as `"<tool> rejected at apply: <code>"`.
 
+**Stale ids in multi-unit commands** (`move`, `attack_move`, `stop`, `attack`, `gather`, `group set`; issue #24): dead or unknown ids are skipped, and the command runs for the listed units that are still alive. This applies both at submit time and when the command is applied. An LLM's unit lists are often 50–200 ticks old by the time they are applied, which is why this rule exists.
+- The submit result then carries `"skipped":[ids]`. When nothing was skipped, the result has no `skipped` key.
+- At apply time a skip leaves the event `"<tool> applied without N dead/unknown unit id(s) [ids]"`.
+- The command fails with `dead` or `no_such_entity` only when none of the listed units is left. Ids are sorted, so the error is the one for the lowest id.
+- A live id that is not one of the player's units still rejects the whole command (`not_owner` / `bad_args`), because that means the order itself is wrong.
+- Single-unit commands (`build`, `use_ability`) behave as before.
+- `action_log` keeps the command as submitted, including the stale ids. Replays apply the same filtering, so they stay deterministic.
+
 Special cases:
 - `wait` and `note` return `ok` and are never queued.
 - `group` is handled immediately. `set` is written to the action log at the current tick, so replays restore groups. `recall` returns `{"ok":true,"units":[alive ids]}` and is not logged.

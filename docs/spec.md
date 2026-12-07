@@ -95,6 +95,7 @@ Every command is `{"tool": String, ...args}`. Humans' UI produces exactly these.
 | `wait` | `ticks:int` (1..200) | AI-only: "do nothing, call me again in N ticks"; never queued to sim |
 
 `submit` result error codes (stable): `bad_tool`, `bad_args`, `not_owner`, `no_such_entity`, `not_visible`, `cant_afford`, `pop_cap`, `bad_placement`, `requires_building`, `queue_full`, `no_ability`, `on_cooldown`, `dead`.
+Multi-unit commands skip dead or unknown ids and report them as `"skipped":[ids]` on an ok result. They fail with `dead` or `no_such_entity` only when no listed unit is left (see docs/sim.md, "Commands").
 
 ## 6. Match config (JSON; `game/runner` and `Sim._init` share it)
 
