@@ -185,7 +185,9 @@ func _process(delta: float) -> void:
 	if sim == null:
 		return
 	if int(sim.tick) != _view_tick:
+		var pt := Perf.t0()
 		_refresh_view()
+		Perf.add("view_sync", pt)
 	world.alpha = driver.alpha if not driver.paused else 1.0
 	hud.overlay.selection = selection
 	hud.overlay.show_all_bars = Input.is_key_pressed(KEY_ALT)
@@ -193,12 +195,14 @@ func _process(delta: float) -> void:
 	hud.set_clock(int(sim.tick), driver.speed, driver.paused)
 	if auto_cam and director:
 		director.update(delta, int(sim.tick))
+	var ph := Perf.t0()
 	_hud_t += delta
 	if _hud_t > 0.2:
 		_hud_t = 0.0
 		_update_resources()
 		_update_selection_hud()
 	_update_hover()
+	Perf.add("hud_input", ph)
 	if hud.debug_visible():
 		hud.set_debug("fps %d · tick %d · entities %d · speed %s · %s" % [Engine.get_frames_per_second(), int(sim.tick), world.visuals.size(), Hud._fmt_speed(driver.speed),
 			"replay" if driver.replay_mode else "runner"])
@@ -209,7 +213,10 @@ func _exit_tree() -> void:
 func _refresh_view() -> void:
 	_view_tick = int(sim.tick)
 	var who := local_player if not spectate else vision
-	world.sync(sim.view(who))
+	var pv := Perf.t0()
+	var vw: Dictionary = sim.view(who)
+	Perf.add("sim_view", pv)
+	world.sync(vw)
 	# drop dead / no-longer-visible ids from selection
 	var keep: Array = []
 	for id in selection:
@@ -221,8 +228,12 @@ func _refresh_view() -> void:
 		_cmd_sig = ""
 
 func _on_events(evs: Array) -> void:
+	var pt := Perf.t0()
 	world.play_events(evs, driver.speed)
+	Perf.add("events_vfx", pt)
+	pt = Perf.t0()
 	AudioManager.on_events(evs, world.cam.focus_tile(), factions)
+	Perf.add("events_audio", pt)
 	for ev in evs:
 		var owner := int(ev.get("owner", -1))
 		var pos := Vector2(float(ev.get("x", 0)), float(ev.get("y", 0)))

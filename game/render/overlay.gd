@@ -21,6 +21,11 @@ func _process(_d: float) -> void:
 func _draw() -> void:
 	if world == null or world.cam == null:
 		return
+	var pt := Perf.t0()
+	_draw_inner()
+	Perf.add("overlay", pt)
+
+func _draw_inner() -> void:
 	var sel := {}
 	for i in selection:
 		sel[i] = true

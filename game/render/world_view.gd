@@ -437,6 +437,11 @@ func set_rain(on: bool) -> void:
 
 # ------------------------------------------------------------------ per-frame
 func _process(delta: float) -> void:
+	var pt := Perf.t0()
+	_process_inner(delta)
+	Perf.add("world_interp", pt)
+
+func _process_inner(delta: float) -> void:
 	if cam and _rain:
 		_rain.global_position = cam.global_position + Vector3(0, 12, 2)
 	if cam:
@@ -502,7 +507,9 @@ func sync(view: Dictionary) -> void:
 			visuals[id].queue_free()
 			visuals.erase(id)
 	if fog_enabled:
+		var pt := Perf.t0()
 		_update_fog(view.get("visible", PackedByteArray()), view.get("explored", PackedByteArray()))
+		Perf.add("fog", pt)
 
 func _tile_visible(x: float, y: float) -> bool:
 	var i := clampi(int(y), 0, H - 1) * W + clampi(int(x), 0, W - 1)
@@ -525,68 +532,97 @@ func fog_image() -> Image:
 	return _fog_img
 
 # ------------------------------------------------------------------ events -> VFX
+var cull_fx := true   # skip effects outside the view (perf A/B: --perf-exp=nocull)
+
+## Ground-plane bounds (tiles) of what the camera sees, grown by margin.
+func _view_rect(margin: float) -> Rect2:
+	if cam == null:
+		return Rect2(-1e6, -1e6, 2e6, 2e6)
+	var sz := get_viewport().get_visible_rect().size
+	var r := Rect2()
+	var first := true
+	for c in [Vector2(0, 0), Vector2(sz.x, 0), Vector2(sz.x, sz.y), Vector2(0, sz.y)]:
+		var t = cam.screen_to_tile(c)
+		if t == null:   # a screen corner above the horizon: no useful bound
+			return Rect2(-1e6, -1e6, 2e6, 2e6)
+		r = Rect2(t, Vector2.ZERO) if first else r.expand(t)
+		first = false
+	return r.grow(margin)
+
 func play_events(events: Array, sim_speed: float = 1.0) -> void:
 	vfx.quality = clampf(1.5 / maxf(sim_speed, 1.0), 0.25, 1.0)
+	# Effects far outside the view are never seen; skip them (#18). Shots also test their target.
+	var view := _view_rect(4.0) if cull_fx else Rect2(-1e6, -1e6, 2e6, 2e6)
 	for ev in events:
 		var p := Vector3(float(ev.get("x", 0)), 0, float(ev.get("y", 0)))
 		if fog_enabled and not _tile_visible(p.x, p.z) and int(ev.get("owner", -2)) != local_player:
 			continue
+		if not view.has_point(Vector2(p.x, p.z)) and str(ev.type) != "hq_destroyed":
+			var tgt: EntityVisual = visuals.get(int(ev.get("to", -1))) if str(ev.type) == "shot" else null
+			if tgt == null or not view.has_point(Vector2(tgt.position.x, tgt.position.z)):
+				continue
 		var owner := int(ev.get("owner", -1))
 		var col := Art.team_color(owner)
-		match str(ev.type):
-			"shot":
-				var src: EntityVisual = visuals.get(int(ev.get("from", -1)))
-				var dst: EntityVisual = visuals.get(int(ev.get("to", -1)))
-				var a := src.muzzle_world() if src else p + Vector3(0, 0.5, 0)
-				var b := dst.global_position + Vector3(0, dst.height * 0.45, 0) if dst else a + Vector3(1, 0, 0)
-				var ut := str(ev.get("unit_type", src.type if src else "infantry"))
-				if src:
-					src.on_fire()
-				var fac: String = factions[owner] if owner >= 0 and owner < factions.size() else "hackers"
-				match ut:
-					"tank":
-						if fac == "hackers":
-							vfx.bolt(a, b, Art.LIME, "tesla")
-							vfx.muzzle(a, Art.LIME, 0.8)
-						else:
-							vfx.bolt(a, b, Art.AMBER, "shell")
-							vfx.muzzle(a, Color(1.0, 0.7, 0.3), 1.1)
-							vfx.steam_burst(a, 4)
-							cam.add_shake(0.06)
-					"worker":
-						vfx.impact(b, col, 0.3)
-					_:
-						vfx.bolt(a, b, col, "laser")
-						vfx.muzzle(a, col, 0.45)
-			"hit":
-				if vfx.quality > 0.5:
-					vfx.sparks(p + Vector3(0, 0.5, 0), Color(1.0, 0.8, 0.4), 3, 2.0)
-			"death":
-				var ut := str(ev.get("unit_type", ""))
-				var size := 0.7
-				if ut == "tank":
-					size = 1.4
-				elif ut in ["hq", "barracks", "factory"]:
-					size = 2.6
-				vfx.death(p, ut, col)
-			"build_start":
-				vfx.pulse(p, Art.AMBER, 2.0, 0.6)
-			"build_done":
-				vfx.pulse(p, col, 2.5, 0.8)
-				vfx.steam_burst(p + Vector3(0, 0.5, 0), 12)
-			"train_done":
-				vfx.pulse(p, col, 0.8, 0.5)
-			"deposit":
-				vfx.sparks(p + Vector3(0, 0.4, 0), Art.AMBER, 4, 1.5)
-			"gather":
-				vfx.sparks(p + Vector3(0, 0.5, 0), Art.AMBER, 3, 1.2)
-			"ability":
-				var src2: EntityVisual = visuals.get(int(ev.get("from", -1)))
-				var a2 := src2.global_position + Vector3(0, 0.5, 0) if src2 else p + Vector3(-1, 0.5, 0)
-				vfx.arc(a2, p + Vector3(0, 0.4, 0), Art.LIME)
-			"hq_destroyed":
-				vfx.explosion(p, 4.0, col)
-				cam.add_shake(1.0)
+		var pe := Perf.t0()
+		_play_event(ev, p, owner, col)
+		if Perf.enabled:
+			Perf.add("vfx." + str(ev.type), pe)
+
+func _play_event(ev: Dictionary, p: Vector3, owner: int, col: Color) -> void:
+	match str(ev.type):
+		"shot":
+			var src: EntityVisual = visuals.get(int(ev.get("from", -1)))
+			var dst: EntityVisual = visuals.get(int(ev.get("to", -1)))
+			var a := src.muzzle_world() if src else p + Vector3(0, 0.5, 0)
+			var b := dst.global_position + Vector3(0, dst.height * 0.45, 0) if dst else a + Vector3(1, 0, 0)
+			var ut := str(ev.get("unit_type", src.type if src else "infantry"))
+			if src:
+				src.on_fire()
+			var fac: String = factions[owner] if owner >= 0 and owner < factions.size() else "hackers"
+			match ut:
+				"tank":
+					if fac == "hackers":
+						vfx.bolt(a, b, Art.LIME, "tesla")
+						vfx.muzzle(a, Art.LIME, 0.8)
+					else:
+						vfx.bolt(a, b, Art.AMBER, "shell")
+						vfx.muzzle(a, Color(1.0, 0.7, 0.3), 1.1)
+						vfx.steam_burst(a, 4)
+						cam.add_shake(0.06)
+				"worker":
+					vfx.impact(b, col, 0.3)
+				_:
+					vfx.bolt(a, b, col, "laser")
+					vfx.muzzle(a, col, 0.45)
+		"hit":
+			if vfx.quality > 0.5:
+				vfx.sparks(p + Vector3(0, 0.5, 0), Color(1.0, 0.8, 0.4), 3, 2.0)
+		"death":
+			var ut := str(ev.get("unit_type", ""))
+			var size := 0.7
+			if ut == "tank":
+				size = 1.4
+			elif ut in ["hq", "barracks", "factory"]:
+				size = 2.6
+			vfx.death(p, ut, col)
+		"build_start":
+			vfx.pulse(p, Art.AMBER, 2.0, 0.6)
+		"build_done":
+			vfx.pulse(p, col, 2.5, 0.8)
+			vfx.steam_burst(p + Vector3(0, 0.5, 0), 12)
+		"train_done":
+			vfx.pulse(p, col, 0.8, 0.5)
+		"deposit":
+			vfx.sparks(p + Vector3(0, 0.4, 0), Art.AMBER, 4, 1.5)
+		"gather":
+			vfx.sparks(p + Vector3(0, 0.5, 0), Art.AMBER, 3, 1.2)
+		"ability":
+			var src2: EntityVisual = visuals.get(int(ev.get("from", -1)))
+			var a2 := src2.global_position + Vector3(0, 0.5, 0) if src2 else p + Vector3(-1, 0.5, 0)
+			vfx.arc(a2, p + Vector3(0, 0.4, 0), Art.LIME)
+		"hq_destroyed":
+			vfx.explosion(p, 4.0, col)
+			cam.add_shake(1.0)
 
 # ------------------------------------------------------------------ picking
 ## Picking: units / brass by a screen radius around their body, buildings by their projected
