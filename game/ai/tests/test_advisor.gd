@@ -77,6 +77,14 @@ func run(t) -> bool:
 	var sp := Prompt.system_prompt_lite("suits", true, false, 6)
 	t.check(sp.contains("at most 6 tool calls") and sp.contains("CHEAT SHEET") and sp.contains(Prompt.THINK_TIME_RULE), "lite system prompt")
 
+	var spp := Prompt.system_prompt_lite("hackers", true, false, 6, true, true)
+	t.check(spp.contains(Prompt.PLAN_RULE) and spp.contains("USE 1,2"), "plan prompt: rule + example")
+	t.check(Prompt.user_message_lite(BASE, {"tick": 600}, [], a, true, true).contains("PLAN: <1-2 sentences"), "plan reminder in user prompt")
+	t.eq(Prompt.extract_plan("PLAN: Rush with 8 infantry.\nUSE 1,2"), "Rush with 8 infantry.", "extract_plan")
+	t.eq(Prompt.extract_plan("**Plan:** defend the hq <tool_call>{}</tool_call>"), "defend the hq", "extract_plan markdown + inline call")
+	t.eq(Prompt.extract_plan("USE 1"), "", "no plan")
+	t.eq(Prompt.stream_prose("PLAN: x\nUSE 1\n<tool_call>{\"name\""), "PLAN: x\nUSE 1", "stream_prose cuts tool calls")
+
 	# --- last_results text
 	var lr := [
 		{"cmd": {"tool": "build", "unit": 7, "building": "barracks", "x": 11, "y": 9}, "result": {"ok": false, "error": "bad_placement", "detail": "blocked"}},
