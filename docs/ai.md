@@ -216,7 +216,11 @@ I checked both download paths end to end (#11):
   3. It made one fixture decision: 1 valid command, 1.24 s.
   4. It stopped the server.
 
-The downloader does not check free disk space first. A full disk fails the download with an error, without crashing.
+**Disk space (#26).** `AiModelDownloader` guards both download paths:
+- **Before starting**, it refuses a download unless `min_free_after` (default 2 GB) would stay free once the download completes. Bytes already on disk count toward the download. For Ollama it checks the store at `OLLAMA_MODELS` (default `~/.ollama/models`), and only when the server is local.
+- **While running**, it re-checks free space every 64 MB. Below `abort_floor` (default 0.5 GB), or on a failed write, it aborts the download.
+- **Partial files.** After a space failure it deletes the model's `.part` files, or the Ollama `*-partial*` blobs created during that pull, so a failed attempt never leaves the disk fuller than before. Network failures still keep the `.part` file so the download can resume.
+- **Testing it.** `llm_smoke.gd --pull/--download ... --min-free-gb=N` sets the margin. With a huge margin, both paths refuse immediately and report free space and the path they checked.
 
 ## Stubbed or untested
 

@@ -6,6 +6,10 @@ extends RefCounted
 ##   * download_gguf(entry): resumable HTTP download from Hugging Face to user://models/
 ##   * spawn_llama_server(gguf_path): start llama-server on a free port, wait for /health
 ##   * ensure(entry, backend): do whatever is needed and return a controller config
+## Disk space: a download is refused unless `min_free_after` bytes would stay free once it
+## completes, and aborted if free space falls under `abort_floor` while it runs. A download
+## that fails for space removes its partial files, so a failed attempt never leaves the disk
+## fuller than it found it. (Network failures keep the .part for resume.)
 ## All network calls are non-blocking coroutines (see AiHttp).
 
 signal progress(id: String, done_bytes: int, total_bytes: int, status: String)
@@ -21,6 +25,16 @@ var catalog = _Catalog.new()
 var ollama_url := "http://127.0.0.1:11434"
 var cancelled := false
 var spawned_pids: Array = []
+
+const GIB := 1024 * 1024 * 1024
+## Refuse a download unless this much stays free after it completes.
+var min_free_after: int = 2 * GIB
+## Abort a running download when free space drops under this.
+var abort_floor: int = GIB / 2
+## How often (bytes received) a running download re-checks free space.
+var space_poll_bytes: int = 64 * 1024 * 1024
+## Hugging Face base URL (tests point it at a mock server).
+var hf_base := HF_BASE
 
 
 func cancel() -> void:
@@ -71,6 +85,67 @@ func detect_backends(llama_url: String = "http://127.0.0.1:8080", mlx_url: Strin
 
 
 # ---------------------------------------------------------------------------
+# Disk space
+# ---------------------------------------------------------------------------
+
+## Free bytes on the volume holding `path` (user://, res:// or absolute; the nearest existing
+## parent directory is used). -1 when unknown.
+static func free_bytes(path: String) -> int:
+	var p := ProjectSettings.globalize_path(path) if path.contains("://") else path
+	while p != "" and not DirAccess.dir_exists_absolute(p):
+		var up := p.get_base_dir()
+		if up == p:
+			break
+		p = up
+	var d := DirAccess.open(p if p != "" else "/")
+	if d == null:
+		return -1
+	return int(d.get_space_left())
+
+
+## {"ok", "free", "needed", "error"}: ok when `needed` more bytes still leave `min_free_after`
+## free at `path`. Unknown free space (-1) does not block.
+func check_space(needed: int, path: String) -> Dictionary:
+	var free := free_bytes(path)
+	var ok := free < 0 or free - maxi(needed, 0) >= min_free_after
+	var err := "" if ok else "not enough disk space: %s needs %s plus a %s safety margin, but only %s is free (%s)" % [
+		"the download" if needed > 0 else "it", _gb(needed), _gb(min_free_after), _gb(free), ProjectSettings.globalize_path(path) if path.contains("://") else path]
+	return {"ok": ok, "free": free, "needed": needed, "error": err}
+
+
+static func _gb(n: int) -> String:
+	return "%.2f GB" % (float(n) / 1e9)
+
+
+## Ollama's model store (OLLAMA_MODELS, default ~/.ollama/models). Only meaningful when the
+## Ollama server is local.
+static func ollama_models_dir() -> String:
+	var env := OS.get_environment("OLLAMA_MODELS")
+	if env != "":
+		return env
+	return OS.get_environment("HOME").path_join(".ollama/models")
+
+
+func _ollama_is_local() -> bool:
+	return ollama_url.contains("127.0.0.1") or ollama_url.contains("localhost")
+
+
+## Deletes Ollama `*-partial*` blobs modified since `since_unix` (left behind by a pull we
+## aborted for space). Returns the number of files removed.
+static func clean_ollama_partials(since_unix: int) -> int:
+	var dir := ollama_models_dir().path_join("blobs")
+	var d := DirAccess.open(dir)
+	if d == null:
+		return 0
+	var n := 0
+	for f in d.get_files():
+		if f.contains("-partial") and FileAccess.get_modified_time(dir.path_join(f)) >= since_unix:
+			if DirAccess.remove_absolute(dir.path_join(f)) == OK:
+				n += 1
+	return n
+
+
+# ---------------------------------------------------------------------------
 # Ollama
 # ---------------------------------------------------------------------------
 
@@ -85,27 +160,50 @@ func ollama_has(tag: String) -> bool:
 	return false
 
 
-## Streams /api/pull progress. Returns {"ok", "error"}.
-func ollama_pull(tag: String, timeout_ms: int = 3600000) -> Dictionary:
+## Streams /api/pull progress. Returns {"ok", "error"}. `expected_bytes` (catalog size) enables
+## the free-space check when the Ollama server is local; the pull is also aborted (and its
+## partial blobs removed) if free space falls under `abort_floor` while it runs.
+func ollama_pull(tag: String, timeout_ms: int = 3600000, expected_bytes: int = 0) -> Dictionary:
 	cancelled = false
-	var st := {"error": "", "success": false}
+	var local := _ollama_is_local()
+	var store := ollama_models_dir()
+	if local and expected_bytes > 0:
+		var sp := check_space(expected_bytes, store)
+		if not sp.ok:
+			finished.emit(tag, false, sp.error)
+			return {"ok": false, "error": sp.error, "no_space": true}
+	var started := int(Time.get_unix_time_from_system()) - 2
+	var st := {"error": "", "success": false, "no_space": false, "next_check": 0}
 	var on_line := func(line: String) -> void:
 		var ev: Variant = _Http.parse_json(line)
 		if typeof(ev) != TYPE_DICTIONARY:
 			return
 		if ev.has("error"):
 			st.error = String(ev.error)
+			if st.error.to_lower().contains("no space"):
+				st.no_space = true
 			return
 		var status := String(ev.get("status", ""))
-		progress.emit(tag, int(ev.get("completed", 0)), int(ev.get("total", 0)), status)
+		var done := int(ev.get("completed", 0))
+		progress.emit(tag, done, int(ev.get("total", 0)), status)
 		if status == "success":
 			st.success = true
+		if local and done >= int(st.next_check):
+			st.next_check = done + space_poll_bytes
+			var free := free_bytes(store)
+			if free >= 0 and free < abort_floor:
+				st.no_space = true
+				st.error = "aborted: free disk space fell to %s (floor %s)" % [_gb(free), _gb(abort_floor)]
 	var r: Dictionary = await _Http.post_json(_Http.join_url(ollama_url, "/api/pull"), {"model": tag, "stream": true},
-		timeout_ms, PackedStringArray(), {"on_line": on_line, "should_abort": func() -> bool: return cancelled})
-	var ok: bool = r.ok and st.success
+		timeout_ms, PackedStringArray(), {"on_line": on_line,
+		"should_abort": func() -> bool: return cancelled or st.no_space})
+	var ok: bool = r.ok and st.success and not st.no_space
 	var err: String = st.error if st.error != "" else ("" if ok else String(r.error))
+	if st.no_space and local:
+		var n := clean_ollama_partials(started)
+		err += " (removed %d partial blob(s))" % n
 	finished.emit(tag, ok, err)
-	return {"ok": ok, "error": err}
+	return {"ok": ok, "error": err, "no_space": st.no_space}
 
 
 # ---------------------------------------------------------------------------
@@ -124,18 +222,55 @@ func download_gguf(entry: Dictionary, timeout_ms: int = 6 * 3600000) -> Dictiona
 		return {"ok": false, "error": e0}
 	var files: Array = entry.hf.get("files", [entry.hf.file])
 	var dir := "%s/%s" % [_Catalog.MODELS_DIR, _Catalog._slug(entry.hf.repo)]
-	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(dir))
 	var grand_total := int(entry.hf.get("size_bytes", 0))
+	if grand_total > 0:
+		var sp := check_space(grand_total - _bytes_present(dir, files), dir)
+		if not sp.ok:
+			var removed := clean_partials(entry)
+			if removed > 0:
+				sp.error += " (removed %d partial file(s))" % removed
+			finished.emit(entry.id, false, sp.error)
+			return {"ok": false, "error": sp.error, "no_space": true}
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(dir))
 	var done_before := 0
 	for f in files:
-		var url := "%s/%s/resolve/main/%s" % [HF_BASE, entry.hf.repo, String(f).uri_encode().replace("%2F", "/")]
+		var url := "%s/%s/resolve/main/%s" % [hf_base, entry.hf.repo, String(f).uri_encode().replace("%2F", "/")]
 		var r := await download_file(url, "%s/%s" % [dir, f], entry.id, done_before, grand_total, timeout_ms)
 		if not r.ok:
+			if r.get("no_space", false):
+				var removed := clean_partials(entry)
+				r.error = String(r.error) + " (removed %d partial file(s))" % removed
 			finished.emit(entry.id, false, r.error)
 			return r
 		done_before += int(r.bytes)
 	finished.emit(entry.id, true, "")
 	return {"ok": true, "path": "%s/%s" % [dir, files[0]], "error": ""}
+
+
+## Bytes already on disk for `files` in `dir` (finished files plus .part files).
+static func _bytes_present(dir: String, files: Array) -> int:
+	var n := 0
+	for f in files:
+		for p in ["%s/%s" % [dir, f], "%s/%s.part" % [dir, f]]:
+			if FileAccess.file_exists(p):
+				var fa := FileAccess.open(p, FileAccess.READ)
+				if fa:
+					n += fa.get_length()
+					fa.close()
+	return n
+
+
+## Deletes this entry's *.part files. Returns how many were removed.
+func clean_partials(entry: Dictionary) -> int:
+	if not entry.has("hf"):
+		return 0
+	var dir := "%s/%s" % [_Catalog.MODELS_DIR, _Catalog._slug(entry.hf.repo)]
+	var n := 0
+	for f in entry.hf.get("files", [entry.hf.file]):
+		var p := ProjectSettings.globalize_path("%s/%s.part" % [dir, f])
+		if FileAccess.file_exists(p) and DirAccess.remove_absolute(p) == OK:
+			n += 1
+	return n
 
 
 func download_file(url: String, dest: String, id: String = "", offset_done: int = 0, grand_total: int = 0,
@@ -157,7 +292,8 @@ func download_file(url: String, dest: String, id: String = "", offset_done: int 
 	var token := OS.get_environment("HF_TOKEN")
 	if token != "":
 		headers.append("Authorization: Bearer " + token)
-	var st := {"file": null, "written": have, "total": 0, "last_emit": 0, "error": ""}
+	var st := {"file": null, "written": have, "total": 0, "last_emit": 0, "error": "", "no_space": false,
+		"next_check": have + space_poll_bytes}
 	var on_headers := func(status: int, hd: Dictionary) -> void:
 		if status == 206:
 			st.file = FileAccess.open(part, FileAccess.READ_WRITE)
@@ -174,8 +310,20 @@ func download_file(url: String, dest: String, id: String = "", offset_done: int 
 	var on_chunk := func(chunk: PackedByteArray) -> void:
 		if st.file == null:
 			return
-		st.file.store_buffer(chunk)
+		if st.no_space:
+			return
+		if not st.file.store_buffer(chunk) or st.file.get_error() != OK:
+			st.no_space = true
+			st.error = "write failed (%s); disk full?" % error_string(st.file.get_error())
+			return
 		st.written += chunk.size()
+		if int(st.written) >= int(st.next_check):
+			st.next_check = int(st.written) + space_poll_bytes
+			var free := free_bytes(part.get_base_dir())
+			if free >= 0 and free < abort_floor:
+				st.no_space = true
+				st.error = "aborted: free disk space fell to %s (floor %s)" % [_gb(free), _gb(abort_floor)]
+				return
 		var now := Time.get_ticks_msec()
 		if now - int(st.last_emit) > 250:
 			st.last_emit = now
@@ -183,10 +331,12 @@ func download_file(url: String, dest: String, id: String = "", offset_done: int 
 			progress.emit(id, offset_done + int(st.written), tot, "downloading")
 	var r: Dictionary = await _Http.request(HTTPClient.METHOD_GET, url, headers, "",
 		{"timeout_ms": timeout_ms, "on_headers": on_headers, "on_chunk": on_chunk,
-		"should_abort": func() -> bool: return cancelled, "read_chunk_size": 1 << 20})
+		"should_abort": func() -> bool: return cancelled or st.no_space, "read_chunk_size": 1 << 20})
 	if st.file != null:
 		st.file.flush()
 		st.file.close()
+	if st.no_space:
+		return {"ok": false, "bytes": int(st.written), "error": String(st.error), "no_space": true}
 	if r.status == 416 or (r.ok and (int(st.total) == 0 or int(st.written) >= int(st.total))):
 		DirAccess.rename_absolute(ProjectSettings.globalize_path(part), ProjectSettings.globalize_path(dest))
 		return {"ok": true, "bytes": int(st.written), "error": ""}
@@ -255,7 +405,7 @@ func ensure(entry: Dictionary, backend: String = "ollama") -> Dictionary:
 			if tag == "":
 				return {"error": "no ollama tag for " + entry.id}
 			if not await ollama_has(tag):
-				var r := await ollama_pull(tag)
+				var r := await ollama_pull(tag, 3600000, int(float(entry.get("size_gb", 0)) * 1e9))
 				if not r.ok:
 					return {"error": r.error}
 			return catalog.controller_config(entry.id, "ollama", ollama_url)
