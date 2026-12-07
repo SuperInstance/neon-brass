@@ -1,6 +1,7 @@
 {
  "version": 1,
  "verified": "2026-12-06: Ollama tags checked against registry.ollama.ai manifests; HF files/sizes checked via the Hub API.",
+ "default": "qwen3-1.7b",
  "models": [
   {
    "id": "qwen2.5-7b-instruct",
@@ -26,8 +27,7 @@
     ],
     "size_bytes": 4683073632
    },
-   "notes": "Strong tool caller; the default for real-time play on 16 GB Macs. Split GGUF: llama-server loads part 1 and finds part 2.",
-   "recommended": true
+   "notes": "Strong tool caller but slow locally (3.5-4.4 s per lite decision on an M-series Mac); 2 wins in 4 vs scripted:easy. Split GGUF: llama-server loads part 1 and finds part 2."
   },
   {
    "id": "qwen2.5-3b-instruct",
@@ -77,7 +77,7 @@
     ],
     "size_bytes": 1834426016
    },
-   "notes": "Tiny thinking model; good fine-tune base.",
+   "notes": "DEFAULT. Fastest model that wins: about 1.1 s per lite decision with thinking off, and it won 5 of 6 benchmark games against scripted:easy (see docs/ai.md).",
    "recommended": true
   },
   {
@@ -103,7 +103,7 @@
     ],
     "size_bytes": 2497280256
    },
-   "notes": "Thinks a lot by default; set think=false for fast play."
+   "notes": "The Ollama qwen3:4b tag is the Qwen3 *Thinking* build: it ignores think=false, reasons in the content and hits the 384-token lite cap (16-18 s, no commands). Use qwen3-4b-instruct-2507 or qwen3-1.7b instead."
   },
   {
    "id": "qwen3-4b-instruct-2507",
@@ -251,7 +251,7 @@
     ],
     "size_bytes": 806058240
    },
-   "notes": "No native tools in Ollama: uses the <tool_call> text protocol."
+   "notes": "No native tools in Ollama: uses the <tool_call> text protocol. Very fast (0.5 s) but too passive: lost to scripted:easy."
   },
   {
    "id": "gemma3-4b",
@@ -276,8 +276,7 @@
     ],
     "size_bytes": 2489757856
    },
-   "notes": "No native tools in Ollama: uses the <tool_call> text protocol.",
-   "recommended": true
+   "notes": "No native tools in Ollama: uses the <tool_call> text protocol. Won its lite benchmark game vs scripted:easy at about 4.4 s per decision."
   },
   {
    "id": "gemma4-e2b",

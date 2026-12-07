@@ -4,6 +4,7 @@ extends RefCounted
 ## Entry fields: id, display_name, family, params, backends[], size_gb, ram_gb,
 ##   ollama (tag)?, hf {repo, file, files[], size_bytes}?, native_tools_ollama, thinking,
 ##   license, notes?, recommended?, fine_tuned?, placeholder?, base_model?
+## Top level: "default" names the entry new players should start with (benchmarked in docs/ai.md).
 ## GGUF downloads live in user://models/ (never in the repo).
 
 const CATALOG_PATH := "res://ai/data/model_catalog.json"
@@ -38,6 +39,17 @@ func find(id: String) -> Dictionary:
 	return {}
 
 
+## The catalog's default model (top-level "default"; falls back to the first recommended entry).
+func default_entry() -> Dictionary:
+	var e := find(String(_data.get("default", "")))
+	if not e.is_empty():
+		return e
+	for x in entries():
+		if x.get("recommended", false):
+			return x
+	return {}
+
+
 ## Entries that fit in `ram_gb` (default: this machine's physical RAM), real models first.
 func recommended(ram_gb: float = -1.0) -> Array:
 	if ram_gb < 0:
@@ -46,6 +58,10 @@ func recommended(ram_gb: float = -1.0) -> Array:
 	out.sort_custom(func(a, b):
 		if a.get("placeholder", false) != b.get("placeholder", false):
 			return not a.get("placeholder", false)
+		var da: bool = a.id == _data.get("default", "")
+		var db: bool = b.id == _data.get("default", "")
+		if da != db:
+			return da
 		if a.get("recommended", false) != b.get("recommended", false):
 			return a.get("recommended", false)
 		return float(a.size_gb) < float(b.size_gb))

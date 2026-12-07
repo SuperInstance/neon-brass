@@ -23,5 +23,9 @@ func run(t) -> bool:
 	var cfg: Dictionary = cat.controller_config("gemma3-4b", "ollama")
 	t.eq(cfg, {"type": "llm", "backend": "ollama", "model": "gemma3:4b", "base_url": "http://127.0.0.1:11434"}, "controller config from catalog")
 	t.check(cat.local_gguf_path(cat.find("qwen3-1.7b")).begins_with("user://models/"), "downloads go to user://models/")
+	t.eq(cat.default_entry().get("id", ""), "qwen3-1.7b", "default model is qwen3-1.7b")
+	t.check(cat.default_entry().get("recommended", false), "default model is recommended")
+	t.eq(entries.filter(func(e): return e.get("recommended", false)).size(), 1, "exactly one recommended entry")
+	t.eq(cat.recommended(8)[0].id, "qwen3-1.7b", "default sorts first")
 	t.check(cat.recommended(8).all(func(e): return e.ram_gb <= 8), "recommended filters by RAM")
 	return true

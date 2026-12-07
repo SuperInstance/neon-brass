@@ -13,8 +13,8 @@ after a fresh checkout so `class_name`s resolve.
 |---|---|
 | Unit tests (tools, reasoning, prompt, bot, catalog, mock LLM servers) | `godot --headless --path game -s res://ai/tests/run_all.gd` |
 | Bot vs bot on the real sim | `godot --headless --path game -s res://runner/cli_main.gd -- --match=default --p0=scripted:hard --p1=scripted:normal --f0=hackers --f1=suits --seed=1` |
-| LLM vs bot on the real sim | `godot --headless --path game -s res://runner/cli_main.gd -- --match=default --p0=llm:ollama:qwen2.5:7b-instruct --p1=scripted:easy --time-mode=fast --max-ticks=3000` |
-| One LLM decision on a fixture | `godot --headless --path game -s res://ai/dev/llm_smoke.gd -- --backend=ollama --model=qwen2.5:7b-instruct` |
+| LLM vs bot on the real sim | `godot --headless --path game -s res://runner/cli_main.gd -- --match=default --p0=llm:ollama:qwen3:1.7b --p1=scripted:easy --time-mode=fast --max-ticks=12000` |
+| One LLM decision on a fixture | `godot --headless --path game -s res://ai/dev/llm_smoke.gd -- --backend=ollama --model=qwen3:1.7b` |
 | Detect local backends | `... llm_smoke.gd -- --detect` |
 | Pull an Ollama model (streamed progress) | `... llm_smoke.gd -- --pull=qwen3-4b` |
 | Download a GGUF (resumable) and serve it with llama-server | `... llm_smoke.gd -- --download=gemma3-1b --serve` |
@@ -143,27 +143,54 @@ On timeout the controller returns no commands and a latency of `max_think_ms`, a
 
 `prompt_meta` holds the model, backend, system and user prompts and the tools hash. `raw` holds the parser used, repairs, rejected and dropped calls, and the token split.
 
-Measured on an Apple Silicon laptop with Ollama, fixture prompts of about 2–3k tokens:
+### Lite mode: prompt, advisor and `USE`
 
-| Model | Latency | Commands | Notes |
+Local models now use the lite prompt by default (`prompt: "lite"`). It has three parts:
+- A short system prompt with a build-order cheat sheet.
+- A plain-text state of a few hundred tokens instead of the JSON observation. It includes `ctx.last_results` ("Last turn: 3 accepted; REJECTED: build barracks → bad_placement …").
+- Up to about six numbered **advisor** suggestions from `advisor.gd`, rendered as ready-made `<tool_call>` lines.
+
+The model can write its own calls, or answer `USE 1,3` (or `USE all`) to issue suggestions by number. On local backends lite mode turns thinking off and caps output at 384 tokens. The full JSON prompt is still available with `prompt: "full"`.
+
+### Results against `scripted:easy`
+
+Setup: the real sim through the runner, `district_one`, `--time-mode=fast` (each think costs its wall-clock latency in ticks), 12,000-tick cap, LLM in seat P0. Hardware: an Apple Silicon laptop with Ollama 0.40, 'mid' Enforcer stats.
+
+"Army" is the largest army each side fielded at once. "Accepted" counts non-wait commands the sim accepted.
+
+| Model (lite + advisor + `USE`) | Games | Wins | Avg latency | Army (LLM vs easy) | Accepted | Notes |
+|---|---|---|---|---|---|---|
+| **qwen3:1.7b** (default) | Hackers s1–4, Suits s1–2 | **5 W, 1 L** (wins at 3900–4642 ticks) | 0.85–1.1 s | 12–17 vs 2–11 | 103–184 / 122–215 | lost Hackers s4 at 10,776 ticks after training 51 units to easy's 29 and still losing the fights |
+| gemma3:4b (text protocol) | Hackers s1 | 1 W (6200 ticks) | 4.4 s | 22 vs 3 | 100 / 165 | 35 `dead` rejections |
+| qwen2.5:7b-instruct | Hackers s1–3, Suits s1 | 2 W, 2 L | 3.5–4.4 s | 10–14 vs 4–14 | 52–118 / 73–163 | lost Hackers s1 and s2 at about 9600–9800 ticks |
+| gemma3:1b (text protocol) | Hackers s1 | 0 W, 1 L | 0.5 s | 10 vs 14 | 116 / 128 | issued only 146 of 654 suggestions; first barracks at 2425 ticks |
+| qwen3:4b (Ollama tag) | Hackers s1–2 | 0 W, 2 L | 16–18 s | 0 vs 16 | 1–17 | the tag is Qwen3 *Thinking*: ignores `think=false` and fills the 384-token cap with reasoning |
+
+**Baselines and ablations:**
+
+| Configuration | Games | Result | Notes |
 |---|---|---|---|
-| qwen2.5:7b-instruct (native tools) | about 17 s warm, 28 s cold | 4 valid per decision | — |
-| gemma3:4b (text protocol) | 7–13 s | 1–5 valid | repeats plans; about 17% rejected in a runner match |
-| qwen3:1.7b (thinking) | 20–46 s | 0–2 valid | long streamed thinking |
-| gemma3-1b GGUF (spawned llama-server) | 1.8 s | 1 valid | — |
+| Advisor alone (a stub server that answers `USE all` instantly) | Hackers s1–4, Suits s1–2 | 1 W, 4 L, 1 D | It follows every suggestion at once, attacks with 10-unit waves and loses all 4 Hackers games. The models above do better than the advisor alone, so the model's choices matter. |
+| qwen2.5:7b, lite, no advisor | Hackers s1–2 | 0 W, 2 L | 6.2 s per decision; 17–21 commands accepted per game |
+| qwen2.5:7b, advisor shown but no `USE` | Hackers s1 | 0 W, 1 L | 5.8 s; it copies some calls by hand |
+| qwen2.5:7b, full JSON prompt | Hackers s1, 6000 ticks | draw | 12.4 s per decision; army of 3 against 12 |
 
-In a runner match on the real sim, qwen2.5:7b-instruct played Hackers against `scripted:easy`
-for 3000 ticks with `--time-mode=fast` and seed 1. The two runs below differ in whether the
-spot-snapping and train-building repairs and the extra `build_spots` prompt line were in place.
+How to read these results:
+- The samples are small: 1–6 games per model, mostly as Hackers. Treat the table as a ranking, not a win rate.
+- The wins depend on the advisor. Without it, the best model (qwen2.5:7b) lost both games. With it, the models mostly pick suggestions (qwen3:1.7b issued 1215 of 1317 offered suggestions, 92%). They still beat the advisor played blindly, so they are not just rubber-stamping.
+- Speed matters more than size here. The 1.7B model makes 3–4 decisions in the time the 7B model makes one.
+- The most common rejection is `dead`. A multi-unit command is rejected whole when one listed unit died during the think delay (issue #24, sim lane). The next most common is `cant_afford` from picking several spend suggestions at once.
+- Earlier, against the pre-'mid' sim, the same configurations scored: qwen2.5:7b 2 of 2, qwen3:1.7b 2 of 2, gemma3:4b 2 of 2, gemma3:1b 1 of 2.
 
-| Run | Decisions | Average latency | Commands accepted | Main problems |
-|---|---|---|---|---|
-| Before the fixes | 20 | 7.6 s | 5 of 33 | invented build coordinates; trained workers at the barracks |
-| After the fixes | 15 | 10.2 s | 27 of 29 | never built a barracks in 3000 ticks, so it is not a threat yet |
+Reproduce one row with this command (one JSON result line; add `--trace=` for the full trace):
 
-In the second run, the 2 `not_applied` commands were still pending when the match hit its tick limit.
+```
+godot --headless --path game -s res://runner/cli_main.gd -- --match=default \
+  --p0='{"type":"llm","backend":"ollama","model":"qwen3:1.7b"}' --p1=scripted:easy \
+  --f0=hackers --f1=suits --seed=1 --time-mode=fast --max-ticks=12000
+```
 
-At these latencies an LLM gets one decision every 150–550 ticks in `fast` mode, so it is far slower than the bot. Expect it to lose to `scripted:easy` until there are fine-tuned or faster models.
+The default model is **qwen3:1.7b** (catalog `"default"`, the only `recommended` entry). It won 5 of 6 games against easy, it is about 4× faster than qwen2.5:7b, it needs 1.8 GB and about 5 GB RAM, and it supports native tools in Ollama. qwen2.5:7b-instruct is the stronger-looking but slower alternative for machines with 9+ GB free.
 
 ## Models
 
@@ -177,7 +204,19 @@ At these latencies an LLM gets one decision every 150–550 ticks in `fast` mode
 
 It also has 2 placeholder entries (`"placeholder": true`, repo `TODO-neon-brass/...`) for future fine-tunes.
 
+The top-level `"default"` (read with `AiModelCatalog.default_entry()`) is `qwen3-1.7b`. `recommended()` and the UI picker sort it first.
+
 GGUFs download to `user://models/<repo>/<file>` with `.part` resume, and are never written into the repo. Set `HF_TOKEN` for gated repos.
+
+I checked both download paths end to end (#11):
+- **Ollama `/api/pull`** with streamed progress, via `llm_smoke.gd -- --pull=<id>`: gemma3:1b, 769 MB in 21 s; qwen2.5:7b, 4.7 GB in 88 s; qwen3:4b, 2.5 GB in 44 s.
+- **GGUF from Hugging Face** (`gemma3-1b`, 806 MB), via `llm_smoke.gd -- --download=gemma3-1b --serve`:
+  1. I killed the download at 425 MB. Re-running resumed from the `.part` file.
+  2. It spawned `llama-server` and passed the `/props` probe.
+  3. It made one fixture decision: 1 valid command, 1.24 s.
+  4. It stopped the server.
+
+The downloader does not check free disk space first. A full disk fails the download with an error, without crashing.
 
 ## Stubbed or untested
 
