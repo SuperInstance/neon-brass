@@ -139,7 +139,10 @@ static func results_text(last_results: Variant, max_items: int = 4) -> String:
 # cheat sheet, a plain-text state summary instead of JSON, and an advisor block.
 # ---------------------------------------------------------------------------
 
-static func system_prompt_lite(faction: String, native_tools: bool, text_protocol: bool, max_cmds: int, pick: bool = false) -> String:
+const PLAN_RULE := "Start with one line PLAN: 1-2 short sentences on your strategy right now (economy, army, attack or defend) and why. Spectators read it."
+const PLAN_EXAMPLE := "PLAN: Their 6 fighters are at my base and I have 9 infantry, so I defend with everything and keep both barracks training."
+
+static func system_prompt_lite(faction: String, native_tools: bool, text_protocol: bool, max_cmds: int, pick: bool = false, plan: bool = false) -> String:
 	var f := faction if faction in ["hackers", "suits"] else "hackers"
 	var lines := PackedStringArray()
 	lines.append("You command the %s in NEON BRASS, a 1v1 real-time strategy game. Win by destroying the enemy hq." % f.to_upper())
@@ -157,7 +160,17 @@ static func system_prompt_lite(faction: String, native_tools: bool, text_protoco
 	lines.append("EACH TURN")
 	if pick:
 		lines.append("- You get the state and numbered ADVISOR suggestions that are valid right now. To issue suggestions, write USE and their numbers, e.g. USE 1,3 (this is the fastest way to act). Add your own tool calls only when you want something different.")
-		lines.append("- Reply with ONE short sentence, then the USE line and/or at most %d tool calls. No other text." % max_cmds)
+		if plan:
+			lines.append("- " + PLAN_RULE)
+			lines.append("- Then the USE line and/or at most %d tool calls. No other text. Example:" % max_cmds)
+			lines.append(PLAN_EXAMPLE)
+			lines.append("USE 1,2")
+		else:
+			lines.append("- Reply with ONE short sentence, then the USE line and/or at most %d tool calls. No other text." % max_cmds)
+	elif plan:
+		lines.append("- You get the state and an ADVISOR list of commands that are valid right now. Usually issue them; change them only with a clear reason.")
+		lines.append("- " + PLAN_RULE)
+		lines.append("- Then at most %d tool calls. No other text." % max_cmds)
 	else:
 		lines.append("- You get the state and an ADVISOR list of commands that are valid right now. Usually issue them; change them only with a clear reason.")
 		lines.append("- Reply with ONE short sentence, then at most %d tool calls. No other text." % max_cmds)
@@ -167,7 +180,7 @@ static func system_prompt_lite(faction: String, native_tools: bool, text_protoco
 		lines.append("TOOLS")
 		lines.append(_Tools.tool_list_text())
 		lines.append("")
-		lines.append("OUTPUT FORMAT: one short sentence, then one block per command exactly like:")
+		lines.append("OUTPUT FORMAT: %s, then one block per command exactly like:" % ("the PLAN line" if plan else "one short sentence"))
 		lines.append("<tool_call>{\"name\": \"gather\", \"arguments\": {\"units\": [21, 22], \"node\": 55}}</tool_call>")
 		lines.append("Output nothing after the last </tool_call>.")
 	return "\n".join(lines)
@@ -272,7 +285,7 @@ static func state_text(obs: Dictionary) -> String:
 	return "\n".join(L)
 
 
-static func user_message_lite(obs: Dictionary, ctx: Dictionary, notes: Array, advice: Dictionary, text_protocol: bool) -> String:
+static func user_message_lite(obs: Dictionary, ctx: Dictionary, notes: Array, advice: Dictionary, text_protocol: bool, plan: bool = false) -> String:
 	var lines := PackedStringArray()
 	var tick: int = int(obs.get("tick", ctx.get("tick", 0)))
 	lines.append("Tick %d (%s)." % [tick, String(obs.get("clock", _clock(tick)))])
@@ -297,9 +310,9 @@ static func user_message_lite(obs: Dictionary, ctx: Dictionary, notes: Array, ad
 			lines.append(("[%d] " % i if pick else "") + _call_text(c, text_protocol))
 			i += 1
 	if pick:
-		lines.append("Your move: one short sentence, then USE with the numbers of the suggestions to issue (e.g. USE 1,2), and/or your own tool calls.")
+		lines.append("Your move: %s, then USE with the numbers of the suggestions to issue (e.g. USE 1,2), and/or your own tool calls." % ("PLAN: <1-2 sentences of strategy>" if plan else "one short sentence"))
 	else:
-		lines.append("Your move: one short sentence, then tool calls.")
+		lines.append("Your move: %s, then tool calls." % ("PLAN: <1-2 sentences of strategy>" if plan else "one short sentence"))
 	return "\n".join(lines)
 
 
@@ -334,3 +347,27 @@ class Notes:
 
 	func get_all() -> Array:
 		return items.duplicate()
+
+
+## The model's PLAN line ("PLAN: ..."), or "" when it wrote none.
+static func extract_plan(text: String) -> String:
+	var re := RegEx.create_from_string("(?im)^[ \\t>*#\\-]*\\**plan\\**\\s*:\\s*\\**\\s*(.+)$")
+	var m := re.search(text)
+	if m == null:
+		return ""
+	var t := m.get_string(1).strip_edges()
+	var cut := t.find("<tool_call>")
+	if cut >= 0:
+		t = t.substr(0, cut).strip_edges()
+	return t.substr(0, 300)
+
+
+## Text to stream into the thinking panel from a partial reply: the prose before the first
+## tool-call block or JSON object.
+static func stream_prose(text: String) -> String:
+	var t := text
+	for marker in ["<tool_call>", "<function_call>", "{\"name\""]:
+		var i := t.find(marker)
+		if i >= 0:
+			t = t.substr(0, i)
+	return t.strip_edges()

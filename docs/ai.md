@@ -66,6 +66,7 @@ Optional LLM keys:
 - `advisor` (lite, default true): show numbered advisor suggestions
 - `advisor_pick` (default true): the model can issue suggestions by writing `USE 1,3` instead of writing each call
 - `max_commands` (lite default 6, full 12)
+- `plan` (lite, default true): the reply must start with `PLAN: <1-2 sentences of strategy>`. The reply text streams into the thinking panel; see "Strategic thinking in lite mode" below.
 - `think` (bool; on local backends lite mode defaults to false, and `max_tokens` to 384)
 - `native_tools` (force true or false)
 - `repair` (default true)
@@ -180,7 +181,7 @@ How to read these results:
 - The samples are small: 1–6 games per model, mostly as Hackers. Treat the table as a ranking, not a win rate.
 - The wins depend on the advisor. Without it, the best model (qwen2.5:7b) lost both games. With it, the models mostly pick suggestions (qwen3:1.7b issued 1215 of 1317 offered suggestions, 92%). They still beat the advisor played blindly, so they are not just rubber-stamping.
 - Speed matters more than size here. The 1.7B model makes 3–4 decisions in the time the 7B model makes one.
-- The most common rejection is `dead`. A multi-unit command is rejected whole when one listed unit died during the think delay (issue #24, sim lane). The next most common is `cant_afford` from picking several spend suggestions at once.
+- In these runs the most common rejection was `dead`: back then, a multi-unit command was rejected whole when one listed unit had died during the think delay. Since #24 the sim skips dead or unknown ids and reports them as `"skipped": [ids]` on an ok result (docs/spec.md §5). It fails with `dead` or `no_such_entity` only when no listed unit is left. The next most common rejection is `cant_afford`, from picking several spend suggestions at once.
 - Earlier, against the pre-'mid' sim, the same configurations scored: qwen2.5:7b 2 of 2, qwen3:1.7b 2 of 2, gemma3:4b 2 of 2, gemma3:1b 1 of 2.
 
 Reproduce one row with this command (one JSON result line; add `--trace=` for the full trace):
@@ -192,6 +193,32 @@ godot --headless --path game -s res://runner/cli_main.gd -- --match=default \
 ```
 
 The default model is **qwen3:1.7b** (catalog `"default"`, the only `recommended` entry). It won 5 of 6 games against easy, it is about 4× faster than qwen2.5:7b, it needs 1.8 GB and about 5 GB RAM, and it supports native tools in Ollama. qwen2.5:7b-instruct is the stronger-looking but slower alternative for machines with 9+ GB free.
+
+### Strategic thinking in lite mode (#30)
+
+Lite mode turns model reasoning off for speed. On its own, that would leave the Thinking Panel showing only `USE 1,2`. With `plan: true` (the default):
+- **Prompt:** the reply must start with `PLAN: <1-2 sentences on the strategy right now and why>`, then the `USE` line and/or tool calls. The system prompt gives one example, a defensive one so the model doesn't copy it in economy states. The user prompt ends with the same reminder.
+- **Streaming:** the controller passes `on_content` to the client. While no reasoning tokens are streaming, the reply prose (tool-call blocks cut off) is emitted as `thinking_partial`, so the panel types the plan live. The model's own reasoning tokens, when enabled, still take precedence.
+- **Recording:** `decision.thinking` is the model's own text ("PLAN: … USE 1,2"; nothing added by the controller), `raw.plan` holds the extracted plan, and `prompt_meta.plan` records the setting.
+- **Honest accounting:** the extra tokens are part of the measured latency, so they cost game ticks like any other think time.
+
+Examples from a match:
+- "PLAN: I will gather workers to collect brass from node 13 to increase my brass pool and train 1 infantry at barracks 25 to strengthen my defense. USE 1,2"
+- "PLAN: Defend with all 4 army units to counter the enemy fighters near my base, send the idle workers to the brass node to gather more brass, and train a worker at the hq."
+
+A/B test: qwen3:1.7b vs `scripted:easy`, same seeds (Hackers s1–4, Suits s1–2), current sim (dead ids skipped), `--time-mode=fast`, run alternately:
+
+| | `plan: true` (default) | `plan: false` |
+|---|---|---|
+| Wins | **6 of 6** | 6 of 6 |
+| Mean ticks to win | 4362 | 4265 |
+| Latency per decision | 1.45–1.63 s (mean 1.56 s) | 0.88–1.07 s (mean 1.00 s) |
+| Decisions per game | 109 | 151 |
+| Commands accepted | 627 / 733 (86%) | 812 / 989 (82%) |
+| Largest army (LLM vs easy) | 12–17 vs 2–11 | 12–16 vs 2–11 |
+| Decisions with a PLAN line | 119 of 119 (Hackers s1) | — |
+
+The plan costs about 0.55 s per decision and about 2% longer wins, with no lost games, so it stays on. Set `"plan": false` to get the fastest possible decisions.
 
 ### In-game model picker check (#27)
 
@@ -211,7 +238,7 @@ Result on a 1600×900 window (Apple Silicon laptop, Ollama):
 - **Outcome:** qwen3:1.7b won at tick 4898 (4:04 game clock at 2x), 25 kills to 6. An earlier full run also won, at tick 4799.
 - **Thinking panel:** the LLM card fills in during play. While a request is in flight it shows "thinking… 1.2s (≈ 24 ticks of game time)". After each decision it shows the model's text with a typewriter effect, then the tool calls, then running stats ("84 decisions · avg 1119 ms · total think cost …").
 
-The panel shows the model's reply, not streamed reasoning. Lite mode turns thinking off for speed, so no `thinking_partial` events arrive (0 in the run). The text is what the model wrote: usually `USE 1,2`, sometimes a sentence ("The advisor suggests training infantry at barracks 25 and 43, and attacking the enemy hq area… USE 1,2,3"). The tool-call list under it shows what the picks did.
+At the time of this check (before #30), the panel showed the model's reply, not streamed reasoning. Lite mode turns thinking off for speed, so no `thinking_partial` events arrived (0 in the run). Since #30 the reply starts with a PLAN line and streams into the panel. The text is what the model wrote: usually `USE 1,2`, sometimes a sentence ("The advisor suggests training infantry at barracks 25 and 43, and attacking the enemy hq area… USE 1,2,3"). The tool-call list under it shows what the picks did.
 
 Screenshots:
 - [`picker_setup.png`](screens/picker_setup.png)
@@ -267,6 +294,6 @@ I checked both download paths end to end (#11):
 - The model catalog lives at `game/ai/data/model_catalog.json` (the AI lane owns it), not `game/data/`.
 - `AiFactory.create(cfg, player, faction := "")` takes an optional third argument. Without it, controllers learn their faction from `obs.faction`.
 - `ctx.last_results` was added in `game/runner/match_runner.gd` (a minimal AI-lane edit, as requested). It is `[{"cmd": {...}, "result": {"ok", "error"?, "detail"?}}]` for the controller's previous decision. Results for commands not applied yet read `"pending"`. The spec §8 ctx line could mention it.
-- **Request (sim lane):** a multi-unit command is rejected whole when one listed unit died during the think delay (error `dead`). An LLM's unit lists are 50–200 ticks old when applied, so in LLM matches this is the most common rejection. Ignoring dead ids when at least one listed unit is alive would fix it.
+- Resolved (#24, sim lane): multi-unit commands used to be rejected whole when one listed unit had died during the think delay (error `dead`). That was the most common LLM rejection, because an LLM's unit lists are 50–200 ticks old when applied. Now dead or unknown ids are skipped and listed in the result's `"skipped"` (docs/spec.md §5).
 - Observation compaction for prompts happens in this lane (`AiPrompt.compact_obs`). The exact user prompt is recorded in `prompt_meta.user_prompt`.
 - `note` is returned as the first command and `wait` as the last. Both count toward the 12-command cap, matching the runner.

@@ -14,6 +14,8 @@ extends "res://ai/controller.gd"
 ##   advisor (lite only, default true), advisor_pick (default true: the model may answer
 ##   "USE 1,3" to issue numbered advisor suggestions), max_commands (lite default 6, full 12)
 ##   In lite mode thinking defaults off (config think overrides) and max_tokens defaults to 384.
+##   plan (lite, default true): the reply starts with "PLAN: <1-2 sentences>" so spectators see
+##   the strategy; the reply text streams into the thinking panel (thinking_partial).
 
 const _Prompt = preload("res://ai/prompt.gd")
 const _Tools = preload("res://ai/tools.gd")
@@ -33,6 +35,7 @@ var lite := true
 var use_advisor := true
 var advisor_pick := true
 var max_commands := 6
+var plan := true
 var _advice: Dictionary = {}
 
 
@@ -43,6 +46,7 @@ func _init(p_player: int = 0, p_config: Dictionary = {}, p_faction: String = "",
 	lite = String(p_config.get("prompt", "lite")) != "full"
 	use_advisor = lite and bool(p_config.get("advisor", true))
 	advisor_pick = use_advisor and bool(p_config.get("advisor_pick", true))
+	plan = lite and bool(p_config.get("plan", true))
 	max_commands = clampi(int(p_config.get("max_commands", 6 if lite else _Tools.MAX_COMMANDS)), 1, _Tools.MAX_COMMANDS)
 	if lite and client != null and String(client.backend) in ["ollama", "llama_server", "mlx"] \
 			and typeof(client.get("extra")) == TYPE_DICTIONARY:
@@ -59,7 +63,7 @@ func describe() -> String:
 func prompt_meta() -> Dictionary:
 	return {"backend": client.backend if client else "", "model": client.model if client else "",
 		"system_hash": _system_hash, "native_tools": client.native_tools if client else false,
-		"prompt_style": "lite" if lite else "full", "advisor": use_advisor}
+		"prompt_style": "lite" if lite else "full", "advisor": use_advisor, "plan": plan}
 
 
 func prepare() -> Dictionary:
@@ -82,11 +86,11 @@ func build_messages(obs: Dictionary, ctx: Dictionary) -> Array:
 	var user: String
 	if lite:
 		var text_protocol: bool = (not client.native_tools) or client.hybrid_prompt
-		sys = _Prompt.system_prompt_lite(f, client.native_tools, client.hybrid_prompt, max_commands, advisor_pick)
+		sys = _Prompt.system_prompt_lite(f, client.native_tools, client.hybrid_prompt, max_commands, advisor_pick, plan)
 		_advice = _Advisor.advise(obs) if use_advisor else {}
 		if advisor_pick and not _advice.is_empty():
 			_advice["pick"] = true
-		user = _Prompt.user_message_lite(obs, ctx, notes.get_all(), _advice, text_protocol)
+		user = _Prompt.user_message_lite(obs, ctx, notes.get_all(), _advice, text_protocol, plan)
 	else:
 		sys = _Prompt.system_prompt(f, client.native_tools, client.hybrid_prompt)
 		user = _Prompt.user_message(obs, ctx, notes.get_all())
@@ -106,13 +110,24 @@ func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:
 	var attempts := 0
 	var res: Dictionary = {}
 	var messages: Array = []
+	# Reasoning tokens stream as thinking; without them (lite mode) the reply prose streams instead.
+	var streamed := {"thinking": false, "prose": ""}
 	while true:
 		attempts += 1
 		messages = build_messages(obs, ctx)
 		var remaining: int = max_think_ms - (Time.get_ticks_msec() - t0)
 		res = await client.chat(messages, tools, {
 			"max_ms": max(remaining, 1),
-			"on_thinking": func(t: String) -> void: thinking_partial.emit(player, t),
+			"on_thinking": func(t: String) -> void:
+				streamed.thinking = true
+				thinking_partial.emit(player, t),
+			"on_content": func(t: String) -> void:
+				if streamed.thinking:
+					return
+				var pr := _Prompt.stream_prose(t)
+				if pr != "" and pr != streamed.prose:
+					streamed.prose = pr
+					thinking_partial.emit(player, pr),
 			"should_abort": func() -> bool: return _abort_requested,
 		})
 		# Capability mismatch discovered at call time: rebuild prompt and retry once.
@@ -160,7 +175,7 @@ func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:
 		"error": res.get("error", ""), "timed_out": timed_out, "aborted": res.get("aborted", false),
 		"parser": ex.parser, "native_tools": client.native_tools,
 		"content": String(res.get("content", "")).substr(0, 4000),
-		"tool_calls_raw": ex.calls, "rejected": batch.rejected, "dropped": batch.dropped,
+		"tool_calls_raw": ex.calls, "plan": _Prompt.extract_plan(String(res.get("content", ""))), "rejected": batch.rejected, "dropped": batch.dropped,
 		"notes": batch.notes, "repairs": repairs, "first_token_ms": res.get("first_token_ms", -1), "attempts": attempts,
 	}
 	if use_advisor:

@@ -115,5 +115,22 @@ func run(t) -> bool:
 	var up: String = d2.prompt_meta.user_prompt
 	t.check(up.contains("tech to factory") and up.contains("500 ms = 10 ticks"), "rolling notes + last cost in next prompt")
 	t.check(ctl.has_method("cancel"), "controller exposes cancel()")
+
+	# --- Lite PLAN line: required by the prompt, streamed to the panel, recorded in raw.plan
+	m.routes["/api/chat"] = {"type": "application/x-ndjson", "delay_frames": 2, "chunks": [
+		JSON.stringify({"message": {"content": "PLAN: Economy first, then a barracks"}, "done": false}) + "\n",
+		JSON.stringify({"message": {"content": " at 6 workers.\nUSE 1\n<tool_call>{\"name\": \"wait\", \"arguments\": {\"ticks\": 60}}</tool_call>"}, "done": false}) + "\n",
+		JSON.stringify({"message": {"content": ""}, "done": true, "prompt_eval_count": 10, "eval_count": 5}) + "\n"]}
+	var parts: Array = []
+	ctl.thinking_partial.connect(func(_p, txt): parts.append(txt))
+	var d3: Dictionary = await ctl.decide(obs, {"tick": 3200, "time_mode": "fast"})
+	t.check(d3.prompt_meta.system_prompt.contains("PLAN:") and d3.prompt_meta.get("plan", false), "lite system prompt asks for a PLAN line")
+	t.eq(d3.raw.get("plan", ""), "Economy first, then a barracks at 6 workers.", "raw.plan extracted")
+	t.check(String(d3.thinking).begins_with("PLAN: Economy first"), "decision thinking shows the plan: " + String(d3.thinking))
+	t.check(parts.size() >= 2 and String(parts[0]) == "PLAN: Economy first, then a barracks", "plan streamed to the panel in parts: " + str(parts))
+	t.check(not parts.any(func(x): return String(x).contains("tool_call")), "tool-call blocks are not streamed as thinking")
+	var off = Factory.create({"type": "llm", "backend": "ollama", "model": "m", "base_url": m.url(), "plan": false}, 0)
+	var d4: Dictionary = await off.decide(obs, {"tick": 3300, "time_mode": "fast"})
+	t.check(not d4.prompt_meta.system_prompt.contains("PLAN:") and not d4.prompt_meta.get("plan", true), "plan:false keeps the old one-sentence prompt")
 	m.stop()
 	return true
