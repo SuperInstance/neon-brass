@@ -22,7 +22,10 @@ REPO = HARNESS.parent
 FILES = ["halo_export.py", "halo_adapter.py", "tool_schema.py", "common.py", "eval_split.json", "template_parity.py",
          "halo_task/items.py", "halo_task/score.py", "halo_task/eval.py", "halo_task/backend_hf.py",
          "halo_task/backend_openai.py", "halo_task/gemma4_calls.py", "halo_task/tools.json",
-         "grpo_env/branch_client.py", "grpo_env/branch_service.py"]
+         "grpo_env/branch_client.py", "grpo_env/branch_service.py", "grpo_env/build_pool.py", "grpo_env/noise_study.py",
+         "run_batch.py", "sft_mix.py", "cost_report.py",
+         "batches/scripted_teacher_v2.json", "batches/sonnet_main_hackers.json", "batches/sonnet_main_mirror.json",
+         "batches/sonnet_main_suits_vs_ds.json", "batches/eval_items.json", "batches/eval_ingame.json"]
 GAME_PATHS = ["game/project.godot", "game/ai", "game/runner", "game/sim", "game/data"]
 MAX_BYTES = 10 * 1024 * 1024
 
