@@ -107,24 +107,36 @@ void fragment() {
 		vec2 e6 = abs(fract((t + 3.0) / 6.0) - 0.5) * 6.0;
 		cob *= 1.0 - smoothstep(2.75, 2.95, max(e6.x, e6.y) + (grit - 0.5) * 0.3);
 		if (cob > 0.0) {
-			// painted setts, about 5 to a tile (the map holds 7x7). Worn street cobble, not a
-			// studded mat: low contrast, per-sett value / hue drift, the road painting's
-			// streaks carried across, and the detail fades to its mean once a sett is only
-			// a few pixels wide so it cannot shimmer.
-			vec2 cuv = t / 1.4;
-			vec2 cw = fwidth(cuv) * 7.0;                    // setts per pixel
-			float near = 1.0 - smoothstep(0.12, 0.3, max(cw.x, cw.y));
+			// painted setts, about 5 to a tile (the map holds 7x7). An old hand-laid street,
+			// not a repeated tile: the rows bow and drift (low-frequency warp of the lookup),
+			// each sett has its own value / hue, patches are worn flat into grime, a few are
+			// missing down to the road bed, some lie damp, and the grout (which is what draws
+			// a dot grid) is eased once setts get small on screen.
+			vec2 warp = vec2(vnoise(t * 0.45 + 3.1) + 0.5 * vnoise(t * 1.3 + 8.0), vnoise(t.yx * 0.45 + 9.7) + 0.5 * vnoise(t.yx * 1.3 + 2.0)) - 0.75;
+			vec2 cuv = (t + warp * 0.22) / 1.4;
+			vec2 cw = fwidth(t / 1.4) * 7.0;                // setts per pixel (unwarped: stable)
+			float cwm = max(cw.x, cw.y);
+			float near = 1.0 - smoothstep(0.12, 0.3, cwm);  // far: fade to the mean, no shimmer
+			float mid = smoothstep(0.035, 0.085, cwm);      // default zoom: ease the grout
+			float wear = smoothstep(0.42, 0.72, vnoise(t * 0.55 + 31.0) * 0.65 + vnoise(t * 1.7 + 5.0) * 0.35);
+			float gone = smoothstep(0.70, 0.78, vnoise(t * 0.8 + 57.0) * 0.7 + grit * 0.3);
+			float damp = smoothstep(0.5, 0.8, vnoise(t * 0.3 + 71.0));
+			float drift = vnoise(t * 0.22 + 13.0);          // 2..6 tile value / hue drift
 			vec3 cb = detail_mul(cobble_albedo, cuv);
 			float cl = clamp(dot(cb, vec3(0.333)), 0.0, 2.0);
-			cb = mix(vec3(1.0), mix(vec3(cl), cb, 0.5), near);
+			cb = mix(vec3(cl), cb, 0.5);
+			cb = mix(cb, max(cb, vec3(0.9)), max(mid * 0.55, wear * 0.75));   // shallower grout
+			cb = mix(vec3(1.0), cb, near * (1.0 - 0.45 * wear));
 			vec2 sid = floor(cuv * 7.0);
 			float sv = hash(sid + 17.0);
 			float shue = hash(sid * 1.3 + 5.0) - 0.5;
-			vec3 tint = (0.86 + 0.28 * sv) * vec3(1.0 + 0.10 * shue, 1.0, 1.0 - 0.12 * shue);
-			tint = mix(vec3(1.0), tint, near);
-			vec3 sett = mix(base * (0.9 + 0.2 * macro), col, 0.45) * cb * tint * 0.86 * vec3(1.03, 1.0, 0.96);
+			vec3 tint = (0.80 + 0.40 * sv) * vec3(1.0 + 0.12 * shue, 1.0, 1.0 - 0.14 * shue);
+			tint = mix(vec3(1.0), tint, near * (1.0 - 0.6 * wear));
+			vec3 field = (0.82 + 0.36 * drift) * mix(vec3(1.05, 1.0, 0.93), vec3(0.95, 1.0, 1.07), drift) * (1.0 - 0.28 * damp);
+			vec3 sett = mix(base * (0.9 + 0.2 * macro), col, 0.45 + 0.3 * wear) * cb * tint * field * 0.86;
+			cob *= 1.0 - gone;
 			col = mix(col, sett, cob);
-			rough = mix(rough, mix(0.9, 0.55, smoothstep(0.8, 1.3, cl) * near), cob);
+			rough = mix(rough, mix(0.9, 0.55, smoothstep(0.8, 1.3, cl) * near) * (1.0 - 0.35 * damp), cob);
 			nmap = mix(nmap, vec3(0.5, 0.5, 1.0), cob * 0.7);
 		}
 	}
