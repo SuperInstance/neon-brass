@@ -1,7 +1,7 @@
 extends SceneTree
 ## Dev viewer for the faction models (#49): both bases with every building, tanks and a
 ## brass node on the open test map, drawn by the real WorldView (look pass, ink, light map),
-## no fight. The sim is only used to place entities; it never steps.
+## no fight. See nb_motion.gd for moving scenes. The sim is only used to place entities; it never steps.
 ##   godot --resolution 1600x900 --path game -s res://assets/tools/blender/nb_showcase.gd -- \
 ##       --out=/abs/shot.png [--focus=8,8] [--dist=13] [--frame=60] [--look-off=models]
 ##       [--fight]   put an enemy tank in range of each tank pair and run the sim, to check

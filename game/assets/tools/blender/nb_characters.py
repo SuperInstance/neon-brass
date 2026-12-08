@@ -35,6 +35,7 @@ FPS = 24
 # colours
 SKIN = "#d9a47a"
 HAIR = "#4a3426"
+HAT = "#f0b23c"
 CANVAS = "#a8763f"
 CANVAS_D = "#6e4c2c"
 SHIRT = "#ead7a4"
@@ -97,7 +98,8 @@ def tinker():
     m.box((0.1, 0.12, 0.1), (-0.24, 0.9, -0.1), "team", base=True)           # lamp
     m.bone("head")
     m.box((0.24, 0.22, 0.26), (0.01, 0.7, 0), SKIN, base=True, bevel=0.03)
-    m.box((0.25, 0.07, 0.27), (-0.01, 0.89, 0), HAIR, base=True, bevel=0.02)
+    m.box((0.27, 0.035, 0.29), (0.0, 0.89, 0), HAT, base=True)                 # hard hat: brim
+    m.box((0.2, 0.07, 0.22), (-0.01, 0.92, 0), HAT, base=True, bevel=0.03)
     m.box((0.06, 0.08, 0.24), (0.12, 0.79, 0), IRON, base=True)              # goggles
     m.box((0.03, 0.06, 0.2), (0.15, 0.8, 0), "team", base=True)
     for (b, sz) in (("arm.L", -1), ("arm.R", 1)):
@@ -205,35 +207,44 @@ def enforcer():
 
 
 # ---------------------------------------------------------------- clips
+STEP = 42.0   # leg swing each way in the walk, degrees
+
+
+def stride(hip):
+    """Tiles one walk cycle covers: two steps, each the chord of the leg swing."""
+    return round(4.0 * hip * math.sin(math.radians(STEP)), 3)
+
+
 # pose: {bone: (rx, ry, rz) degrees in bone space, optional 4th = (x, y, z) offset}.
 # Bones point up with roll 0, so +z swings a hanging limb forward (+x).
 def worker_clips():
     walk = []
-    for (f, a) in ((1, 1.0), (5, 0.0), (9, -1.0), (13, 0.0), (17, 1.0)):
-        walk.append((f, {"leg.L": (0, 0, 32 * a), "leg.R": (0, 0, -32 * a),
-                         "arm.L": (0, 0, -26 * a), "arm.R": (0, 0, 26 * a),
-                         "torso": (0, 0, 4)}))
-    idle = [(1, {"torso": (0, 0, 0), "head": (0, 0, 0)}),
-            (25, {"torso": (0, 0, 2), "head": (0, 10, 0), "arm.L": (0, 0, 4), "arm.R": (0, 0, -3)}),
-            (49, {"torso": (0, 0, 0), "head": (0, 0, 0)})]
-    work = [(1, {"torso": (0, 0, 8), "arm.R": (0, 0, 115), "arm.L": (0, 0, 20), "head": (0, 0, 8)}),
-            (7, {"torso": (0, 0, 16), "arm.R": (0, 0, 40), "arm.L": (0, 0, 28), "head": (0, 0, 14)}),
-            (13, {"torso": (0, 0, 8), "arm.R": (0, 0, 115), "arm.L": (0, 0, 20), "head": (0, 0, 8)})]
+    for (f, a) in ((0, 1.0), (4, 0.0), (8, -1.0), (12, 0.0), (16, 1.0)):
+        walk.append((f, {"leg.L": (0, 0, STEP * a), "leg.R": (0, 0, -STEP * a),
+                         "arm.L": (0, 0, -30 * a), "arm.R": (0, 0, 30 * a),
+                         "torso": (0, 0, 5, (0, 0.02 * (1 - abs(a)), 0))}))
+    idle = [(0, {"torso": (0, 0, 0), "head": (0, 0, 0)}),
+            (24, {"torso": (0, 0, 2), "head": (0, 10, 0), "arm.L": (0, 0, 4), "arm.R": (0, 0, -3)}),
+            (48, {"torso": (0, 0, 0), "head": (0, 0, 0)})]
+    work = [(0, {"torso": (0, 0, 8), "arm.R": (0, 0, 115), "arm.L": (0, 0, 20), "head": (0, 0, 8)}),
+            (6, {"torso": (0, 0, 16), "arm.R": (0, 0, 40), "arm.L": (0, 0, 28), "head": (0, 0, 14)}),
+            (12, {"torso": (0, 0, 8), "arm.R": (0, 0, 115), "arm.L": (0, 0, 20), "head": (0, 0, 8)})]
     return {"idle": idle, "walk": walk, "work": work}
 
 
 def infantry_clips():
     walk = []
-    for (f, a) in ((1, 1.0), (5, 0.0), (9, -1.0), (13, 0.0), (17, 1.0)):
-        walk.append((f, {"leg.L": (0, 0, 30 * a), "leg.R": (0, 0, -30 * a),
-                         "torso": (0, 4 * a, 3), "head": (0, -4 * a, 0)}))
-    idle = [(1, {"torso": (0, 0, 0), "head": (0, 0, 0)}),
-            (25, {"torso": (0, 3, 1), "head": (0, -14, 0)}),
-            (49, {"torso": (0, 0, 0), "head": (0, 0, 0)})]
-    shoot = [(1, {"torso": (0, 0, 0)}),
-             (3, {"torso": (0, 0, -7, (-0.04, 0, 0)), "head": (0, 0, 4)}),
-             (7, {"torso": (0, 0, 0)}),
-             (11, {"torso": (0, 0, 0)})]
+    for (f, a) in ((0, 1.0), (4, 0.0), (8, -1.0), (12, 0.0), (16, 1.0)):
+        walk.append((f, {"leg.L": (0, 0, STEP * a), "leg.R": (0, 0, -STEP * a),
+                         "torso": (0, 5 * a, 4, (0, 0.02 * (1 - abs(a)), 0)), "head": (0, -5 * a, 0)}))
+    idle = [(0, {"torso": (0, 0, 0), "head": (0, 0, 0)}),
+            (24, {"torso": (0, 3, 1), "head": (0, -14, 0)}),
+            (48, {"torso": (0, 0, 0), "head": (0, 0, 0)})]
+    # one shot: kick back, settle (plays once per shot, see `shot_clip` in the manifest)
+    shoot = [(0, {"torso": (0, 0, 0)}),
+             (2, {"torso": (0, 0, -12, (-0.07, 0, 0)), "head": (0, 0, 6)}),
+             (7, {"torso": (0, 0, 2)}),
+             (10, {"torso": (0, 0, 0)})]
     return {"idle": idle, "walk": walk, "shoot": shoot}
 
 
@@ -316,7 +327,7 @@ def build(m, sheet=False):
         mod.object = rig
 
     ad = rig.animation_data_create()
-    last = 1
+    last = 0
     for pb in rig.pose.bones:
         pb.rotation_mode = "XYZ"
     for name, keys in m.clips.items():
@@ -336,7 +347,7 @@ def build(m, sheet=False):
         ad.action = None
         track = ad.nla_tracks.new()
         track.name = name
-        strip = track.strips.new(name, 1, act)
+        strip = track.strips.new(name, 0, act)
         if slot is not None and hasattr(strip, "action_slot"):
             try:
                 strip.action_slot = slot
@@ -345,7 +356,7 @@ def build(m, sheet=False):
     for pb in rig.pose.bones:
         pb.rotation_euler = (0, 0, 0)
         pb.location = (0, 0, 0)
-    scene.frame_start = 1
+    scene.frame_start = 0
     scene.frame_end = last
     return rig
 
@@ -382,6 +393,7 @@ def main():
         st = m.stats()
         st["height"] = round(st["max"][1] - st["min"][1], 4)
         st["clips"] = sorted(m.clips)
+        st["stride"] = stride(m.joints["torso"][1])
         st["materials"] = ["paint", "team"]
         stats[name] = st
         build(m)

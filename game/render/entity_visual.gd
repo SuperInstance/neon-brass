@@ -37,6 +37,12 @@ var _clips := {}                # role -> animation name
 static var _rim_cache := {}     # manifest `rim` variants of the team rim material
 static var _rigid_anim := RenderingServer.get_current_rendering_method() == "gl_compatibility"
 var _glow_surfs: Array = []     # [[MeshInstance3D, surface, glow material]] team/emit model surfaces
+var _stride := 0.0              # tiles covered by one walk-clip cycle (manifest), 0 = fixed rate
+var _shot_clip := false         # the attack clip is one shot's recoil, restarted by on_fire
+var _legs: Array = []           # walker leg nodes (manifest `legs`), swung in code while moving
+var _leg_spec := {}
+var _leg_phase := 0.0
+var _leg_amp := 0.0
 var _muzzle: Variant = null     # Vector3 in _turret space (model "Muzzle" marker), else null
 
 ## Carried brass: an orange crate on top of the pack, energy ~1 so it reads as orange, not white.
@@ -137,6 +143,8 @@ func interpolate(alpha: float, delta: float, target_pos: Variant) -> void:
 				elif st == "gathering" and not moving and int(data.get("carrying", 0)) == 0:
 					nod = sin(_t * 6.0) * 0.12            # mining
 				_body.rotation.z = nod
+		if not _legs.is_empty():
+			_walk_legs(delta)
 		if _turret and target_pos is Vector3:
 			var d: Vector3 = target_pos - global_position
 			if d.length() > 0.1:
@@ -156,8 +164,28 @@ func _process(delta: float) -> void:
 	if _spin and not last_known:
 		_spin.rotation.y += delta * 0.8
 
+## Code-driven walk of a rigid-legged unit: the legs swing in opposite phase about their hips
+## at a rate set by the real speed (capped), and settle when it stops.
+func _walk_legs(delta: float) -> void:
+	var speed := _prev.distance_to(_cur) * Sim.TICKS_PER_SEC
+	var moving := speed > 0.05
+	var rate := minf(speed / maxf(float(_leg_spec.get("stride", 1.0)), 0.01), float(_leg_spec.get("max_rate", 2.4)))
+	_leg_amp = move_toward(_leg_amp, 1.0 if moving else 0.0, delta * 6.0)
+	if moving:
+		_leg_phase = fmod(_leg_phase + rate * TAU * delta, TAU)
+	var a := deg_to_rad(float(_leg_spec.get("swing", 25.0))) * _leg_amp
+	for i in _legs.size():
+		var leg: Node3D = _legs[i]
+		leg.rotation.z = sin(_leg_phase + PI * i) * a
+	if _body:
+		_body.position.y = absf(cos(_leg_phase)) * 0.035 * _leg_amp
+
 func on_fire() -> void:
 	_recoil = 1.0
+	if _anim and _shot_clip and _clips.has("attack"):
+		_anim.stop()
+		_anim.speed_scale = 1.0
+		_anim.play(_clips.attack)
 
 func muzzle_world() -> Vector3:
 	match type:
@@ -382,6 +410,12 @@ func _build_unit_model() -> bool:
 			_turret.add_child(tm)
 			_glow_surfs.append_array(Models.paint(tm, e, _team))
 		height = maxf(height, _turret.position.y + float(t.get("height", 0.3)) * h)
+	if e.get("legs") is Dictionary:
+		_leg_spec = e.legs
+		for ln in _leg_spec.get("nodes", []):
+			var leg := m.find_child(str(ln), true, false) as Node3D
+			if leg:
+				_legs.append(leg)
 	if e.get("hand") is Dictionary:
 		_hold(m, e.hand)
 	var aps := m.find_children("*", "AnimationPlayer", true, false)
@@ -391,7 +425,10 @@ func _build_unit_model() -> bool:
 			var nm := str(e.anims[role])
 			if _anim.has_animation(nm):
 				_clips[role] = nm
-				_anim.get_animation(nm).loop_mode = Animation.LOOP_LINEAR
+				var once: bool = str(role) == "attack" and bool(e.get("shot_clip", false))
+				_anim.get_animation(nm).loop_mode = Animation.LOOP_NONE if once else Animation.LOOP_LINEAR
+		_stride = float(e.get("stride", 0.0))
+		_shot_clip = bool(e.get("shot_clip", false))
 		if _clips.has("idle"):
 			_anim.play(_clips.idle)
 			_anim.seek(fmod(id * 0.37, _anim.current_animation_length))   # not in lockstep
@@ -474,8 +511,16 @@ func _animate(st: String) -> void:
 	elif st == "attacking" and _clips.has("attack"):
 		role = "attack"
 	var clip: String = _clips.get(role, _clips.get("idle", ""))
-	if clip != "" and _anim.current_animation != clip:
+	# a one-shot clip that has ended keeps its last pose: compare with the assigned clip
+	var now := _anim.assigned_animation if role == "attack" and _shot_clip else _anim.current_animation
+	if clip != "" and now != clip:
 		_anim.play(clip, 0.15)
+	if role == "move" and _stride > 0.0:
+		# step rate follows the real speed (tiles/s over tiles per cycle), so feet do not slide
+		var speed := _prev.distance_to(_cur) * Sim.TICKS_PER_SEC
+		_anim.speed_scale = clampf(speed / _stride * _anim.current_animation_length, 0.5, 2.2)
+	elif not (role == "attack" and _shot_clip):
+		_anim.speed_scale = 1.0
 
 ## Building from a manifest model + optional parts, on the procedural plinth with team trim.
 func _build_building_model() -> bool:

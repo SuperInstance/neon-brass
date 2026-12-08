@@ -280,7 +280,8 @@ def factory_hackers():
 
 
 def tank_hackers():
-    """Rattletrap: a boiler on two legs with a dish emitter. Hull = legs, Turret = boiler."""
+    """Rattletrap: a boiler on two legs with a dish emitter. Hull = hips, LegL / LegR pivot
+    at the hip (swung in code while it walks), Turret = boiler."""
     m = Model("tank_hackers", PALETTE)
     m.parts[0].name = "Hull"
     hip_y = 0.5
@@ -289,13 +290,14 @@ def tank_hackers():
     for sz in (-1, 1):
         z = sz * 0.34
         hip = Vector((0.0, hip_y - 0.06, z))
+        m.part("LegL" if sz < 0 else "LegR", hip)
         knee = Vector((-0.2, 0.3, z))
         ankle = Vector((0.06, 0.08, z))
         m.strut(hip, knee, 0.13, "copper", w2=0.16)
         m.strut(knee, ankle, 0.1, "iron", w2=0.12)
         m.cyl(0.08, 0.2, (knee.x, knee.y, z - 0.1), "iron", seg=6, rot=(90, 0, 0))
         m.box((0.42, 0.08, 0.24), (0.1, 0, z), "iron", base=True, bevel=0.02)
-        m.box((0.2, 0.07, 0.26), (0.22, 0.05, z), "teampaint", base=True)       # toe cap
+        m.box((0.13, 0.07, 0.26), (0.255, 0.05, z), "teampaint", base=True)       # toe cap
         m.box((0.16, 0.05, 0.19), (-0.2, 0.36, z), "teampaint", base=True)      # knee pad, seen from above
     m.part("Turret", (0, hip_y + 0.08, 0))
     ty = hip_y + 0.08
@@ -305,7 +307,7 @@ def tank_hackers():
     m.cyl(r + 0.02, 0.05, (0, ty + 0.27, 0), "rust", seg=10)
     # team paint: a band round the boiler and a painted crown on the dome
     m.cyl(r + 0.012, 0.1, (0, ty + 0.0, 0), "teampaint", seg=10)
-    m.cyl(0.235, 0.085, (0, ty + 0.3 + 0.165, 0), "teampaint", r2=0.12, seg=10)
+    m.cyl(0.18, 0.06, (0, ty + 0.3 + 0.195, 0), "teampaint", r2=0.11, seg=10)
     m.cyl(0.07, 0.08, (0, ty + 0.3 + r * 0.8 - 0.02, 0), "rust", seg=6)
     # dish emitter facing +x
     m.cyl(0.09, 0.14, (r - 0.06, ty + 0.2, 0), "rust", seg=6, rot=(0, 0, -90))

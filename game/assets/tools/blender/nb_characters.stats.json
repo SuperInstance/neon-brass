@@ -24,6 +24,7 @@
   "parts": {
    "infantry_hackers": 346
   },
+  "stride": 1.124,
   "tris": 346
  },
  "infantry_suits": {
@@ -51,6 +52,7 @@
   "parts": {
    "infantry_suits": 396
   },
+  "stride": 1.124,
   "tris": 396
  },
  "worker_hackers": {
@@ -76,9 +78,10 @@
    -0.275
   ],
   "parts": {
-   "worker_hackers": 396
+   "worker_hackers": 408
   },
-  "tris": 396
+  "stride": 0.91,
+  "tris": 408
  },
  "worker_suits": {
   "clips": [
@@ -105,6 +108,7 @@
   "parts": {
    "worker_suits": 694
   },
+  "stride": 0.91,
   "tris": 694
  }
 }

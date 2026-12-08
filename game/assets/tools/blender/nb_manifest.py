@@ -47,15 +47,16 @@ ENTRIES = {
         "note": "Brass ore: dark boulders, brass seams, glowing crystal clusters."}),
     "model.unit.tank.hackers": ("tank_hackers", {
         "footprint": 1.6, "team_energy": 0.9, "team": ["team"], "team_glow": TEAM_PAINT, "turret": {"node": "Turret"},
+        "legs": {"nodes": ["LegL", "LegR"], "swing": 26, "stride": 0.77, "max_rate": 2.4},
         "note": "Rattletrap: boiler walker with a dish emitter. Hull + Turret nodes, faces +X."}),
     "model.unit.tank.suits": ("tank_suits", {
         "footprint": 1.9, "team_energy": 0.9, "team": ["team"], "team_glow": TEAM_PAINT, "turret": {"node": "Turret"},
         "note": "Brassback: brass tracked tank, twin guns. Hull + Turret nodes, faces +X."}),
     "model.unit.worker.hackers": ("worker_hackers", {
-        "team": ["team"], "team_energy": 1.1, "vertex_color": ["paint"], "rim": HACKER_RIM, "anims": WORKER, "carry": [-0.22, 0.95, 0],
+        "team": ["team"], "team_energy": 1.1, "vertex_color": ["paint"], "rim": HACKER_RIM, "anims": WORKER, "carry": [-0.42, 0.5, 0],
         "note": "Tinker: overalls, goggles, brass pack with a team lamp, wrench. Faces +X."}),
     "model.unit.worker.suits": ("worker_suits", {
-        "team": ["team"], "team_energy": 1.1, "vertex_color": ["paint"], "anims": WORKER, "carry": [-0.22, 0.95, 0],
+        "team": ["team"], "team_energy": 1.1, "vertex_color": ["paint"], "anims": WORKER, "carry": [-0.36, 0.5, 0],
         "note": "Clerk-Unit: black office robot, brass mask and gears, toolbox. Faces +X."}),
     "model.unit.infantry.hackers": ("infantry_hackers", {
         "team": ["team"], "team_energy": 1.1, "vertex_color": ["paint"], "rim": HACKER_RIM, "anims": SOLDIER,
@@ -91,6 +92,10 @@ def main():
             e["height"] = st["height"]
         for k, v in extra.items():
             e[k] = v
+        if "stride" in st:
+            e["stride"] = st["stride"]
+            if "shoot" in st["clips"]:
+                e["shot_clip"] = True
         e["legacy"] = legacy
         indent = line[:len(line) - len(line.lstrip())]
         lines[i] = "%s%s: %s%s" % (indent, json.dumps(key), json.dumps(e), "," if comma else "")

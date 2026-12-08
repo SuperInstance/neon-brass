@@ -18,11 +18,17 @@ extends RefCounted
 ##   parts        [{path, pos: [x, y, z] in footprint units, yaw, size (fraction of footprint)}]
 ##   rim          {intensity, power, base} team rim light on a unit (default 0.4, 3.4, look base)
 ##   anims        {idle, move, work, attack: animation names} (skinned characters)
+##   stride       tiles covered by one cycle of the `move` clip: its speed then follows the
+##                unit's real speed (no foot sliding)
+##   shot_clip    true = the `attack` clip is one shot's recoil: it plays once per shot fired
 ##   carry        [x, y, z] carried-brass crate, as fractions of the unit height
 ##   hand         {path, bone, pos, rot, size} prop held in a bone (infantry weapon)
 ##   turret       {path, pos: [x, y, z] in height units, yaw, size} rotating tank turret, or
 ##                {node} = a named node of the unit's own scene that becomes the turret
 ##                (pivots about that node's origin; a "Muzzle" marker node sets the barrel tip)
+##   legs         {nodes: [names], swing: degrees, stride: tiles per cycle, max_rate: cycles/s}
+##                rigid leg nodes of a walker, swung about their own origins (the hips) in
+##                code while the unit moves
 ##   center       false = keep the model's own origin (models authored about their footprint
 ##                centre with the base at y = 0); default true recentres on the bounds
 ##   height       (buildings) visual height for the health bar and baked shadow, if the
