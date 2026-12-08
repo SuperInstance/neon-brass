@@ -150,9 +150,10 @@ const LITE_TACTICS := {
 		"Compare armies by brass value, not unit count: one Enforcer (105 hp, armour 1) beats about two Cutouts, and its armour cuts each Cutout hit from 6 to 5 damage.",
 		"Hackers attack early with 12-18 Cutouts and hijack workers. Build a 2nd barracks right after the first, keep the army at home near your workers, and beat their first wave there, where reinforcements arrive.",
 		"Attack: after you beat a wave, or when your army is worth clearly more brass than the enemy army you have seen, attack_move all army units together to the enemy hq. Add Brassbacks from a factory for the push.",
+		# Suits only: with this line the Hackers prompt lost 10 of 15 games vs scripted hard (5 of 6 won without it).
+		"move ignores enemies, so units on a move order die without shooting back. Fight with attack_move; to fall back, attack_move toward your hq.",
 	],
 }
-const RETREAT_RULE := "move ignores enemies, so units on a move order die without shooting back. Fight with attack_move; to fall back, attack_move toward your hq."
 
 static func system_prompt_lite(faction: String, native_tools: bool, text_protocol: bool, max_cmds: int, pick: bool = false, plan: bool = false) -> String:
 	var f := faction if faction in ["hackers", "suits"] else "hackers"
@@ -168,7 +169,6 @@ static func system_prompt_lite(faction: String, native_tools: bool, text_protoco
 	lines.append("- Defend: if enemy fighters are near your base, attack_move all army units onto them.")
 	for t in LITE_TACTICS.get(f, LITE_TACTICS.hackers):
 		lines.append("- " + t)
-	lines.append("- " + RETREAT_RULE)
 	lines.append("- " + THINK_TIME_RULE + " Your units idle while you think, so answer fast.")
 	lines.append("")
 	lines.append("EACH TURN")
