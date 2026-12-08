@@ -85,8 +85,14 @@ func chat(messages: Array, tools: Array, opts: Dictionary = {}) -> Dictionary:
 		payload["reasoning_effort"] = extra.reasoning_effort
 	if backend == "llama_server":
 		payload["reasoning_format"] = String(extra.get("reasoning_format", "auto"))
+	var ctk: Dictionary = {}
 	if backend in ["llama_server", "mlx"] and extra.get("think", null) == false:
-		payload["chat_template_kwargs"] = {"enable_thinking": false}
+		ctk["enable_thinking"] = false
+	# Any server: chat_template_kwargs from the config (e.g. {"thinking": false} for DeepSeek on a hosted API).
+	if typeof(extra.get("chat_template_kwargs")) == TYPE_DICTIONARY:
+		ctk.merge(extra.chat_template_kwargs, true)
+	if not ctk.is_empty():
+		payload["chat_template_kwargs"] = ctk
 	var st := {"thinking": "", "content": "", "usage": {}, "sse": false}
 	var acc: Dictionary = {}  # tool call index -> {name, args}
 	var on_thinking: Callable = opts.get("on_thinking", Callable())
@@ -187,5 +193,10 @@ func chat(messages: Array, tools: Array, opts: Dictionary = {}) -> Dictionary:
 		estimated = true
 	res.tokens = {"prompt": int(u.get("prompt_tokens", 0)), "completion": int(u.get("completion_tokens", 0)),
 		"reasoning": reasoning, "reasoning_estimated": estimated}
+	# prompt_tokens includes cached ones here; report them apart, as the Anthropic client does.
+	var pdet: Variant = u.get("prompt_tokens_details", null)
+	if typeof(pdet) == TYPE_DICTIONARY and int(pdet.get("cached_tokens", 0) if pdet.get("cached_tokens") != null else 0) > 0:
+		res.tokens["cache_read"] = int(pdet.cached_tokens)
+		res.tokens.prompt = maxi(0, int(res.tokens.prompt) - int(pdet.cached_tokens))
 	res.native_tools = native_tools
 	return res

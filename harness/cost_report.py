@@ -28,6 +28,13 @@ PRICES = {
     "claude-opus-5-5": (4.00, 20.00, 0.20, 5.00),
     "claude-haiku-5-5": (0.10, 0.50, 0.01, 0.125),
     "claude-fable-5-2": (8.00, 40.00, 0.20, 10.00),
+    # Nebius Token Factory (third-party read of its public price list, 2026-11-16; no cache-write charge)
+    "deepseek-ai/DeepSeek-V4.1-Flash-1017-fast": (0.60, 2.40, 0.012, 0.0),
+    "deepseek-ai/DeepSeek-V4.1-Flash-1017": (0.30, 1.20, 0.006, 0.0),
+    "deepseek-ai/DeepSeek-V4-Pro-0813": (1.32, 3.96, 0.04, 0.0),
+    "zai-org/GLM-5.4": (1.40, 4.40, 0.26, 0.0),
+    "openai/gpt-oss-120b": (0.15, 0.60, 0.10, 0.0),
+    "Qwen/Qwen3.8-27B": (0.45, 3.00, 0.10, 0.0),
 }
 
 

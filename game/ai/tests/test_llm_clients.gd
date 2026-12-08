@@ -58,6 +58,18 @@ func run(t) -> bool:
 	t.eq(r.tool_calls[0].arguments, {"units": [30.0, 31.0], "x": 22.0, "y": 19.0}, "openai streamed argument deltas joined")
 	t.eq(r.tokens, {"prompt": 900, "completion": 70, "reasoning": 12, "reasoning_estimated": false}, "openai usage incl. reasoning tokens")
 	t.check(m.requests.back().path == "/v1/chat/completions", "base_url without /v1 gets /v1")
+	var rc = OpenAI.new({"backend": "remote_api", "base_url": m.url() + "/v1", "model": "x",
+		"chat_template_kwargs": {"thinking": false}, "reasoning_effort": "low"})
+	await rc.chat(MSGS, Tools.openai_tools(), {"max_ms": 5000})
+	var rbody: Dictionary = JSON.parse_string(m.requests.back().body)
+	t.eq(rbody.get("chat_template_kwargs"), {"thinking": false}, "config chat_template_kwargs reach a remote server")
+	t.eq(rbody.get("reasoning_effort"), "low", "config reasoning_effort passes through")
+	m.routes["/v1/chat/completions"] = {"type": "text/event-stream", "chunks": [
+		_sse({"choices": [{"delta": {"content": "ok"}}]}),
+		_sse({"choices": [], "usage": {"prompt_tokens": 1000, "completion_tokens": 5, "prompt_tokens_details": {"cached_tokens": 800}}}),
+		"data: [DONE]\n\n"]}
+	var cr: Dictionary = await rc.chat(MSGS, [], {"max_ms": 5000})
+	t.eq([cr.tokens.prompt, cr.tokens.get("cache_read", -1)], [200, 800], "cached prompt tokens reported apart")
 
 	# --- OpenAI-compatible: server rejects tools -> tools_unsupported
 	m.routes["/v1/chat/completions"] = {"status": 400, "chunks": ["{\"error\": \"tools param requires --jinja flag\"}"]}
