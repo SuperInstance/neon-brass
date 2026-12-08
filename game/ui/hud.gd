@@ -222,14 +222,15 @@ func set_selection(info: Dictionary) -> void:
 		hpb.value = int(info.get("hp", 0))
 		hpb.show_percentage = false
 		hpb.custom_minimum_size = Vector2(300, 10)
+		hpb.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 		var fill := StyleBoxFlat.new()
 		fill.bg_color = Color(0.3, 1.0, 0.45) if hpb.value > hpb.max_value * 0.5 else (Color(1, 0.8, 0.2) if hpb.value > hpb.max_value * 0.25 else Color(1, 0.25, 0.25))
 		hpb.add_theme_stylebox_override("fill", fill)
 		hpb.add_theme_stylebox_override("background", UiTheme.box(Color(0.1, 0.1, 0.12), Color(0, 0, 0), 0, 2, 0))
 		_sel_box.add_child(hpb)
 		_sel_box.add_child(UiTheme.label("HP %d / %d" % [int(info.hp), int(info.max_hp)], 12, Art.TEXT_DIM))
-	for l in info.get("lines", []):
-		_sel_box.add_child(UiTheme.label(str(l), 13, Art.TEXT))
+	for l in info.get("lines", []):   # String, or {text, color} (plain-language state)
+		_sel_box.add_child(UiTheme.label(str(l.text), 13, l.color) if l is Dictionary else UiTheme.label(str(l), 13, Art.TEXT))
 	var q: Array = info.get("queue", [])
 	if not q.is_empty():
 		var qh := HBoxContainer.new()
@@ -288,7 +289,7 @@ func toggle_thinking() -> void:
 func _build_alerts() -> void:
 	_alerts = VBoxContainer.new()
 	_alerts.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	_alerts.offset_top = 52
+	_alerts.offset_top = 124   # below the per-player goal chips (GoalStrip)
 	_alerts.offset_left = -300
 	_alerts.offset_right = 300
 	_alerts.alignment = BoxContainer.ALIGNMENT_BEGIN
@@ -325,7 +326,7 @@ func _build_overlays() -> void:
 	_paused_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_paused_label.visible = false
 	root.add_child(_paused_label)
-	_help = _center_panel(640, 430)
+	_help = _center_panel(640, 560)
 	var hv := VBoxContainer.new()
 	hv.add_theme_constant_override("separation", 8)
 	_help.add_child(hv)
@@ -335,6 +336,7 @@ func _build_overlays() -> void:
 	hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	hh.add_child(hint)
 	hv.add_child(hh)
+	hv.add_child(ObjectiveCard.legend_box(false, 13))
 	var grid := GridContainer.new()
 	grid.columns = 4
 	grid.add_theme_constant_override("h_separation", 14)

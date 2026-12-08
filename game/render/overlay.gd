@@ -59,16 +59,7 @@ func _draw_inner() -> void:
 			col = Art.team_color(v.owner_id).lightened(0.2)
 		draw_rect(r.grow(1), Color(0, 0, 0, 0.7))
 		draw_rect(Rect2(r.position, Vector2(w * f, h)), col)
-		if v.kind == "building" and prog < 1.0:
-			var pr := Rect2(r.position + Vector2(0, h + 2), Vector2(w, h))
-			draw_rect(pr.grow(1), Color(0, 0, 0, 0.85))
-			draw_rect(Rect2(pr.position, Vector2(w * prog, h)), Art.AMBER)
-		elif v.kind == "building":
-			var q: Array = v.data.get("queue", [])
-			if not q.is_empty() and q[0] is Dictionary and q[0].has("left_ticks"):
-				pass
-		if v.kind == "unit" and int(v.data.get("carrying", 0)) > 0:
-			draw_circle(r.position + Vector2(w + 5, h * 0.5), 2.5 * zoom, Art.AMBER)
+		# construction %, training queue and carried brass: IntentOverlay (always on)
 	# rally lines for selected own buildings
 	for id in selection:
 		var v: EntityVisual = world.visuals.get(id)
