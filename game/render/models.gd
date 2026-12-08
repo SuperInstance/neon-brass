@@ -163,6 +163,106 @@ static func mesh_of(p: String) -> Array:
 	_mesh_cache[p] = out
 	return out
 
+## Replace rigidly-weighted skinned meshes under `n` (Kenney Mini Characters: every vertex on
+## one bone) by per-bone static meshes riding BoneAttachment3Ds. Used on GL Compatibility,
+## which re-skins each animated character with transform feedback every frame (~0.4 ms each
+## on Apple GL); rigid parts only move nodes. Meshes with blended weights are left skinned.
+static var _rigid_cache := {}
+
+static func rigidify(n: Node3D) -> void:
+	for c in n.find_children("*", "MeshInstance3D", true, false):
+		var mi: MeshInstance3D = c
+		if mi.skin == null or mi.mesh == null or mi.mesh.get_surface_count() != 1:
+			continue
+		var sk := mi.get_node_or_null(mi.skeleton) as Skeleton3D
+		if sk == null:
+			continue
+		var parts := _rigid_parts(mi.mesh, mi.skin, sk)
+		if parts.is_empty():
+			continue
+		var mat := mi.get_surface_override_material(0)
+		for bp in parts:
+			var ba := BoneAttachment3D.new()
+			ba.bone_name = sk.get_bone_name(int(bp[0]))
+			sk.add_child(ba)
+			var pm := MeshInstance3D.new()
+			pm.name = "%s_%s" % [mi.name, ba.bone_name]
+			pm.mesh = bp[1]
+			if mat:
+				pm.set_surface_override_material(0, mat)
+			ba.add_child(pm)
+		mi.get_parent().remove_child(mi)
+		mi.free()
+
+## [[bone index, ArrayMesh in bone space], ...], cached per mesh; [] if any vertex is blended.
+static func _rigid_parts(mesh: Mesh, skin: Skin, sk: Skeleton3D) -> Array:
+	var key := mesh.get_instance_id()
+	if _rigid_cache.has(key):
+		return _rigid_cache[key]
+	var out: Array = []
+	_rigid_cache[key] = out
+	var a := mesh.surface_get_arrays(0)
+	var verts: PackedVector3Array = a[Mesh.ARRAY_VERTEX]
+	var norms: PackedVector3Array = a[Mesh.ARRAY_NORMAL]
+	var uvs: PackedVector2Array = a[Mesh.ARRAY_TEX_UV] if a[Mesh.ARRAY_TEX_UV] != null else PackedVector2Array()
+	var bones: PackedInt32Array = a[Mesh.ARRAY_BONES]
+	var weights: PackedFloat32Array = a[Mesh.ARRAY_WEIGHTS]
+	var idx: PackedInt32Array = a[Mesh.ARRAY_INDEX] if a[Mesh.ARRAY_INDEX] != null else PackedInt32Array()
+	var nv := verts.size()
+	if nv == 0 or bones.size() < nv or idx.is_empty():
+		return out
+	var k := bones.size() / nv
+	for i in nv:
+		if weights[i * k] < 0.999:
+			return out
+	# skin bind -> skeleton bone and bind pose
+	var bind_bone := {}
+	var bind_pose := {}
+	for b in skin.get_bind_count():
+		var bone := skin.get_bind_bone(b)
+		if bone < 0:
+			bone = sk.find_bone(skin.get_bind_name(b))
+		bind_bone[b] = bone
+		bind_pose[b] = skin.get_bind_pose(b)
+	var groups := {}   # bind -> PackedInt32Array of triangle-corner indices
+	for t in range(0, idx.size(), 3):
+		var b := bones[idx[t] * k]
+		if not groups.has(b):
+			groups[b] = PackedInt32Array()
+		groups[b].append_array([idx[t], idx[t + 1], idx[t + 2]])
+	var src_mat := mesh.surface_get_material(0)
+	for b in groups:
+		if int(bind_bone.get(b, -1)) < 0:
+			out.clear()
+			return out
+		var xf: Transform3D = bind_pose[b]
+		var nb := xf.basis.inverse().transposed()
+		var remap := {}
+		var pv := PackedVector3Array()
+		var pn := PackedVector3Array()
+		var pu := PackedVector2Array()
+		var pi := PackedInt32Array()
+		for v in groups[b]:
+			if not remap.has(v):
+				remap[v] = pv.size()
+				pv.append(xf * verts[v])
+				pn.append((nb * norms[v]).normalized() if norms.size() == nv else Vector3.UP)
+				if uvs.size() == nv:
+					pu.append(uvs[v])
+			pi.append(remap[v])
+		var arr := []
+		arr.resize(Mesh.ARRAY_MAX)
+		arr[Mesh.ARRAY_VERTEX] = pv
+		arr[Mesh.ARRAY_NORMAL] = pn
+		if pu.size() == pv.size():
+			arr[Mesh.ARRAY_TEX_UV] = pu
+		arr[Mesh.ARRAY_INDEX] = pi
+		var am := ArrayMesh.new()
+		am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+		am.surface_set_material(0, src_mat)
+		out.append([int(bind_bone[b]), am])
+	return out
+
 static func v3(a: Variant, fallback := Vector3.ZERO) -> Vector3:
 	if a is Array and a.size() >= 3:
 		return Vector3(float(a[0]), float(a[1]), float(a[2]))

@@ -32,6 +32,9 @@ var _dim_mat: StandardMaterial3D
 var _lit := true                # building glow parts on (off while under construction / remembered)
 var _anim: AnimationPlayer      # skinned model (units): idle / move / work / attack clips
 var _clips := {}                # role -> animation name
+## GL Compatibility re-skins every animated character each frame (transform feedback, ~0.4 ms
+## per character on Apple GL): there the rigid Mini Characters become per-bone static parts.
+static var _rigid_anim := RenderingServer.get_current_rendering_method() == "gl_compatibility"
 var _glow_surfs: Array = []     # [[MeshInstance3D, surface, glow material]] team/emit model surfaces
 
 ## Carried brass: an orange crate on top of the pack, energy ~1 so it reads as orange, not white.
@@ -330,6 +333,8 @@ func _build_unit_model() -> bool:
 	var m := Models.placed(str(e.path), h, 0.0, float(e.get("yaw", 0.0)))
 	if m == null:
 		return false
+	if _rigid_anim:
+		Models.rigidify(m)
 	_body = Node3D.new()
 	_model_root.add_child(_body)
 	_body.add_child(m)

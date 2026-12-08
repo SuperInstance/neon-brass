@@ -47,6 +47,7 @@ The validator prints one JSON line and exits 0 when every path loads and every `
 - Manifest ids: `model.unit.<type>.<faction>`, `model.building.<type>.<faction>`, `model.resource.brass_node`, and the city pools `model.city.mid|industrial|tower|low`. Field reference (height/fit, yaw, recolor, team, team_glow, emit, parts, anims, hand, turret, carry, vents, windows) is at the top of `game/render/models.gd`.
 - `EntityVisual` uses the model when its id resolves and falls back to the procedural primitives otherwise (missing file, or `Models.enabled = false`). `WorldView` fills each city block with kit buildings per 2-3 tile lot using its own seeded RNG, so the shared `_rng` layout (signs, lights, skyline) is unchanged; no kit → the old box towers.
 - Team colour: Space Kit `metalRed` surfaces become the owner's team colour; `recolor` gives Hackers copper and Suits steel. City Kit meshes use `render/kit/kit_night.gdshader` (fog aware, lit windows) and a see-through twin for the tower fade.
+- Perf: Mini Characters are rigidly weighted, so on GL Compatibility (which re-skins every animated mesh each frame and dropped the `--perf` stress run to ~16 fps) `Models.rigidify` turns them into per-bone static parts on `BoneAttachment3D`s; Mobile/Forward+ keep GPU skinning. Small model parts cast no shadow.
 
 ## Gaps / caveats
 
