@@ -22,6 +22,28 @@ DEFAULT_ENDPOINTS = {
     "openai_compat": "http://127.0.0.1:8000",
 }
 LLM_TYPES = ("llm", "remote_api")
+EVAL_SPLIT = Path(__file__).resolve().parent / "eval_split.json"
+# Where the game looks for local GGUF files (model_catalog.gd LOCAL_DIR); NB_MODELS_LOCAL overrides.
+GODOT_LOCAL_MODELS = Path.home() / "Library/Application Support/Godot/app_userdata/Neon Brass/models/local"
+
+
+def eval_seed_range() -> tuple[int, int]:
+    """Inclusive (start, end) of the seeds reserved for evaluation (eval_split.json)."""
+    spec = json.loads(EVAL_SPLIT.read_text())["eval_seeds"]
+    return int(spec["start"]), int(spec["end"])
+
+
+def is_eval_seed(seed: int) -> bool:
+    lo, hi = eval_seed_range()
+    return lo <= int(seed) <= hi
+
+
+def local_model_path(name: str) -> Path:
+    """"local:<file>" -> the game's local GGUF folder; anything else is a path (~ expanded)."""
+    if name.startswith("local:"):
+        base = Path(os.environ.get("NB_MODELS_LOCAL") or GODOT_LOCAL_MODELS)
+        return base / name[len("local:"):]
+    return Path(os.path.expanduser(name))
 
 
 def find_godot(explicit: str | None = None) -> str | None:

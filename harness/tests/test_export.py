@@ -154,3 +154,10 @@ class TeacherRowsTest(unittest.TestCase):
         self.assertEqual(out[0]["messages"][2]["content"], "")
         _, out = run_export(tmp, ["--format", "neutral", "--player", "0", "--thinking-style", "think_tags"], [rows])
         self.assertEqual(out[0]["messages"][2]["content"], "<think>weighing options</think>\nPLAN: hold the ramp, then push.")
+        _, out = run_export(tmp, ["--format", "neutral", "--player", "0", "--plan-placement", "split"], [rows])
+        head, calls = out[0]["messages"][2:]
+        self.assertEqual((head["content"], head["reasoning_content"], "tool_calls" in head),
+                         ("PLAN: hold the ramp, then push.", "weighing options", False))
+        self.assertEqual((calls["role"], calls["content"], len(calls["tool_calls"])), ("assistant", "", 2))
+        with self.assertRaises(ValueError):
+            run_export(tmp, ["--format", "grpo", "--plan-placement", "split"], [rows])

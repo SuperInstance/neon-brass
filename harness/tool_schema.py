@@ -46,13 +46,18 @@ FALLBACK_TOOLS = [
 ]
 
 
+# The game's export, then the copy pinned next to the offline eval (used outside this repo, e.g. in
+# the Halo submission folder, where game/ does not exist).
+DEFAULT_TOOL_FILES = (GAME_DIR / "ai" / "tools.json", Path(__file__).resolve().parent / "halo_task" / "tools.json")
+
+
 def load_tools(path: str | Path | None = None) -> list[dict]:
-    p = Path(path) if path else GAME_DIR / "ai" / "tools.json"
-    if p.exists():
-        try:
-            tools = json.loads(p.read_text())
-            if isinstance(tools, list) and tools:
-                return tools
-        except (OSError, json.JSONDecodeError):
-            pass
+    for p in ([Path(path)] if path else DEFAULT_TOOL_FILES):
+        if p.exists():
+            try:
+                tools = json.loads(p.read_text())
+                if isinstance(tools, list) and tools:
+                    return tools
+            except (OSError, json.JSONDecodeError):
+                pass
     return FALLBACK_TOOLS

@@ -24,7 +24,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import halo_adapter  # noqa: E402
-from common import GAME_DIR, iter_trace_files, read_jsonl, write_jsonl  # noqa: E402
+from common import GAME_DIR, is_eval_seed, iter_trace_files, read_jsonl, write_jsonl  # noqa: E402
 from tool_schema import load_tools  # noqa: E402
 
 THINK_RULE = ("The game keeps running while you think. Each second of thinking = 20 ticks that your units act "
@@ -105,9 +105,10 @@ def build_records(match: dict, args, tools: list[dict], system_default: str) -> 
             if pm.get("teacher") and not getattr(args, "keep_bot_thinking", False):
                 thinking = ""   # scripted teacher: its debug line is not reasoning a student should copy
             plan = "" if getattr(args, "no_plan", False) else str((d.get("raw") or {}).get("plan", "") or "")
-            asst = halo_adapter.assistant_message(thinking, kept, args.thinking_style, args.arguments_style, plan=plan)
+            asst = halo_adapter.assistant_messages(thinking, kept, args.thinking_style, args.arguments_style, plan=plan,
+                                                   plan_placement=getattr(args, "plan_placement", "content"))
             recs.append({
-                "messages": prompt_msgs + [asst],
+                "messages": prompt_msgs + asst,
                 "tools": tools,
                 "reward": float(d.get("reward", {}).get("step", 0.0)),
                 "return": float(g),
@@ -152,13 +153,18 @@ def keep(rec: dict, args) -> bool:
 
 
 def export(paths, args) -> dict:
+    if getattr(args, "plan_placement", "content") == "split" and args.format in ("kto", "grpo"):
+        raise ValueError("--plan-placement split is for sft/neutral rows (kto/grpo take the last message as the completion)")
     tools = load_tools(args.tools)
     system_default = default_system_prompt(args.system_prompt)
-    recs, n_matches, skipped = [], 0, 0
+    recs, n_matches, skipped, held_out = [], 0, 0, 0
     for f in iter_trace_files(paths):
         m = load_match(f)
         if m is None:
             skipped += 1
+            continue
+        if is_eval_seed(int(m["start"].get("seed", 0))) and not getattr(args, "include_eval_seeds", False):
+            held_out += 1   # reserved for evaluation (harness/eval_split.json): never a training row
             continue
         n_matches += 1
         recs += [r for r in build_records(m, args, tools, system_default) if keep(r, args)]
@@ -177,11 +183,12 @@ def export(paths, args) -> dict:
     else:
         raise ValueError(args.format)
     n = write_jsonl(args.out, rows)
-    info = {"matches": n_matches, "skipped_files": skipped, "records": len(recs), "rows": n, "out": str(args.out),
+    info = {"matches": n_matches, "skipped_files": skipped, "held_out_eval_matches": held_out, "records": len(recs), "rows": n, "out": str(args.out),
             "format": args.format}
     if args.format != "neutral":
         snip = Path(str(args.out) + ".halo.yaml")
-        snip.write_text(halo_adapter.config_snippet(args.format, str(Path(args.out).resolve())))
+        snip.write_text(halo_adapter.config_snippet(args.format, str(Path(args.out).resolve()),
+                                                     getattr(args, "plan_placement", "content")))
         info["config_snippet"] = str(snip)
     return info
 
@@ -207,6 +214,11 @@ def make_parser() -> argparse.ArgumentParser:
     ap.add_argument("--gamma", type=float, default=1.0, help="discount for return-to-go")
     ap.add_argument("--kto-threshold", type=float, default=0.0, help="kto label = return > threshold")
     ap.add_argument("--min-group", type=int, default=2, help="grpo: min completions per prompt group")
+    ap.add_argument("--include-eval-seeds", action="store_true",
+                    help="also export matches on reserved eval seeds (eval item building only, never training)")
+    ap.add_argument("--plan-placement", choices=halo_adapter.PLAN_PLACEMENTS, default="content",
+                    help="split: PLAN and tool calls as two assistant messages, so Gemma 4's template renders "
+                         "PLAN before the calls as the model writes it (use for Gemma 4 SFT)")
     ap.add_argument("--no-plan", action="store_true",
                     help="leave the PLAN line out of assistant content (it is kept by default)")
     ap.add_argument("--thinking-style", choices=halo_adapter.THINKING_STYLES, default="reasoning_content")

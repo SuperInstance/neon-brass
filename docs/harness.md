@@ -169,3 +169,5 @@ runner.finish()                                              # when runner.is_ov
 
 - `fake_sim.gd` is a small deterministic stand-in with the §2 API. The HQ trains workers and infantry, and the sim handles barracks, gathering, combat and the HQ win condition. Integer milli-tiles and a seeded RNG make its replays verify.
 - `fake_bot.gd` is a §9-only bot: it gathers, trains, builds one barracks and attack-moves. With `latency_ms > 0` (`dev_llm`) it awaits a timer and returns thinking text and token counts, which exercises fast, realtime and timeout accounting without a model.
+
+**Local GGUF players and eval seeds.** A batch can start its own llama-servers. `"llama_servers": [{"gguf": "local:gemma-4-E2B_q4_0-it.gguf", "port": 18080}]` starts each one with the game's flags (`--jinja`), unless something already answers on that port, and stops it at the end. `local:` means the game's local model folder (`$NB_MODELS_LOCAL` overrides). Seeds 900000–909999 are reserved for evaluation (`harness/eval_split.json`): only batches with `"purpose": "eval"` play them, and `halo_export.py` never exports them. See docs/halo.md.

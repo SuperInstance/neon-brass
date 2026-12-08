@@ -50,6 +50,23 @@ def assistant_message(thinking: str, commands: list[dict], thinking_style: str =
     return msg
 
 
+PLAN_PLACEMENTS = ("content", "split")
+
+
+def assistant_messages(thinking: str, commands: list[dict], thinking_style: str = "reasoning_content",
+                       arguments_style: str = "mapping", plan: str = "", plan_placement: str = "content") -> list[dict]:
+    """The assistant turn as messages. "content": one message (PLAN in content). "split": the PLAN
+    (and any reasoning) in one assistant message, the tool calls in a second. Gemma 4's template
+    renders content after the tool calls, but the model writes PLAN first and llama.cpp drops text
+    after the calls; it merges consecutive assistant messages into one model turn, so "split" renders
+    [thought]PLAN<|tool_call>... in inference order."""
+    msg = assistant_message(thinking, commands, thinking_style, arguments_style, plan=plan)
+    if plan_placement != "split" or not plan or "tool_calls" not in msg:
+        return [msg]
+    head = {k: v for k, v in msg.items() if k != "tool_calls"}
+    return [head, {"role": "assistant", "content": "", "tool_calls": msg["tool_calls"]}]
+
+
 def to_sft(rec: dict) -> dict:
     return {"prompt": rec["messages"], "tools": rec["tools"], "reward": rec["reward"], "return": rec["return"],
             "metadata": rec["metadata"]}
@@ -67,15 +84,17 @@ def to_grpo(group: list[dict], reward_key: str = "return") -> dict:
             "metadata": {"match_ids": [r["metadata"]["match_id"] for r in group]}}
 
 
-def config_snippet(fmt: str, dataset_path: str) -> str:
+def config_snippet(fmt: str, dataset_path: str, plan_placement: str = "content") -> str:
     """YAML snippet (as text; no pyyaml) for the Halo training config's data section."""
     if fmt == "sft":
+        # split rows end in two assistant messages; both are the target
+        last_only = "false" if plan_placement == "split" else "true"
         return (f"# halo launch sft <config.yaml>   -- data section\n"
                 f"dataset: {dataset_path}\n"
                 f"conversation_field: prompt\n"
                 f"tools_field: tools\n"
                 f"train_on_completions_only: true\n"
-                f"train_on_last_assistant_only: true\n")
+                f"train_on_last_assistant_only: {last_only}\n")
     if fmt == "kto":
         return (f"# KTO -- data section (label = decision was from the eventual winner / return above threshold)\n"
                 f"dataset: {dataset_path}\n"

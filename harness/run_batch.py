@@ -18,8 +18,15 @@ Batch file (JSON):
   "timeout_s": 3600,
   "endpoint_concurrency": {"http://127.0.0.1:11434": 1},     # LLM endpoints default to 1
   "verify_replays": false,
-  "dev_fakes": false                         # force the runner's dev fake sim + bots
+  "dev_fakes": false,                        # force the runner's dev fake sim + bots
+  "purpose": "train",                        # "eval" may use the reserved eval seeds (eval_split.json)
+  "llama_servers": [{"gguf": "local:gemma-4-E2B_q4_0-it.gguf", "port": 18080, "ctx": 8192, "args": []}]
 }
+Seeds reserved for evaluation (harness/eval_split.json) are skipped unless "purpose" is "eval";
+an eval batch must use only those seeds.
+llama_servers are started before the matches with the game's flags (--jinja, same as
+model_downloader.gd) unless one already answers on that port, and stopped at the end. "local:<file>"
+means the game's local model folder (user://models/local, override with $NB_MODELS_LOCAL).
 Outputs in traces/<batch_id>/: <match_id>.jsonl traces, replays/, configs/, logs/,
 manifest.json (one entry per match) and stats.json (aggregates). One summary line per match
 is printed as it finishes; the aggregate table is printed at the end. The manifest is rewritten
@@ -38,15 +45,18 @@ import argparse
 import itertools
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
+import urllib.request
 from collections import defaultdict
+from contextlib import contextmanager
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import (CLI_SCRIPT, GAME_DIR, TRACES_DIR, controller_label, endpoint_key,  # noqa: E402
-                    find_godot, git_sha)
+                    find_godot, git_sha, is_eval_seed, local_model_path)
 
 ALL_FACTIONS = [["hackers", "suits"], ["suits", "hackers"], ["hackers", "hackers"], ["suits", "suits"]]
 DEFAULT_BASE = {
@@ -102,6 +112,64 @@ def parse_deadline(hours: float | None, until: str | None, now: float | None = N
     return None
 
 
+def split_seeds(batch: dict, seeds: list[int]) -> list[int]:
+    """Seeds this batch may play: eval batches only reserved eval seeds, others none of them."""
+    if batch.get("purpose") == "eval":
+        bad = [x for x in seeds if not is_eval_seed(x)]
+        if bad:
+            raise ValueError(f"eval batch uses seeds outside harness/eval_split.json: {bad[:5]}")
+        return seeds
+    kept = [x for x in seeds if not is_eval_seed(x)]
+    if len(kept) < len(seeds):
+        print(f"skipping {len(seeds) - len(kept)} reserved eval seeds", file=sys.stderr)
+    return kept
+
+
+def _server_up(url: str) -> bool:
+    try:
+        with urllib.request.urlopen(url + "/health", timeout=2) as r:
+            return r.status == 200
+    except OSError:
+        return False
+
+
+@contextmanager
+def llama_servers(specs: list[dict], log_dir: Path, wait_s: float = 180.0):
+    """Start the batch's llama-servers (unless already up on their port); stop them on exit."""
+    procs = []
+    try:
+        for sp in specs:
+            port = int(sp.get("port", 8080))
+            url = f"http://127.0.0.1:{port}"
+            if _server_up(url):
+                print(f"llama-server already up at {url}", file=sys.stderr)
+                continue
+            gguf = local_model_path(str(sp["gguf"]))
+            if not gguf.exists():
+                raise FileNotFoundError(f"llama_servers: {gguf} not found")
+            binary = sp.get("bin") or shutil.which("llama-server") or "/opt/homebrew/bin/llama-server"
+            log_dir.mkdir(parents=True, exist_ok=True)
+            log = open(log_dir / f"llama_server_{port}.log", "w")
+            cmd = [binary, "-m", str(gguf), "--host", "127.0.0.1", "--port", str(port),
+                   "-c", str(int(sp.get("ctx", 8192))), "--jinja"] + [str(x) for x in sp.get("args", [])]
+            procs.append((subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT), log))
+            t_end = time.time() + wait_s
+            while not _server_up(url):
+                if procs[-1][0].poll() is not None or time.time() > t_end:
+                    raise RuntimeError(f"llama-server on port {port} did not start; see {log.name}")
+                time.sleep(1)
+            print(f"llama-server up at {url} ({gguf.name})", file=sys.stderr)
+        yield
+    finally:
+        for p, log in procs:
+            p.terminate()
+            try:
+                p.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                p.kill()
+            log.close()
+
+
 def expand_jobs(batch: dict, out_dir: Path) -> list[dict]:
     """Batch spec -> list of job dicts, each holding a full §6 match config."""
     base = dict(DEFAULT_BASE)
@@ -110,7 +178,7 @@ def expand_jobs(batch: dict, out_dir: Path) -> list[dict]:
         base["dev_fakes"] = True
     pairings = batch.get("pairings") or [{"name": "scripted_vs_scripted", "p0": {"type": "scripted"}, "p1": {"type": "scripted"}}]
     factions = batch.get("factions") or ALL_FACTIONS
-    seeds = expand_seeds(batch.get("seeds", [1]))
+    seeds = split_seeds(batch, expand_seeds(batch.get("seeds", [1])))
     repeats = int(batch.get("repeats", 1))
     jobs = []
     for pi, pairing in enumerate(pairings):
@@ -440,13 +508,14 @@ def main(argv=None) -> int:
                       batch.get("endpoint_concurrency", {}), float(batch.get("timeout_s", 3600)), on_done,
                       deadline=deadline)
     rnd = 0
-    while True:
-        sched.run(jobs, env)
-        rnd += 1
-        if deadline is None or time.time() >= deadline:
-            break
-        jobs = round_jobs(rnd)
-        print(f"round {rnd}: {len(jobs)} more matches (seeds {jobs[0]['seed'] if jobs else '-'}…)", file=sys.stderr)
+    with llama_servers(batch.get("llama_servers", []), out_dir / "logs"):
+        while True:
+            sched.run(jobs, env)
+            rnd += 1
+            if deadline is None or time.time() >= deadline:
+                break
+            jobs = round_jobs(rnd)
+            print(f"round {rnd}: {len(jobs)} more matches (seeds {jobs[0]['seed'] if jobs else '-'}…)", file=sys.stderr)
     results.sort(key=lambda r: r["match_id"])
     if a.verify or batch.get("verify_replays"):
         verify_all(godot, [r for r in results if r["status"] == "ok"], parallel, env)

@@ -377,30 +377,30 @@
    }
   },
   {
-   "id": "neon-brass-gemma3-1b-ft",
-   "display_name": "Neon Brass Commander 1B (Gemma 3 fine-tune) [TODO]",
-   "family": "gemma3",
-   "params": "1B",
+   "id": "neon-brass-gemma4-e2b-ft",
+   "display_name": "Neon Brass Commander E2B (Gemma 4 fine-tune) [TODO]",
+   "family": "gemma4",
+   "params": "E2B",
    "backends": [
     "llama_server"
    ],
-   "size_gb": 0.81,
-   "ram_gb": 4,
-   "native_tools_ollama": false,
+   "size_gb": 3.35,
+   "ram_gb": 6,
+   "native_tools_ollama": null,
    "thinking": false,
-   "license": "TBD (derivative of Gemma)",
+   "license": "Gemma Terms of Use",
    "hf": {
-    "repo": "TODO-neon-brass/neon-brass-gemma3-1b-GGUF",
-    "file": "neon-brass-gemma3-1b-Q4_K_M.gguf",
+    "repo": "TODO-neon-brass/neon-brass-gemma4-e2b-ft-GGUF",
+    "file": "neon-brass-gemma4-e2b-ft-Q4_0.gguf",
     "files": [
-     "neon-brass-gemma3-1b-Q4_K_M.gguf"
+     "neon-brass-gemma4-e2b-ft-Q4_0.gguf"
     ],
-    "size_bytes": 806058240
+    "size_bytes": 3349516256
    },
-   "notes": "TODO: not published yet. Will be trained from HALO traces.",
+   "notes": "TODO: not published yet. A derivative of google/gemma-4-E2B-it under the Gemma Terms of Use, post-trained with Halo (https://github.com/whitecircle/halo) on Neon Brass traces for the White Circle Halo competition. Plays as a q4_0 GGUF; the judged model is the bf16 HF checkpoint.",
    "fine_tuned": true,
    "placeholder": true,
-   "base_model": "gemma3-1b"
+   "base_model": "gemma4-e2b"
   },
   {
    "id": "neon-brass-qwen3-1.7b-ft",

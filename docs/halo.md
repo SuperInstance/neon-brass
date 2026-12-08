@@ -48,10 +48,36 @@ Each export also writes `X.jsonl.halo.yaml`, a data-section snippet to paste int
 How each message is built:
 - **system:** in priority order, the controller's own `prompt_meta.messages` or `prompt_meta.system_prompt` if the AI lane records them; then a file `game/ai/system_prompt.{txt,md}`; then a built-in fallback that includes the §8 think-time rule.
 - **user:** `prompt_meta.user_prompt` if recorded, else the observation JSON from the trace (it already includes `last_decision`).
-- **assistant:** `content: ""`, `reasoning_content: <thinking>`, and `tool_calls` with one call per command (`{"id": "call_i", "type": "function", "function": {"name": tool, "arguments": {...}}}`). `wait` and `note` stay in, since they are real actions. Commands the sim rejected are dropped by default (`--keep-rejected` keeps them). Commands over the 12-per-decision limit are always dropped. Use `--thinking-style think_tags` for templates that expect `<think>` in the content, and `--arguments-style json` for Qwen3-native.
+- **assistant:** `content: "PLAN: <plan>"` (from `raw.plan`; `--no-plan` leaves it empty), `reasoning_content: <thinking>`, and `tool_calls` with one call per command (`{"id": "call_i", "type": "function", "function": {"name": tool, "arguments": {...}}}`). `wait` and `note` stay in, since they are real actions. Commands the sim rejected are dropped by default (`--keep-rejected` keeps them). Commands over the 12-per-decision limit are always dropped. Use `--thinking-style think_tags` for templates that expect `<think>` in the content, and `--arguments-style json` for Qwen3-native.
 - **tools:** `game/ai/tools.json` if the AI lane exports one, else `harness/tool_schema.py`, a mirror of spec §5 plus `note`.
 - **reward / return:** `reward` is the decision's step reward (§11 shaping). `return` is the discounted return-to-go for that player from this decision, with the terminal ±1 included (`--gamma`, default 1.0).
 - **filters:** `--winner-only`, `--min-reward`, `--min-return`, `--controller-type llm,remote_api`, `--player`, `--skip-wait-only`. Human decisions are excluded unless `--include-human` is passed.
+
+## Gemma 4 E2B (the competition model)
+
+The Halo competition entry post-trains `google/gemma-4-E2B-it` (track ft-gemma). The game plays the same model as `gemma-4-E2B_q4_0-it.gguf` through llama-server `--jinja` with thinking off, so in-game numbers are for the q4_0 quant; the judges score the bf16 HF checkpoint.
+
+**Chat-template parity** (`harness/template_parity.py`). It renders exported rows with the HF tokenizer's template and with llama-server's `/apply-template` on the GGUF, then diffs them. Both the prompt render (system + user, thinking off) and the full row render are byte-identical. Findings:
+- Gemma 4 writes native calls as `<|tool_call>call:NAME{key:value,...}<tool_call|>`, with keys sorted and strings wrapped in `<|"|>`. Its template always renders an assistant's `content` **after** its tool calls. The model writes PLAN first, and llama.cpp drops text that comes after the calls. So export Gemma SFT rows with **`--plan-placement split`**: PLAN goes in one assistant message and the calls in a second. Gemma merges the two into one model turn, `PLAN: …<|tool_call>…`, which is the inference order. The generated `.halo.yaml` then sets `train_on_last_assistant_only: false`. Halo trains a turn written in segments as one span.
+- Keep dict arguments (the default). `--arguments-style json` makes the HF template raise.
+- `reasoning_content` renders as a thought block `<|channel>thought…<channel|>`, but the game plays with thinking off. Export Gemma rows with `--thinking-style none` unless the student will think.
+- The HF render starts with `<bos>`. Don't add special tokens again when tokenizing it.
+- The prompt's ADVISOR lines are in Hermes `<tool_call>{json}</tool_call>` form. The untrained model copies that form; the game's text fallback parses it, llama.cpp's native parser does not.
+
+**Held-out eval seeds** (`harness/eval_split.json`, seeds 900000–909999). `run_batch.py` skips them in any batch without `"purpose": "eval"` and refuses other seeds in an eval batch. `halo_export.py` drops their games (`held_out_eval_matches` in its summary). The hold-out is by whole game, never by row.
+
+**Offline decision eval** (`harness/halo_task/`, stdlib apart from the backends). This is the judges' `eval_command`: it needs no Godot and no server.
+- Items (`items.py build`): decisions from games on eval seeds where a scripted hard player recorded the student's exact prompt (`harness/batches/eval_items.json`). Each item holds the prompt, an index of what is valid in that state (own unit/building ids, trainable units, build spots, visible enemies, brass nodes, map size) and the reference commands.
+- Fresh items (`items.py generate --pool pool.jsonl --exclude eval.jsonl --seed S`): draws new items from the held-out pool, disjoint from the published eval set. Sampling is stratified by phase and intent, with wait-only items capped at 15%.
+- Score (`score.py`): parses the reply in the formats the game accepts (native tool calls, Gemma 4 native text, `<tool_call>` blocks, fenced or bare JSON). Each call is validated against the schema and the state. The **agreement** score is the F1 between the reply's intent set and the reference's intent set, with invalid calls removed. An intent is gather, train:<unit>, build:<type>, army:engage/move:home/away, and so on. It also reports valid_call_rate, clean_rate, parse_rate and plan_rate. The reference commands score 1.0 on all of them.
+- Run (`eval.py`): `--backend hf` uses transformers with bf16 and SDPA (what the judges run), and `--backend openai` points at any OpenAI-compatible server such as llama-server. Defaults are seeds 0 1 2 and temperature 0.7; `--no-advisor` strips the ADVISOR block.
+
+```bash
+python3 harness/halo_task/eval.py --model google/gemma-4-E2B-it --items eval.jsonl --seeds 0 1 2           # GPU, bf16
+python3 harness/halo_task/eval.py --backend openai --base-url http://127.0.0.1:18080 --items eval.jsonl   # local GGUF
+```
+
+The secondary eval is in-game win rate: `harness/batches/eval_ingame.json` plays E2B with and without the advisor against scripted normal and hard on eval seeds. Its batch-managed `llama_servers` block starts llama-server with the game's flags.
 
 ## Assumptions and open points
 

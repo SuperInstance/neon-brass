@@ -273,7 +273,7 @@ Gaps (filed for the UI lane):
 - Gemma4: e2b, e4b
 - Llama3.2: 1b, 3b
 
-It also has 2 placeholder entries (`"placeholder": true`, repo `TODO-neon-brass/...`) for future fine-tunes.
+It also has 2 placeholder entries (`"placeholder": true`, repo `TODO-neon-brass/...`) for future fine-tunes. `neon-brass-gemma4-e2b-ft` is the Halo competition model: a Gemma 4 E2B derivative under the Gemma Terms of Use, played as a q4_0 GGUF.
 
 The top-level `"default"` (read with `AiModelCatalog.default_entry()`) is `qwen3-1.7b`. `recommended()` and the UI picker sort it first.
 
