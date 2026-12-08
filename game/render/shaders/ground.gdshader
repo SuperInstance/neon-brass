@@ -107,13 +107,24 @@ void fragment() {
 		vec2 e6 = abs(fract((t + 3.0) / 6.0) - 0.5) * 6.0;
 		cob *= 1.0 - smoothstep(2.75, 2.95, max(e6.x, e6.y) + (grit - 0.5) * 0.3);
 		if (cob > 0.0) {
-			// painted setts, about 3 to a tile; the texture's own value drives gloss
-			vec3 cb = detail_mul(cobble_albedo, t / 2.4);
+			// painted setts, about 5 to a tile (the map holds 7x7). Worn street cobble, not a
+			// studded mat: low contrast, per-sett value / hue drift, the road painting's
+			// streaks carried across, and the detail fades to its mean once a sett is only
+			// a few pixels wide so it cannot shimmer.
+			vec2 cuv = t / 1.4;
+			vec2 cw = fwidth(cuv) * 7.0;                    // setts per pixel
+			float near = 1.0 - smoothstep(0.12, 0.3, max(cw.x, cw.y));
+			vec3 cb = detail_mul(cobble_albedo, cuv);
 			float cl = clamp(dot(cb, vec3(0.333)), 0.0, 2.0);
-			cb = mix(vec3(cl), cb, 0.6);
-			vec3 sett = base * cb * 0.8 * (0.9 + 0.2 * macro) * vec3(1.04, 1.0, 0.95);
+			cb = mix(vec3(1.0), mix(vec3(cl), cb, 0.5), near);
+			vec2 sid = floor(cuv * 7.0);
+			float sv = hash(sid + 17.0);
+			float shue = hash(sid * 1.3 + 5.0) - 0.5;
+			vec3 tint = (0.86 + 0.28 * sv) * vec3(1.0 + 0.10 * shue, 1.0, 1.0 - 0.12 * shue);
+			tint = mix(vec3(1.0), tint, near);
+			vec3 sett = mix(base * (0.9 + 0.2 * macro), col, 0.45) * cb * tint * 0.86 * vec3(1.03, 1.0, 0.96);
 			col = mix(col, sett, cob);
-			rough = mix(rough, mix(0.9, 0.3, smoothstep(0.5, 1.5, cl)), cob);
+			rough = mix(rough, mix(0.9, 0.55, smoothstep(0.8, 1.3, cl) * near), cob);
 			nmap = mix(nmap, vec3(0.5, 0.5, 1.0), cob * 0.7);
 		}
 	}

@@ -34,11 +34,13 @@ def flatten(a, sigma, k=1.0):
     low = ndi.gaussian_filter(lum, sigma, mode="wrap")
     g = (lum.mean() / np.maximum(low, 1e-3)) ** k
     return a * g[..., None]
-def detail_map(a, contrast):
+def detail_map(a, contrast, hi=1.0, lo=1.0):
     """The shader uses these as a multiplier around the street colour, so store them as a
     mid-grey detail map: per-channel mean removed (in linear light), contrast eased."""
     lin = np.where(a <= 0.04045, a / 12.92, ((a + 0.055) / 1.055) ** 2.4)
     ratio = (lin / lin.reshape(-1, 3).mean(0)) ** contrast
+    # hi / lo < 1 flatten what is above / below the mean: no domed highlight, shallower grout
+    ratio = np.where(ratio > 1, 1 + (ratio - 1) * hi, 1 - (1 - ratio) * lo)
     lin = np.clip(ratio * 0.18, 0, 1)
     return np.where(lin <= 0.0031308, lin * 12.92, 1.055 * lin ** (1 / 2.4) - 0.055)
 def mosaic(a, p):
@@ -61,7 +63,10 @@ save(c, f"{OUT}/cobble_healed.png")
 L = 7 * round((px + py) / 2)
 c = seamless(c, L) if L < 2048 else c
 c = flatten(c, 220, 0.8)
-c = detail_map(c, 0.75)
+# worn setts, not a studded mat: soften, ease the contrast, take the dome highlights down
+# to a quarter and the grout to two thirds of its depth
+c = ndi.gaussian_filter(c, (1.6, 1.6, 0))
+c = detail_map(c, 0.6, hi=0.25, lo=0.65)
 save(c, f"{OUT}/ground_cobble.jpg", 1024)
 mosaic(c, f"{OUT}/cobble_mosaic.png")
 
