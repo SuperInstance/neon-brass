@@ -83,8 +83,8 @@ func _fail(msg: String) -> void:
 	layer.add_child(pc)
 	var v := VBoxContainer.new()
 	pc.add_child(v)
-	v.add_child(UiTheme.neon_label("CAN'T START MATCH", 22, Color(1, 0.35, 0.35)))
-	var l := UiTheme.label(msg, 14, Art.TEXT)
+	v.add_child(UiTheme.neon_label("CAN'T START MATCH", UiTheme.FS_HEADING, Color(1, 0.35, 0.35)))
+	var l := UiTheme.label(msg, UiTheme.FS_BODY, Art.TEXT)
 	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	v.add_child(l)
 	v.add_child(UiTheme.button("Main menu", func(): exit_requested.emit(true)))
@@ -154,7 +154,7 @@ func _begin() -> void:
 	_refresh_view()
 	_update_selection_hud()
 	AudioManager.music("spectate" if spectate else "battle")
-	AudioManager.ambience(["rain", "city", "neon_buzz"])
+	AudioManager.ambience(["city"])   # rain + neon_buzz beds removed (#33): too loud, masked gameplay sfx
 	if not driver.replay_mode:
 		hud.alert("Match start — destroy the enemy HQ", Art.CYAN, 3.0)
 	if not spectate:
@@ -1031,13 +1031,13 @@ func pass_seat() -> void:
 	var t := UiTheme.neon_label("PLAYER %d · %s" % [nxt + 1, factions[nxt].to_upper()], 40, col)
 	t.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(t)
-	var l := UiTheme.label("Player %d, look away: the match is paused.\nPlayer %d, take the seat and press Enter or click below." % [local_player + 1, nxt + 1], 17, Art.TEXT)
+	var l := UiTheme.label("Player %d, look away: the match is paused.\nPlayer %d, take the seat and press Enter or click below." % [local_player + 1, nxt + 1], UiTheme.FS_BODY, Art.TEXT)
 	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(l)
 	var b := UiTheme.button("Take the seat ›", func(): _take_seat())
 	b.custom_minimum_size = Vector2(260, 52)
 	b.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	b.add_theme_font_size_override("font_size", 20)
+	b.add_theme_font_size_override("font_size", UiTheme.FS_MENU_BUTTON)
 	v.add_child(b)
 	_handover.set_meta("next", nxt)
 

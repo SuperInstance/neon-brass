@@ -63,6 +63,7 @@ func setup(p_map: Dictionary, p_factions: Array, p_local: int, p_fog: bool) -> v
 	_build_city()
 	_build_props()
 	_build_rain()
+	set_rain(bool(Settings.get_value("render", "rain", true)))   # Settings > Rain (#33)
 	vfx = Vfx.new()
 	add_child(vfx)
 	cam = CameraRig.new()

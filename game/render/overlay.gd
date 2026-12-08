@@ -87,5 +87,5 @@ func _draw_inner() -> void:
 	if mode_hint != "":
 		var mp := get_local_mouse_position()
 		var font := get_theme_default_font()
-		draw_string_outline(font, mp + Vector2(18, 28), mode_hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 14, 4, Color(0, 0, 0, 0.9))
-		draw_string(font, mp + Vector2(18, 28), mode_hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Art.AMBER)
+		draw_string_outline(font, mp + Vector2(18, 30), mode_hint, HORIZONTAL_ALIGNMENT_LEFT, -1, UiTheme.FS_BODY, 5, Color(0, 0, 0, 0.9))
+		draw_string(font, mp + Vector2(18, 30), mode_hint, HORIZONTAL_ALIGNMENT_LEFT, -1, UiTheme.FS_BODY, Art.AMBER)

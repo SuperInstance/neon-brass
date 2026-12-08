@@ -98,15 +98,19 @@ static func textures(id: String) -> Array:
 static func frame_textures(id: String) -> Array:
 	return frames(id).map(func(p): return res(p))
 
-## Fonts; "font.display" is a variable font: pass weight (400-900).
-static func font(id: String, weight: int = 700) -> Font:
+## Fonts. Manifest entries marked "variable": true (font.display, font.mono) get a cached
+## FontVariation at `weight` (0 = the entry's "default_weight"); static fonts ignore it.
+static func font(id: String, weight: int = 0) -> Font:
 	var f := res(path(id)) as Font
-	if f and id == "font.display":
-		var key := "fv_%s_%d" % [id, weight]
+	var e := entry(id)
+	if f and bool(e.get("variable", false)):
+		var w := weight if weight > 0 else int(e.get("default_weight", 400))
+		var key := "fv_%s_%d" % [id, w]
 		if not _cache.has(key):
 			var fv := FontVariation.new()
 			fv.base_font = f
-			fv.variation_opentype = {"wght": weight}
+			# Godot keys variation axes by the integer OpenType tag; a "wght" string key is ignored.
+			fv.variation_opentype = {TextServerManager.get_primary_interface().name_to_tag("wght"): w}
 			_cache[key] = fv
 		return _cache[key]
 	return f

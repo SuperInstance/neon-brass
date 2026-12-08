@@ -109,7 +109,7 @@ func _ready() -> void:
 	for i in POOL:
 		_pool.append(_player("SFX"))
 	set_volume("Music", 0.6)
-	set_volume("Ambience", 0.32)   # bed under the music (rain peaked ~1 dB above music at 0.5)
+	set_volume("Ambience", 0.2)   # city bed only (#33); sits well under the music
 	set_volume("SFX", 0.75)
 	# brick-wall limiter on Master: dense fights at 8x stack dozens of one-shots
 	var mi := AudioServer.get_bus_index("Master")

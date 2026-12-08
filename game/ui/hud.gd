@@ -39,7 +39,7 @@ const HELP_ROWS := [
 	["B / F", "build barracks / factory", "Q", "train (building selected)"],
 	["R", "set rally point", "H", "hijack (Hacker infantry)"],
 	["Ctrl+0-9", "set group", "0-9", "recall (twice: jump)"],
-	[".", "next idle worker", "Home", "jump to HQ"],
+	[". (period)", "next idle worker", "Home", "jump to HQ"],
 	["Space", "jump to last alert", "Alt", "show all health bars"],
 	["WASD/arrows", "pan (edge / middle-drag)", "wheel", "zoom"],
 	["minimap", "click: jump, R-click: move", "Tab", "thinking panels"],
@@ -70,31 +70,32 @@ func _build_top(spectate: bool) -> void:
 	var bar := PanelContainer.new()
 	bar.add_theme_stylebox_override("panel", UiTheme.box(Color(0.03, 0.035, 0.06, 0.92), Art.BRASS_DARK, 0, 0, 6))
 	bar.set_anchors_preset(Control.PRESET_TOP_WIDE)
-	bar.custom_minimum_size = Vector2(0, 40)
+	bar.custom_minimum_size = Vector2(0, 44)
 	root.add_child(bar)
 	var h := HBoxContainer.new()
 	h.add_theme_constant_override("separation", 16)
 	bar.add_child(h)
-	var logo := UiTheme.neon_label("NEON BRASS", 18, Art.MAGENTA)
+	var logo := UiTheme.neon_label("NEON BRASS", UiTheme.FS_LOGO_SMALL, Art.MAGENTA)
 	h.add_child(logo)
 	_res_label = RichTextLabel.new()
 	_res_label.bbcode_enabled = true
 	_res_label.fit_content = true
 	_res_label.scroll_active = false
 	_res_label.autowrap_mode = TextServer.AUTOWRAP_OFF
-	_res_label.custom_minimum_size = Vector2(560, 24)
-	_res_label.add_theme_font_size_override("normal_font_size", 16)
+	_res_label.custom_minimum_size = Vector2(600, 28)
+	_res_label.add_theme_font_size_override("normal_font_size", UiTheme.FS_RESOURCES)
+	_res_label.add_theme_font_size_override("bold_font_size", UiTheme.FS_RESOURCES)
 	_res_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	h.add_child(_res_label)
-	_vision_label = UiTheme.label("", 13, Art.TEXT_DIM)
+	_vision_label = UiTheme.label("", UiTheme.FS_SMALL, Art.TEXT_DIM)
 	h.add_child(_vision_label)
-	_clock = UiTheme.label("00:00", 18, Art.TEXT)
+	_clock = UiTheme.label("00:00", UiTheme.FS_CLOCK, Art.TEXT)
 	h.add_child(_clock)
 	var b0 := UiTheme.button("–", func(): action.emit("speed_down", null), "Slower (-)")
 	_top_buttons.append(b0)
 	h.add_child(b0)
-	_speed = UiTheme.label("1x", 16, Art.CYAN)
-	_speed.custom_minimum_size = Vector2(44, 0)
+	_speed = UiTheme.label("1x", UiTheme.FS_SPEED, Art.CYAN)
+	_speed.custom_minimum_size = Vector2(56, 0)
 	_speed.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	h.add_child(_speed)
 	var b1 := UiTheme.button("+", func(): action.emit("speed_up", null), "Faster (+)")
@@ -124,7 +125,7 @@ func set_vision_text(t: String) -> void:
 func _build_bottom(world: WorldView) -> void:
 	var bottom := HBoxContainer.new()
 	bottom.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
-	bottom.offset_top = -236
+	bottom.offset_top = -252
 	bottom.offset_left = 8
 	bottom.offset_right = -8
 	bottom.offset_bottom = -8
@@ -148,11 +149,11 @@ func _build_bottom(world: WorldView) -> void:
 	var cmd_panel := PanelContainer.new()
 	_cmd_panel = cmd_panel
 	cmd_panel.add_theme_stylebox_override("panel", UiTheme.panel())
-	cmd_panel.custom_minimum_size = Vector2(340, 0)
+	cmd_panel.custom_minimum_size = Vector2(372, 0)
 	bottom.add_child(cmd_panel)
 	var cv := VBoxContainer.new()
 	cmd_panel.add_child(cv)
-	_cmd_title = UiTheme.label("COMMANDS", 11, Art.TEXT_DIM)
+	_cmd_title = UiTheme.label("COMMANDS", UiTheme.FS_SMALL, Art.TEXT_DIM)
 	cv.add_child(_cmd_title)
 	_cmd_grid = GridContainer.new()
 	_cmd_grid.columns = 3
@@ -160,11 +161,11 @@ func _build_bottom(world: WorldView) -> void:
 	_cmd_grid.add_theme_constant_override("v_separation", 6)
 	cv.add_child(_cmd_grid)
 	# spacer to keep panels from stealing clicks above them
-	_engine_note = UiTheme.label("", 11, Art.TEXT_DIM)
+	_engine_note = UiTheme.label("", UiTheme.FS_SMALL, Art.TEXT_DIM)
 	_engine_note.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
-	_engine_note.position = Vector2(12, -258)
-	_engine_note.offset_top = -258
-	_engine_note.offset_bottom = -242
+	_engine_note.position = Vector2(12, -278)
+	_engine_note.offset_top = -278
+	_engine_note.offset_bottom = -258
 	root.add_child(_engine_note)
 
 ## Broadcast/video layout: world + top bar + minimap + thinking panels; no command UI.
@@ -174,7 +175,7 @@ func set_cinematic(on: bool) -> void:
 	_cmd_panel.visible = not on
 	for b in _top_buttons:
 		b.visible = not on
-	_think_scroll.offset_bottom = -8 if on else -250
+	_think_scroll.offset_bottom = -8 if on else -266
 	_think_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER if on else ScrollContainer.SCROLL_MODE_AUTO
 	_engine_note.visible = not on
 	if on:
@@ -190,7 +191,7 @@ func set_engine_note(t: String) -> void:
 var _debug: Label
 func toggle_debug() -> void:
 	if _debug == null:
-		_debug = UiTheme.label("", 12, Art.LIME)
+		_debug = UiTheme.label("", UiTheme.FS_SMALL, Art.LIME)
 		_debug.position = Vector2(12, 48)
 		root.add_child(_debug)
 		_debug.visible = false
@@ -207,14 +208,14 @@ func set_selection(info: Dictionary) -> void:
 	for c in _sel_box.get_children():
 		c.queue_free()
 	if info.is_empty():
-		_sel_box.add_child(UiTheme.label("Nothing selected", 14, Art.TEXT_DIM))
-		_sel_box.add_child(UiTheme.label("Left-click or drag to select.  Right-click to command.  F1 for controls.", 12, Art.TEXT_DIM))
+		_sel_box.add_child(UiTheme.label("Nothing selected", UiTheme.FS_BODY, Art.TEXT_DIM))
+		_sel_box.add_child(UiTheme.label("Left-click or drag to select.  Right-click to command.  F1 for controls.", UiTheme.FS_SMALL, Art.TEXT_DIM))
 		return
 	var head := HBoxContainer.new()
 	_sel_box.add_child(head)
 	var col: Color = info.get("color", Art.CYAN)
-	head.add_child(UiTheme.neon_label(str(info.get("title", "")), 20, col))
-	var sub := UiTheme.label("   " + str(info.get("subtitle", "")), 13, Art.TEXT_DIM)
+	head.add_child(UiTheme.neon_label(str(info.get("title", "")), UiTheme.FS_SEL_TITLE, col))
+	var sub := UiTheme.label("   " + str(info.get("subtitle", "")), UiTheme.FS_SMALL, Art.TEXT_DIM)
 	head.add_child(sub)
 	if info.has("max_hp"):
 		var hpb := ProgressBar.new()
@@ -227,17 +228,17 @@ func set_selection(info: Dictionary) -> void:
 		hpb.add_theme_stylebox_override("fill", fill)
 		hpb.add_theme_stylebox_override("background", UiTheme.box(Color(0.1, 0.1, 0.12), Color(0, 0, 0), 0, 2, 0))
 		_sel_box.add_child(hpb)
-		_sel_box.add_child(UiTheme.label("HP %d / %d" % [int(info.hp), int(info.max_hp)], 12, Art.TEXT_DIM))
+		_sel_box.add_child(UiTheme.label("HP %d / %d" % [int(info.hp), int(info.max_hp)], UiTheme.FS_SMALL, Art.TEXT_DIM))
 	for l in info.get("lines", []):
-		_sel_box.add_child(UiTheme.label(str(l), 13, Art.TEXT))
+		_sel_box.add_child(UiTheme.label(str(l), UiTheme.FS_SEL_LINE, Art.TEXT))
 	var q: Array = info.get("queue", [])
 	if not q.is_empty():
 		var qh := HBoxContainer.new()
-		qh.add_child(UiTheme.label("Queue:", 12, Art.TEXT_DIM))
+		qh.add_child(UiTheme.label("Queue:", UiTheme.FS_SMALL, Art.TEXT_DIM))
 		for i in q.size():
 			var item: Dictionary = q[i]
 			var b := UiTheme.button(str(item.label), func(): action.emit("cancel", i), "Click to cancel (refund)")
-			b.add_theme_font_size_override("font_size", 12)
+			b.add_theme_font_size_override("font_size", UiTheme.FS_QUEUE)
 			if i == 0 and item.has("frac"):
 				b.text = "%s %d%%" % [item.label, int(float(item.frac) * 100)]
 			qh.add_child(b)
@@ -258,8 +259,8 @@ func set_commands(title: String, cmds: Array) -> void:
 		c.queue_free()
 	for c in cmds:
 		var b := UiTheme.button("%s\n[%s]" % [c.label, c.hotkey] if str(c.get("hotkey", "")) != "" else str(c.label), func(): action.emit(str(c.id), c.get("arg", null)), str(c.get("tooltip", "")))
-		b.custom_minimum_size = Vector2(102, 52)
-		b.add_theme_font_size_override("font_size", 13)
+		b.custom_minimum_size = Vector2(112, 56)
+		b.add_theme_font_size_override("font_size", UiTheme.FS_CMD)
 		b.disabled = not bool(c.get("enabled", true))
 		_cmd_grid.add_child(b)
 
@@ -270,7 +271,7 @@ func _build_side() -> void:
 	_think_scroll.offset_left = -420
 	_think_scroll.offset_right = -8
 	_think_scroll.offset_top = 48
-	_think_scroll.offset_bottom = -250
+	_think_scroll.offset_bottom = -266
 	_think_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	_think_scroll.mouse_filter = Control.MOUSE_FILTER_PASS
 	root.add_child(_think_scroll)
@@ -305,7 +306,7 @@ func alert(text: String, color: Color = Art.AMBER, secs: float = 3.0) -> void:
 	if now - int(_recent_alerts.get(text, -100000)) < 4000:
 		return   # same alert still on screen
 	_recent_alerts[text] = now
-	var l := UiTheme.neon_label(text, 17, color)
+	var l := UiTheme.neon_label(text, UiTheme.FS_ALERT, color)
 	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_alerts.add_child(l)
 	if _alerts.get_child_count() > 4:
@@ -325,13 +326,13 @@ func _build_overlays() -> void:
 	_paused_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_paused_label.visible = false
 	root.add_child(_paused_label)
-	_help = _center_panel(640, 430)
+	_help = _center_panel(800, 470)
 	var hv := VBoxContainer.new()
 	hv.add_theme_constant_override("separation", 8)
 	_help.add_child(hv)
 	var hh := HBoxContainer.new()
-	hh.add_child(UiTheme.neon_label("CONTROLS", 22, Art.CYAN))
-	var hint := UiTheme.label("   F1 / Esc to close", 12, Art.TEXT_DIM)
+	hh.add_child(UiTheme.neon_label("CONTROLS", UiTheme.FS_HEADING, Art.CYAN))
+	var hint := UiTheme.label("   F1 / Esc to close", UiTheme.FS_SMALL, Art.TEXT_DIM)
 	hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	hh.add_child(hint)
 	hv.add_child(hh)
@@ -342,26 +343,27 @@ func _build_overlays() -> void:
 	hv.add_child(grid)
 	for row in HELP_ROWS:
 		for i in 2:
-			var k := UiTheme.label(str(row[i * 2]), 13, Art.AMBER)
-			k.custom_minimum_size = Vector2(88, 0)
+			var k := UiTheme.label(str(row[i * 2]), UiTheme.FS_HELP, Art.AMBER)
+			k.add_theme_font_override("font", UiTheme.bold_font())
+			k.custom_minimum_size = Vector2(112, 0)
 			k.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 			grid.add_child(k)
-			var d := UiTheme.label(str(row[i * 2 + 1]), 13, Art.TEXT)
-			d.custom_minimum_size = Vector2(196, 0)
+			var d := UiTheme.label(str(row[i * 2 + 1]), UiTheme.FS_HELP, Art.TEXT)
+			d.custom_minimum_size = Vector2(240, 0)
 			grid.add_child(d)
-	var tip := UiTheme.label("Workers: B barracks / F factory, then click a lit spot (Shift keeps placing).\nBuildings: Q trains, right-click sets rally. Pending orders (A, R) also accept a minimap click.", 12, Art.TEXT_DIM)
+	var tip := UiTheme.label("Workers: B barracks / F factory, then click a lit spot (Shift keeps placing).\nBuildings: Q trains, right-click sets rally. Pending orders (A, R) also accept a minimap click.", UiTheme.FS_SMALL, Art.TEXT_DIM)
 	hv.add_child(tip)
 	hv.add_child(UiTheme.button("Close", func(): _help.visible = false))
-	_menu = _center_panel(320, 260)
+	_menu = _center_panel(380, 300)
 	var mv := VBoxContainer.new()
 	mv.add_theme_constant_override("separation", 10)
 	_menu.add_child(mv)
-	mv.add_child(UiTheme.neon_label("MENU", 24, Art.MAGENTA))
+	mv.add_child(UiTheme.neon_label("MENU", UiTheme.FS_HEADING, Art.MAGENTA))
 	mv.add_child(UiTheme.button("Resume", func(): toggle_menu()))
 	mv.add_child(UiTheme.button("Controls", func(): _menu.visible = false; toggle_help()))
 	mv.add_child(UiTheme.button("Surrender / Quit to menu", func(): action.emit("quit_to_menu", null)))
 	mv.add_child(UiTheme.button("Exit game", func(): action.emit("exit", null)))
-	_end_panel = _center_panel(520, 300)
+	_end_panel = _center_panel(600, 340)
 
 func _center_panel(w: float, h: float) -> PanelContainer:
 	var p := PanelContainer.new()
@@ -371,6 +373,8 @@ func _center_panel(w: float, h: float) -> PanelContainer:
 	p.offset_right = w * 0.5
 	p.offset_top = -h * 0.5 - 60
 	p.offset_bottom = h * 0.5 - 60
+	p.grow_horizontal = Control.GROW_DIRECTION_BOTH   # grow evenly if the content needs more room
+	p.grow_vertical = Control.GROW_DIRECTION_BOTH
 	p.visible = false
 	root.add_child(p)
 	return p
@@ -402,7 +406,7 @@ func show_end(title: String, color: Color, lines: Array) -> void:
 	t.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(t)
 	for l in lines:
-		var ll := UiTheme.label(str(l), 15, Art.TEXT)
+		var ll := UiTheme.label(str(l), UiTheme.FS_END_LINE, Art.TEXT)
 		ll.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		v.add_child(ll)
 	var hb := HBoxContainer.new()
