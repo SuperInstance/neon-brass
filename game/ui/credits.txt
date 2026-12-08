@@ -5,6 +5,8 @@ Graphics
   Particle Pack, Smoke Particles, UI Pack (Sci-Fi), Cursor Pack, Game Icons — CC0 1.0
   Particle Pack filter templates: Indigo Ray, Craig Nisbet, Zoltan Erdokovy, Heliagon,
   ThreeDee, Killst4r and Tim2501
+  ambientCG (ambientcg.com) — Asphalt 031, Concrete 034, Metal Plates 006
+  surface textures — CC0 1.0
 
 Fonts
   Orbitron — Matt McInerney & The Orbitron Project Authors — SIL Open Font License 1.1
@@ -40,7 +42,7 @@ Licences: CC0 1.0 https://creativecommons.org/publicdomain/zero/1.0/
           CC BY 3.0 https://creativecommons.org/licenses/by/3.0/
           CC BY 4.0 https://creativecommons.org/licenses/by/4.0/
           SIL OFL 1.1 https://openfontlicense.org
-Sources: kenney.nl, opengameart.org, github.com/google/fonts
+Sources: kenney.nl, opengameart.org, ambientcg.com, github.com/google/fonts
 Some audio was converted to Ogg Vorbis from MP3/FLAC/WAV sources; otherwise
 unmodified.
 

@@ -167,6 +167,7 @@ func _build_ground() -> void:
 	var mat := ShaderMaterial.new()
 	mat.shader = GROUND_SHADER
 	mat.set_shader_parameter("map_tex", mtex)
+	Mats.ground_textures(mat)
 	_register_fog(mat)
 	# chunked so each chunk gets its own nearby lights (gl_compatibility per-object light limit)
 	var pm := PlaneMesh.new()
@@ -217,6 +218,7 @@ func _tower_mat(seed: float, fog: bool) -> ShaderMaterial:
 	m.shader = TOWER_SHADER
 	m.set_shader_parameter("seed", seed)
 	m.set_shader_parameter("window_density", 0.3 + _rng.randf() * 0.2)
+	Mats.tower_textures(m)
 	if fog:
 		_register_fog(m)
 	else:
@@ -512,7 +514,7 @@ func _build_props() -> void:
 
 func _build_rain() -> void:
 	_rain = CPUParticles3D.new()
-	_rain.amount = 900
+	_rain.amount = 250   # 900 streaks read as noise over the units (#33)
 	_rain.lifetime = 0.9
 	_rain.preprocess = 1.0
 	var q := QuadMesh.new()

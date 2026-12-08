@@ -16,6 +16,8 @@ Graphics
   Particle Pack, Smoke Particles, UI Pack (Sci-Fi), Cursor Pack, Game Icons — CC0 1.0
   Particle Pack filter templates: Indigo Ray, Craig Nisbet, Zoltan Erdokovy, Heliagon,
   ThreeDee, Killst4r and Tim2501
+  ambientCG (ambientcg.com) — Asphalt 031, Concrete 034, Metal Plates 006
+  surface textures — CC0 1.0
 
 Fonts
   Orbitron — Matt McInerney & The Orbitron Project Authors — SIL Open Font License 1.1
@@ -51,7 +53,7 @@ Licences: CC0 1.0 https://creativecommons.org/publicdomain/zero/1.0/
           CC BY 3.0 https://creativecommons.org/licenses/by/3.0/
           CC BY 4.0 https://creativecommons.org/licenses/by/4.0/
           SIL OFL 1.1 https://openfontlicense.org
-Sources: kenney.nl, opengameart.org, github.com/google/fonts
+Sources: kenney.nl, opengameart.org, ambientcg.com, github.com/google/fonts
 Some audio was converted to Ogg Vorbis from MP3/FLAC/WAV sources; otherwise
 unmodified.
 
@@ -78,6 +80,7 @@ Paths are relative to `game/assets/`. One row per pack directory; every file in 
 | `ui/kenney_ui_scifi/{grey,green,yellow,extra}/*.png` | https://kenney.nl/assets/ui-pack-sci-fi | Kenney Vleugels | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | optional | Panels, buttons, bars and crosshairs. Green = Hackers, yellow = Suits, grey = neutral. Blue and red dropped. |
 | `ui/kenney_cursors/*.png` (32) | https://kenney.nl/assets/cursor-pack | Kenney Vleugels | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | optional | Outline 32 px cursors: pointer, target, hand, build, gather, edge-scroll, busy, forbidden. |
 | `ui/kenney_game_icons/*.png` | https://kenney.nl/assets/game-icons | Kenney Vleugels | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | optional | White 1x icon set (menu, media, settings, warning). |
+| `terrain/ambientcg/{Asphalt031,Concrete034,MetalPlates006}_1K-JPG_*.jpg` (7) | https://ambientcg.com/view?id=Asphalt031 , https://ambientcg.com/view?id=Concrete034 , https://ambientcg.com/view?id=MetalPlates006 | Lennart Demes (ambientCG) | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | not required | 1K JPG maps, unmodified: Color + NormalGL for all three, Roughness for the asphalt. Sampled in world space by `render/shaders/ground.gdshader` (road, sidewalk) and `tower.gdshaderinc` (walls, roofs, Suits HQ glass). Imported VRAM-compressed with mipmaps; normal maps flagged as normal maps. `SOURCE.txt` holds URLs and licence (checked 2026-12-07). |
 | `fonts/kenney_fonts/Kenney Future*.ttf` | https://kenney.nl/assets/ui-pack-sci-fi (bundled font) | Kenney Vleugels | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | optional | UI font that matches the panels. |
 | `fonts/orbitron/Orbitron-wght.ttf` | https://github.com/google/fonts/tree/main/ofl/orbitron (upstream https://github.com/theleagueof/orbitron) | Matt McInerney / The Orbitron Project Authors | SIL OFL 1.1 — https://openfontlicense.org | "Orbitron, Copyright 2018 The Orbitron Project Authors, SIL OFL 1.1" | Display font. A variable font (wght 400–900). The file was renamed from `Orbitron[wght].ttf`; the font data is unmodified. `OFL.txt` is included. |
 | `fonts/audiowide/Audiowide-Regular.ttf` | https://github.com/google/fonts/tree/main/ofl/audiowide | Brian J. Bonislawsky DBA Astigmatic (AOETI) | SIL OFL 1.1 — https://openfontlicense.org | "Audiowide, Copyright (c) 2012 Astigmatic, SIL OFL 1.1" | Alternative display font for titles and the logo. `OFL.txt` is included. |

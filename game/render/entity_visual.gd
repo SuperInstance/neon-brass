@@ -448,7 +448,7 @@ func _build_building() -> void:
 	var concrete := Mats.matte(Color(0.3, 0.29, 0.32), 0.85)
 	var wall := Mats.metal(Color(0.4, 0.29, 0.2), 0.75, 0.35) if hack else Mats.matte(Color(0.42, 0.42, 0.48), 0.45)
 	var roof := Mats.metal(Color(0.2, 0.21, 0.25), 0.6, 0.5)
-	var glass := Mats.emissive(_team, 0.55, Color(0.04, 0.07, 0.1))
+	var glass := Mats.windows(_team)   # dark glass + team-lit windows, not a solid team slab (#33)
 	var team_glow := Mats.glow(_team, 2.6)
 	var acc := Mats.glow(Art.faction_accent(faction), 2.2)
 	# plinth / footprint pad with neon edge
@@ -462,8 +462,8 @@ func _build_building() -> void:
 				_trim(1.47, s * 0.78, s * 0.78, team_glow)
 				_box(_model_root, Vector3(s * 0.46, 1.5, s * 0.46), iron, Vector3(0, 2.2, 0))       # server spire
 				for side in [-1, 1]:
-					_box(_model_root, Vector3(0.05, 1.3, s * 0.3), team_glow, Vector3(side * s * 0.235, 2.2, 0), true)
-					_box(_model_root, Vector3(s * 0.3, 1.3, 0.05), team_glow, Vector3(0, 2.2, side * s * 0.235), true)
+					_box(_model_root, Vector3(0.05, 1.3, s * 0.3), glass, Vector3(side * s * 0.235, 2.2, 0), true)
+					_box(_model_root, Vector3(s * 0.3, 1.3, 0.05), glass, Vector3(0, 2.2, side * s * 0.235), true)
 				_box(_model_root, Vector3(s * 0.5, 0.1, s * 0.5), brass, Vector3(0, 2.98, 0))
 				_cyl(_model_root, 0.05, 0.1, 1.5, brass, Vector3(0.35, 3.7, 0.35))              # mast
 				_sphere(_model_root, 0.11, acc, Vector3(0.35, 4.48, 0.35), true)
@@ -496,7 +496,7 @@ func _build_building() -> void:
 				_stack(Vector3(-s * 0.33, 0.97, -s * 0.3), 0.12, 0.7, brass, iron)
 			var l := OmniLight3D.new()
 			l.light_color = _team
-			l.light_energy = 2.4
+			l.light_energy = 1.2
 			l.omni_range = 7.0
 			l.position = Vector3(0, 2.5, 0)
 			_model_root.add_child(l)

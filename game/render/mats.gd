@@ -114,5 +114,49 @@ static func soft_dot_texture() -> Texture2D:
 		_cache["_softdot"] = t
 	return _cache["_softdot"]
 
+## CC0 ambientCG surface maps (#33), see assets/terrain/ambientcg/SOURCE.txt.
+const SURF := "res://assets/terrain/ambientcg/"
+
+static func surface(name: String) -> Texture2D:
+	var key := "_surf" + name
+	if not _cache.has(key):
+		_cache[key] = load(SURF + name + ".jpg")
+	return _cache[key]
+
+## Texture slots shared by tower.gdshaderinc users (city blocks, Suits HQ glass).
+static func tower_textures(m: ShaderMaterial) -> void:
+	m.set_shader_parameter("wall_albedo", surface("Concrete034_1K-JPG_Color"))
+	m.set_shader_parameter("wall_normal", surface("Concrete034_1K-JPG_NormalGL"))
+	m.set_shader_parameter("roof_albedo", surface("MetalPlates006_1K-JPG_Color"))
+	m.set_shader_parameter("roof_normal", surface("MetalPlates006_1K-JPG_NormalGL"))
+
+static func ground_textures(m: ShaderMaterial) -> void:
+	m.set_shader_parameter("asphalt_albedo", surface("Asphalt031_1K-JPG_Color"))
+	m.set_shader_parameter("asphalt_normal", surface("Asphalt031_1K-JPG_NormalGL"))
+	m.set_shader_parameter("asphalt_rough", surface("Asphalt031_1K-JPG_Roughness"))
+	m.set_shader_parameter("sidewalk_albedo", surface("Concrete034_1K-JPG_Color"))
+	m.set_shader_parameter("sidewalk_normal", surface("Concrete034_1K-JPG_NormalGL"))
+
+const TOWER_SHADER := preload("res://render/shaders/tower.gdshader")
+
+## Dark glass curtain wall with team-coloured lit windows (Suits HQ). Replaces the solid
+## emissive slab that read as a flat magenta/cyan block (#33 R7.1).
+static func windows(team: Color) -> ShaderMaterial:
+	var key := "win%s" % team.to_html()
+	if not _cache.has(key):
+		var m := ShaderMaterial.new()
+		m.shader = TOWER_SHADER
+		m.set_shader_parameter("fog_enabled", 0.0)
+		m.set_shader_parameter("wall", Vector3(0.05, 0.06, 0.08))
+		m.set_shader_parameter("trim", Vector3(team.r, team.g, team.b) * 0.35)
+		m.set_shader_parameter("window_density", 0.55)
+		m.set_shader_parameter("window_energy", 1.3)
+		m.set_shader_parameter("tint", Color(team.r, team.g, team.b, 0.85))
+		m.set_shader_parameter("seed", 5.0)
+		m.set_shader_parameter("detail", 0.4)
+		tower_textures(m)
+		_cache[key] = m
+	return _cache[key]
+
 static func clear() -> void:
 	fog_materials.clear()
