@@ -42,7 +42,10 @@ static func scene(p: String) -> Node3D:
 	if p == "" or not ResourceLoader.exists(p):
 		return null
 	var ps := Art.res(p) as PackedScene
-	return ps.instantiate() as Node3D if ps else null
+	var n: Node3D = ps.instantiate() as Node3D if ps else null
+	if n:
+		Mats.adapt_model(n)   # compat-equivalent colours on Metal (#25)
+	return n
 
 ## Bounds of every mesh under `n`, in n's local space.
 static func bounds(n: Node3D) -> AABB:
@@ -140,7 +143,7 @@ static func kit_material(src: Material, seed: float, tint: Color = Color(0, 0, 0
 		var m := ShaderMaterial.new()
 		m.shader = KIT_FADE_SHADER if fade else KIT_SHADER
 		if tex:
-			m.set_shader_parameter("colormap", tex)
+			m.set_shader_parameter("colormap", Mats.tex(tex))   # compat-equivalent on Metal (#25)
 		m.set_shader_parameter("seed", seed)
 		m.set_shader_parameter("tint", tint)
 		_kit_cache[key] = m
