@@ -11,8 +11,11 @@ A steampunk city at night, drawn like an inked illustration: a near-black, almos
 1. **The street is the darkest large shape.** Unlit asphalt sits around 5-10% display brightness, neutral (no violet or blue cast). Sidewalks are one step lighter, roofs one step darker than their walls.
 2. **Light has a source.** Brightness on the ground comes from a lamp, a sign, a vent, a building, a brass node or an explosion. No ambient glow, no self-lit road paint or kerbs.
 3. **Contact is dark.** Ground darkens against walls and under units; walls darken toward the street. Nothing floats.
+   Status: started. Tiling asphalt and sett detail maps from `docs/concept/ground_road.jpg` / `ground_cobble.jpg` are in the ground shader; tram rails, painted decals and stains are still open.
 4. **Three value bands.** Dark base (street, roofs, walls), mid (light pools, lit walls, unit bodies), bright (neon, windows, muzzle flashes, team rings). Bloom is reserved for the bright band.
+   Status: done for seven lettered signs cut from `docs/concept/neon_signs.jpg` (Look feature `signs`). Shaped glyph signs are still open.
 5. **Ink holds the shapes.** Every silhouette gets a thin dark line, so simple models read as drawn objects and stay legible on a dark ground.
+   Status: two faction portraits are processed (`game/assets/ui/neon_brass_concept/`, manifest ids `ui.portrait.*`) but not wired into the HUD yet; unit cards are still open.
 
 ## Palette
 
@@ -25,7 +28,7 @@ A steampunk city at night, drawn like an inked illustration: a near-black, almos
 | Lamp light | warm `#ffcc94` | street lamps, city windows (amber `#ff943d` to `#ffcc80`), vents |
 | Hackers | cyan `#26f2ff` | team rings, trims, pools, lasers |
 | Suits | magenta `#ff389e` | team rings, trims, pools |
-| Sign neon | amber, violet, lime plus the two team hues | thin accents on facades, each with its own pool |
+| Sign neon | cyan, magenta, orange, amber tubes; two unlit painted plates | painted street signs on facades, each with its own pool (plates get a dim warm one) |
 | Haze / mist | deep teal `#1a2430` | distance fog, low mist |
 | Fire | orange `#ff8c26` to white core | explosions, embers in fresh scorch marks |
 

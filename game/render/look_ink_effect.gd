@@ -4,8 +4,8 @@ extends CompositorEffect
 ## full-screen triangle into the resolved colour buffer after the scene pass has ended, so the scene
 ## pass is not split the way a depth-reading material splits it on the mobile renderer
 ## (render/shaders/post_ink.gdshader, kept as the fallback: `--look-off=inkfx`).
-## Same maths as that shader; ink also fades on bright pixels, because here it lands on top
-## of the additive effects. Approach after Hollowcore's post shader (MIT, (c) 2026 Kevin Ngo;
+## Same maths as that shader. It runs after the transparent pass, so ink lands on top of
+## additive effects (it cannot read the colour it blends onto). Approach after Hollowcore's post shader (MIT, (c) 2026 Kevin Ngo;
 ## see ASSETS.md "Third-party code").
 
 const VERT := """
