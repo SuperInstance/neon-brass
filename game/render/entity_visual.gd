@@ -34,6 +34,7 @@ var _anim: AnimationPlayer      # skinned model (units): idle / move / work / at
 var _clips := {}                # role -> animation name
 ## GL Compatibility re-skins every animated character each frame (transform feedback, ~0.4 ms
 ## per character on Apple GL): there the rigid Mini Characters become per-bone static parts.
+static var _rim_cache := {}     # manifest `rim` variants of the team rim material
 static var _rigid_anim := RenderingServer.get_current_rendering_method() == "gl_compatibility"
 var _glow_surfs: Array = []     # [[MeshInstance3D, surface, glow material]] team/emit model surfaces
 var _muzzle: Variant = null     # Vector3 in _turret space (model "Muzzle" marker), else null
@@ -397,7 +398,7 @@ func _build_unit_model() -> bool:
 	if type == "worker":
 		var cp := Models.v3(e.get("carry"), Vector3(-0.25, 0.8, 0)) * h
 		_carry = _box(_body, Vector3(0.26, 0.2, 0.26), Mats.glow(CARRY_COL, CARRY_ENERGY), cp, true)
-	_model_shading(true)
+	_model_shading(true, e.get("rim", {}))
 	_team_base(footprint)
 	return true
 
@@ -420,9 +421,22 @@ func _hold(m: Node3D, hd: Dictionary) -> void:
 		ba.add_child(prop)
 
 ## Team rim + shadow budget (#18) on model meshes: only the larger parts cast shadows.
-func _model_shading(rim: bool) -> void:
+## `spec` (manifest `rim`: {intensity, power, base}) narrows or weakens the rim for models
+## that carry their own colours and team trim.
+func _model_shading(rim: bool, spec: Variant = null) -> void:
 	# lighter than the primitives' 0.7: big character heads read as solid team blobs otherwise
-	var rim_mat := Mats.rim(Color(0.0, 0.55, 1.0) if _team.b > _team.r else _team, 0.4)
+	var rim_col := Color(0.0, 0.55, 1.0) if _team.b > _team.r else _team
+	var rim_mat := Mats.rim(rim_col, 0.4)
+	if spec is Dictionary and not spec.is_empty():
+		var key := "%s%s" % [rim_col.to_html(), JSON.stringify(spec)]
+		if not _rim_cache.has(key):
+			var rm: ShaderMaterial = Mats.rim(rim_col, float(spec.get("intensity", 0.4))).duplicate()
+			if spec.has("power"):
+				rm.set_shader_parameter("power", float(spec.power))
+			if spec.has("base"):
+				rm.set_shader_parameter("base", float(spec.base))
+			_rim_cache[key] = rm
+		rim_mat = _rim_cache[key]
 	var parts: Array = []
 	var biggest := 0.0
 	for c in _body.find_children("*", "MeshInstance3D", true, false):

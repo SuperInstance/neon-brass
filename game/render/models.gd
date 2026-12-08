@@ -16,6 +16,7 @@ extends RefCounted
 ##                (one-material characters, see assets/tools/blender/nb_characters.py)
 ##   emit         {material name: ["#rrggbb", energy]} fixed-colour glowing surfaces
 ##   parts        [{path, pos: [x, y, z] in footprint units, yaw, size (fraction of footprint)}]
+##   rim          {intensity, power, base} team rim light on a unit (default 0.4, 3.4, look base)
 ##   anims        {idle, move, work, attack: animation names} (skinned characters)
 ##   carry        [x, y, z] carried-brass crate, as fractions of the unit height
 ##   hand         {path, bone, pos, rot, size} prop held in a bone (infantry weapon)

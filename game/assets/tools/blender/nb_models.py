@@ -50,6 +50,7 @@ PALETTE = {
     # brass node
     "rock": ("#5e5248", 0.85, 0.0),
     "ore": ("#d39c40", 0.35, 0.5),
+    "teampaint": ("#1b8f9c", 0.6, 0.0),
     "crystal": ("#ffa933", 0.3, 0.0, 1.6),
 }
 # Workbench has no emission: brighter viewport colours for the contact sheets only.
@@ -294,13 +295,17 @@ def tank_hackers():
         m.strut(knee, ankle, 0.1, "iron", w2=0.12)
         m.cyl(0.08, 0.2, (knee.x, knee.y, z - 0.1), "iron", seg=6, rot=(90, 0, 0))
         m.box((0.42, 0.08, 0.24), (0.1, 0, z), "iron", base=True, bevel=0.02)
-        m.box((0.12, 0.07, 0.26), (0.26, 0.05, z), "copper", base=True)
+        m.box((0.2, 0.07, 0.26), (0.22, 0.05, z), "teampaint", base=True)       # toe cap
+        m.box((0.16, 0.05, 0.19), (-0.2, 0.36, z), "teampaint", base=True)      # knee pad, seen from above
     m.part("Turret", (0, hip_y + 0.08, 0))
     ty = hip_y + 0.08
     r = 0.31
     m.cyl(r, 0.3, (0, ty, 0), "copper", seg=10)
     m.dome(r, (0, ty + 0.3, 0), "copper", seg=10, rings=3, squash=0.8)
     m.cyl(r + 0.02, 0.05, (0, ty + 0.27, 0), "rust", seg=10)
+    # team paint: a band round the boiler and a painted crown on the dome
+    m.cyl(r + 0.012, 0.1, (0, ty + 0.0, 0), "teampaint", seg=10)
+    m.cyl(0.235, 0.085, (0, ty + 0.3 + 0.165, 0), "teampaint", r2=0.12, seg=10)
     m.cyl(0.07, 0.08, (0, ty + 0.3 + r * 0.8 - 0.02, 0), "rust", seg=6)
     # dish emitter facing +x
     m.cyl(0.09, 0.14, (r - 0.06, ty + 0.2, 0), "rust", seg=6, rot=(0, 0, -90))
@@ -489,18 +494,22 @@ def tank_suits():
         z = sz * 0.4
         m.prism([(-0.78, 0.1), (-0.66, 0.0), (0.66, 0.0), (0.8, 0.12), (0.72, 0.3), (-0.72, 0.3)], 0.24, (0, 0, z), "iron")
         m.box((1.5, 0.05, 0.16), (0.0, 0.3, sz * 0.36), "gold", base=True)     # fender
-        m.box((1.0, 0.025, 0.06), (-0.05, 0.35, sz * 0.37), "team", base=True)
+        m.box((1.3, 0.012, 0.13), (0.0, 0.35, sz * 0.36), "teampaint", base=True)  # painted fender top
+        m.box((1.0, 0.025, 0.04), (-0.05, 0.36, sz * 0.37), "team", base=True)
         for x in (-0.5, -0.17, 0.17, 0.5):
             m.box((0.08, 0.03, 0.1), (x, 0.3, sz * 0.49), "gold", base=True)    # track guards
         m.box((1.1, 0.06, 0.03), (0.0, 0.2, z + sz * 0.125), "team")
     m.prism([(-0.74, 0.14), (0.6, 0.14), (0.8, 0.3), (0.5, 0.5), (-0.74, 0.5)], 0.6, (0, 0, 0), "gold")
     m.box((0.3, 0.03, 0.4), (-0.52, 0.5, 0), "iron", base=True)                 # engine grille
+    m.box((0.3, 0.02, 0.5), (0.657, 0.412, 0), "teampaint", rot=(0, 0, -33.7))   # painted glacis
     m.cyl(0.07, 0.26, (-0.62, 0.5, 0.2), "gold", seg=6)
     m.cyl(0.09, 0.05, (-0.62, 0.74, 0.2), "iron", seg=6)
     m.part("Turret", (0.0, 0.5, 0.0))
     ty = 0.5
     m.prism([(-0.36, -0.28), (0.2, -0.28), (0.36, -0.14), (0.36, 0.14), (0.2, 0.28), (-0.36, 0.28)], 0.26,
             (0, ty + 0.13, 0), "gold", rot=(90, 0, 0))
+    m.prism([(-0.3, -0.22), (0.17, -0.22), (0.3, -0.1), (0.3, 0.1), (0.17, 0.22), (-0.3, 0.22)], 0.02,
+            (0, ty + 0.265, 0), "teampaint", rot=(90, 0, 0))                    # painted turret roof
     m.cyl(0.14, 0.07, (-0.1, ty + 0.26, 0.04), "iron", seg=8)
     m.cyl(0.09, 0.025, (-0.1, ty + 0.33, 0.04), "team", seg=8)
     m.box((0.3, 0.025, 0.07), (-0.1, ty + 0.26, -0.2), "team", base=True)

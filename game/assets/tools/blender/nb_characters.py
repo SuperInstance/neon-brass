@@ -35,15 +35,17 @@ FPS = 24
 # colours
 SKIN = "#d9a47a"
 HAIR = "#4a3426"
-DENIM = "#4d6f91"
-SHIRT = "#c9b089"
-LEATHER = "#6e4a30"
+CANVAS = "#a8763f"
+CANVAS_D = "#6e4c2c"
+SHIRT = "#ead7a4"
+LEATHER = "#7d5230"
 COPPER = "#e08a40"
 TIN = "#b0b8ba"
 IRON = "#33363e"
-OLIVE = "#84804f"
-OLIVE_D = "#5c5a3a"
-CLOTH_D = "#30333b"
+OLIVE = "#c2b05e"
+OLIVE_D = "#8a8446"
+COATB = "#8a5c34"
+TROUSER = "#5e4630"
 BLACK = "#24262e"
 COAT = "#2e3039"
 GOLD = "#ffb040"
@@ -84,9 +86,9 @@ def _legs(m, hip, hip_w, w, d, col, boot, team_band=False):
 def tinker():
     """Hackers worker: overalls, goggles, brass pack with a team lamp, wrench."""
     m = Char("worker_hackers", 1.0, 0.34, 0.66, 0.7, 0.09, 0.2)
-    _legs(m, 0.34, 0.09, 0.13, 0.14, DENIM, LEATHER)
+    _legs(m, 0.34, 0.09, 0.13, 0.14, CANVAS_D, LEATHER)
     m.bone("torso")
-    m.box((0.24, 0.36, 0.34), (0, 0.34, 0), DENIM, base=True, bevel=0.02)
+    m.box((0.24, 0.36, 0.34), (0, 0.34, 0), CANVAS, base=True, bevel=0.02)
     m.box((0.26, 0.1, 0.36), (0, 0.6, 0), SHIRT, base=True)
     m.box((0.25, 0.05, 0.35), (0, 0.4, 0), LEATHER, base=True)              # belt
     m.box((0.2, 0.36, 0.3), (-0.21, 0.36, 0), COPPER, base=True, bevel=0.03)  # pack
@@ -145,10 +147,10 @@ def clerk():
 def cutout():
     """Hackers infantry: hooded scavenger, team seams, long brass rifle."""
     m = Char("infantry_hackers", 1.0, 0.42, 0.8, 0.84, 0.1, 0.23)
-    _legs(m, 0.42, 0.1, 0.13, 0.14, CLOTH_D, IRON, team_band=True)
+    _legs(m, 0.42, 0.1, 0.13, 0.14, TROUSER, LEATHER, team_band=True)
     m.bone("torso")
-    m.box((0.24, 0.4, 0.36), (0, 0.42, 0), CLOTH_D, base=True, bevel=0.02)
-    m.cyl(0.3, 0.2, (-0.01, 0.68, 0), OLIVE, r2=0.2, seg=8)                  # shoulder cape
+    m.box((0.24, 0.4, 0.36), (0, 0.42, 0), COATB, base=True, bevel=0.02)
+    m.cyl(0.3, 0.2, (-0.01, 0.68, 0), OLIVE_D, r2=0.2, seg=8)                  # shoulder cape
     m.box((0.04, 0.3, 0.04), (-0.13, 0.42, 0), "team", base=True)           # spine seam
     m.bone("head")
     m.cyl(0.2, 0.16, (0, 0.84, 0), OLIVE, r2=0.17, seg=8)                    # hood
@@ -157,10 +159,10 @@ def cutout():
     m.box((0.03, 0.03, 0.16), (0.165, 0.93, 0), "team", base=True)           # visor slit
     # arms forward on the rifle (rest pose = aiming); the rifle rides the torso
     m.bone("arm.R")
-    m.strut((0, 0.78, 0.23), (0.2, 0.62, 0.16), 0.11, CLOTH_D)
+    m.strut((0, 0.78, 0.23), (0.2, 0.62, 0.16), 0.11, COATB)
     m.strut((0.06, 0.745, 0.21), (0.14, 0.675, 0.18), 0.125, "team", w2=0.125)
     m.bone("arm.L")
-    m.strut((0, 0.78, -0.23), (0.34, 0.64, -0.02), 0.11, CLOTH_D)
+    m.strut((0, 0.78, -0.23), (0.34, 0.64, -0.02), 0.11, COATB)
     m.strut((0.12, 0.735, -0.155), (0.2, 0.7, -0.105), 0.125, "team", w2=0.125)
     m.bone("torso")
     m.box((0.5, 0.07, 0.06), (0.36, 0.63, 0.1), COPPER)                      # rifle body

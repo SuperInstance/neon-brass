@@ -15,6 +15,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 MANIFEST = os.path.join(HERE, "..", "..", "..", "ui", "art_manifest.json")
 RES = "res://assets/models/neon_brass/"
 WARM = ["#ffb45a", 1.2]
+# Hackers characters: thin weak rim, no flat team light, so their own colours read
+HACKER_RIM = {"intensity": 0.2, "power": 5.0, "base": 0.0}
+# tank panels painted in the team colour: a dim team light on a dark base, not neon
+TEAM_PAINT = {"teampaint": 0.5}
 WORKER = {"idle": "idle", "move": "walk", "work": "work"}
 SOLDIER = {"idle": "idle", "move": "walk", "attack": "shoot"}
 
@@ -42,19 +46,19 @@ ENTRIES = {
         "emit": {"crystal": ["#ffa933", 1.6]},
         "note": "Brass ore: dark boulders, brass seams, glowing crystal clusters."}),
     "model.unit.tank.hackers": ("tank_hackers", {
-        "footprint": 1.6, "team_energy": 0.9, "team": ["team"], "turret": {"node": "Turret"},
+        "footprint": 1.6, "team_energy": 0.9, "team": ["team"], "team_glow": TEAM_PAINT, "turret": {"node": "Turret"},
         "note": "Rattletrap: boiler walker with a dish emitter. Hull + Turret nodes, faces +X."}),
     "model.unit.tank.suits": ("tank_suits", {
-        "footprint": 1.9, "team_energy": 0.9, "team": ["team"], "turret": {"node": "Turret"},
+        "footprint": 1.9, "team_energy": 0.9, "team": ["team"], "team_glow": TEAM_PAINT, "turret": {"node": "Turret"},
         "note": "Brassback: brass tracked tank, twin guns. Hull + Turret nodes, faces +X."}),
     "model.unit.worker.hackers": ("worker_hackers", {
-        "team": ["team"], "team_energy": 1.1, "vertex_color": ["paint"], "anims": WORKER, "carry": [-0.22, 0.95, 0],
+        "team": ["team"], "team_energy": 1.1, "vertex_color": ["paint"], "rim": HACKER_RIM, "anims": WORKER, "carry": [-0.22, 0.95, 0],
         "note": "Tinker: overalls, goggles, brass pack with a team lamp, wrench. Faces +X."}),
     "model.unit.worker.suits": ("worker_suits", {
         "team": ["team"], "team_energy": 1.1, "vertex_color": ["paint"], "anims": WORKER, "carry": [-0.22, 0.95, 0],
         "note": "Clerk-Unit: black office robot, brass mask and gears, toolbox. Faces +X."}),
     "model.unit.infantry.hackers": ("infantry_hackers", {
-        "team": ["team"], "team_energy": 1.1, "vertex_color": ["paint"], "anims": SOLDIER,
+        "team": ["team"], "team_energy": 1.1, "vertex_color": ["paint"], "rim": HACKER_RIM, "anims": SOLDIER,
         "note": "Cutout: hooded scavenger with a long brass rifle. Faces +X."}),
     "model.unit.infantry.suits": ("infantry_suits", {
         "team": ["team"], "team_energy": 1.1, "vertex_color": ["paint"], "anims": SOLDIER,
