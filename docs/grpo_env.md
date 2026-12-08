@@ -16,8 +16,8 @@ The reward compares D with the seat's own scripted move at the same state.
 godot --headless --path game --import                                   # once per checkout
 godot --headless --path game -s res://runner/branch_selftest.gd         # determinism checks (25)
 godot --headless --path game -s res://runner/branch_server.gd           # the server (JSON lines)
-python3 harness/grpo_env/build_pool.py <traces...> --out-dir traces/grpo_pool_v1 --per-match 40
-python3 harness/grpo_env/noise_study.py traces/grpo_pool_v1 --n 200 --procs 8 --out traces/grpo_noise_v1.json [--bad-moves]
+python3 harness/grpo_env/build_pool.py <traces...> --out-dir traces/grpo_pool_v2 --per-match 30
+python3 harness/grpo_env/noise_study.py traces/grpo_pool_v2 --n 200 --procs 8 --out traces/grpo_noise_v1.json [--bad-moves]
 python3 -m unittest discover -s harness/tests -t harness/tests -p test_grpo_env.py
 ```
 
@@ -26,7 +26,7 @@ Python usage (stdlib only, so it runs in a Ray actor):
 ```python
 from branch_client import BranchPool, Scorer          # harness/grpo_env on sys.path
 pool = BranchPool(n=8)                                 # $NB_GODOT (or godot on PATH), $NB_GAME_DIR (default ../../game)
-sc = Scorer(pool, pool_dir="traces/grpo_pool_v1")      # horizon 600, takeover 100, sigma 150 by default
+sc = Scorer(pool, pool_dir="traces/grpo_pool_v2")      # horizon 600, takeover 100, sigma 150 by default
 r = sc.reward(item, completion_text, latency_ticks=40) # float in [0, 1]; details in sc.last
 ```
 
@@ -84,10 +84,15 @@ Godot prints a banner and warnings on stdout. The first protocol line is `{"type
 
 All numbers are from an Apple M4, one Godot process per request stream.
 
-**Pool.** Built from `traces/scripted_teacher_v1`: 400 games (200 hard vs hard, 200 hard vs normal), seeds 1000–1099, git `4854347`.
-- 16,000 rows (40 per game): early 7148, mid 7006, late 1846.
-- 2400 rows are wait-only.
-- Each game's source file is about 4 KB.
+**Pool (current).** `traces/grpo_pool_v2` is built from `traces/scripted_teacher_v2`, which has the final prompt.
+- 310 finished games (hard vs hard and hard vs normal), seeds 1100–1199, git `a47ba95`.
+- 9300 rows (30 per game): early 4141, mid 4132, late 1027.
+- 1240 rows are wait-only.
+- 45 MB, of which each game's source file is about 4 KB.
+- Restores verify against every hash checkpoint, spot-checked on 6 mid and late states.
+- Re-run `build_pool.py` once the v2 batch finishes.
+
+**Where the measurements come from.** The cost and noise numbers below were measured on the earlier v1 pool: `scripted_teacher_v1`, 400 games, seeds 1000–1099, git `4854347`, 16,000 rows. Between `4854347` and `a47ba95` only `game/ai/prompt.gd` changed. The sim and the bots are identical, so the numbers carry over to v2.
 
 **Cost.**
 
@@ -140,7 +145,7 @@ SNR = mean |ΔD| / (√2 · per-evaluation noise std), for one K=1 evaluation. T
   - `game/assets/`, `render/`, `ui/` and `main.*` are not needed.
   - There are no autoloads.
   - Checked by copying exactly these five into an empty directory. The import took 2 s and created a 24 KB `.godot/`, and the branch selftest passed 25/25.
-- **Pool files:** the pool directory (`pool.jsonl` + `sources/`, 78 MB for 16k rows) and `harness/grpo_env/` + `harness/halo_task/gemma4_calls.py` + `harness/common.py` + `harness/eval_split.json` for the client.
+- **Pool files:** the pool directory (`pool.jsonl` + `sources/`, 45 MB for 9.3k rows) and `harness/grpo_env/` + `harness/halo_task/gemma4_calls.py` + `harness/common.py` + `harness/eval_split.json` for the client.
 - **Setup:**
   - Run `godot --headless --path game --import` once; it needs `game/` writable for `.godot/`, or bake that directory into the image.
   - Godot also writes logs under `$HOME/.local/share/godot`, so HOME must be writable.
