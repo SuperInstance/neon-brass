@@ -89,7 +89,7 @@ func update_from(e: Dictionary) -> void:
 			var stages: Array = get_meta("stages")
 			if stages.size() > 1:
 				var i := clampi(int((1.0 - clampf(amt / 3000.0, 0.0, 1.0)) * stages.size()), 0, stages.size() - 1)
-				(get_meta("sprite") as Sprite3D).texture = Art.res(stages[i])
+				(get_meta("sprite") as Sprite3D).texture = Mats.tex(Art.res(stages[i]))
 		else:
 			var s := clampf(0.45 + amt / 4000.0, 0.45, 1.2)
 			_model_root.scale = Vector3(s, s, s)
@@ -219,7 +219,7 @@ func _torus(parent: Node3D, inner: float, outer: float, mat: Material, pos: Vect
 # --------------------------------------------------------------- ASSETS sprites
 func _sprite(parent: Node3D, tex: Texture2D, scale_px: float, flat: bool, pivot: Vector2 = Vector2(0.5, 0.5), shaded: bool = true) -> Sprite3D:
 	var sp := Sprite3D.new()
-	sp.texture = tex
+	sp.texture = Mats.tex(tex)   # compat-equivalent colours on Metal (#25)
 	sp.pixel_size = scale_px / 64.0
 	sp.shaded = shaded
 	sp.alpha_cut = SpriteBase3D.ALPHA_CUT_DISCARD

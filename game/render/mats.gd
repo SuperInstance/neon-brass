@@ -24,6 +24,59 @@ const RD_METALLIC := 0.75
 static func col(c: Color) -> Color:
 	return Color(c.linear_to_srgb(), c.a) if rd else c
 
+## Texture on a 3D material / Sprite3D as compat samples it (#25): compat does not sRGB-decode
+## them, the RD renderers do, so on RD an sRGB-re-encoded copy gives the compat result (brass
+## nodes orange, not dark red). Cached per texture. Use for 3D only; 2D/UI keeps the original.
+## Identity on compat and on the headless dummy renderer (no image to read).
+static func tex(t: Texture2D) -> Texture2D:
+	if not rd or t == null:
+		return t
+	var key := "_tex%d" % t.get_instance_id()
+	if not _cache.has(key):
+		var img := t.get_image()
+		if img == null:
+			return t
+		if img.is_compressed():
+			img.decompress()
+		img.clear_mipmaps()
+		img.convert(Image.FORMAT_RGBA8)
+		img.linear_to_srgb()
+		img.generate_mipmaps()
+		_cache[key] = ImageTexture.create_from_image(img)
+	return _cache[key]
+
+static func texs(a: Array) -> Array:
+	return a.map(func(t): return tex(t))
+
+## A loaded model scene (glTF etc.) as compat shows it: on RD, duplicates each
+## StandardMaterial3D under `root` with col() / tex() applied (albedo, emission). Call once
+## per instanced model; materials are cached per source material.
+static func adapt_model(root: Node) -> void:
+	if not rd:
+		return
+	for mi in root.find_children("*", "MeshInstance3D", true, false):
+		var mesh: Mesh = (mi as MeshInstance3D).mesh
+		if mesh == null:
+			continue
+		for i in mesh.get_surface_count():
+			var m: Material = (mi as MeshInstance3D).get_surface_override_material(i)
+			if m == null:
+				m = mesh.surface_get_material(i)
+			if m is StandardMaterial3D:
+				(mi as MeshInstance3D).set_surface_override_material(i, _adapted(m))
+
+static func _adapted(m: StandardMaterial3D) -> StandardMaterial3D:
+	var key := "_mdl%d" % m.get_instance_id()
+	if not _cache.has(key):
+		var d: StandardMaterial3D = m.duplicate()
+		d.albedo_color = col(m.albedo_color)
+		d.albedo_texture = tex(m.albedo_texture)
+		d.emission = col(m.emission)
+		d.emission_texture = tex(m.emission_texture)
+		d.metallic = m.metallic * RD_METALLIC
+		_cache[key] = d
+	return _cache[key]
+
 static func metal(c: Color, rough: float = 0.4, metallic: float = 0.85) -> StandardMaterial3D:
 	var key := "metal%s%.2f%.2f" % [c.to_html(), rough, metallic]
 	if not _cache.has(key):

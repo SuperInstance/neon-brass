@@ -39,10 +39,12 @@ func _ready() -> void:
 	_spark_mat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
 	_spark_mat.albedo_texture = Mats.soft_dot_texture()
 	# Load effect art up front: the first unit death used to stall ~80 ms loading flipbooks (#18).
+	# (Mats.tex: compat-equivalent colour copies on Metal, built here too, #25)
 	for id in ["vfx.fireball", "vfx.flash", "vfx.explosion", "vfx.debris", "vfx.steam"]:
-		Art.frame_textures(id)
+		Mats.texs(Art.frame_textures(id))
 	for id in ["vfx.debris", "vfx.fire", "vfx.muzzle_flash_soft", "vfx.smoke_soft", "vfx.scorch"]:
-		Art.textures(id)
+		Mats.texs(Art.textures(id))
+		Mats.tex(Art.texture(id))
 
 ## 1.0 when few effects are alive, falling to 0.25 at FX_HARD.
 func load_scale() -> float:
@@ -147,7 +149,7 @@ func bolt(a: Vector3, b: Vector3, color: Color, style: String = "laser") -> void
 func muzzle(pos: Vector3, color: Color, size: float = 0.5) -> void:
 	var f := _fx(pos, 0.1)
 	var b := _billboard(f, color.lerp(Color.WHITE, 0.2), size * 1.3)
-	var tex := Art.texture("vfx.muzzle_flash_soft")
+	var tex := Mats.tex(Art.texture("vfx.muzzle_flash_soft"))
 	var sp: Sprite3D = null
 	if tex:
 		sp = Sprite3D.new()
@@ -211,7 +213,7 @@ func sparks(pos: Vector3, color: Color, amount: int, vel: float) -> void:
 
 ## Billboard flipbook from ASSETS frames (e.g. vfx.fireball); no-op if absent.
 func flipbook(id: String, pos: Vector3, size: float, life: float, additive := true, tint := Color.WHITE) -> void:
-	var frames := Art.frame_textures(id)
+	var frames := Mats.texs(Art.frame_textures(id))
 	if frames.is_empty() or saturated():
 		return
 	var f := _fx(pos, life)
@@ -232,9 +234,9 @@ func flipbook(id: String, pos: Vector3, size: float, life: float, additive := tr
 func ground_flipbook(id: String, pos: Vector3, size: float, life: float) -> void:
 	if saturated():
 		return
-	var frames := Art.frame_textures(id)
+	var frames := Mats.texs(Art.frame_textures(id))
 	if frames.is_empty():
-		var t := Art.texture(id)
+		var t := Mats.tex(Art.texture(id))
 		if t == null:
 			return
 		frames = [t]
@@ -270,7 +272,7 @@ func death(pos: Vector3, unit_type: String, team: Color) -> void:
 
 ## Flickering fire billboard (vfx.fire) with a light, then smoke.
 func burn(pos: Vector3, size: float, life: float) -> void:
-	var tex := Art.texture("vfx.fire")
+	var tex := Mats.tex(Art.texture("vfx.fire"))
 	var f := _fx(pos + Vector3(0, 0.35 * size, 0), life)
 	var sp: Sprite3D = null
 	if tex:
@@ -296,7 +298,7 @@ func burn(pos: Vector3, size: float, life: float) -> void:
 func steam_puff(pos: Vector3, size: float = 0.9) -> void:
 	if get_child_count() >= FX_SOFT:
 		return
-	var frames := Art.frame_textures("vfx.steam")
+	var frames := Mats.texs(Art.frame_textures("vfx.steam"))
 	var f := _fx(pos, 1.6)
 	var sp := Sprite3D.new()
 	sp.texture = frames[0] if not frames.is_empty() else Mats.soft_dot_texture()
@@ -316,7 +318,7 @@ func steam_puff(pos: Vector3, size: float = 0.9) -> void:
 
 ## Burn mark left on the street; fades slowly.
 func scorch(pos: Vector3, size: float) -> void:
-	var texs := Art.textures("vfx.scorch")
+	var texs := Mats.texs(Art.textures("vfx.scorch"))
 	if texs.is_empty():
 		return
 	_scorches = _scorches.filter(func(n): return is_instance_valid(n))
@@ -400,7 +402,7 @@ func smoke(pos: Vector3, size: float = 1.0) -> void:
 	m.vertex_color_use_as_albedo = true
 	m.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
 	m.albedo_texture = Mats.soft_dot_texture()
-	var smoke_tex := Art.texture("vfx.smoke_soft")
+	var smoke_tex := Mats.tex(Art.texture("vfx.smoke_soft"))
 	if smoke_tex:
 		m.albedo_texture = smoke_tex
 	p.material_override = m
