@@ -15,26 +15,36 @@ Messages are OpenAI-shaped: the assistant turn carries `tool_calls`
 from __future__ import annotations
 
 import json
+import re
 
 FORMATS = ("sft", "kto", "grpo")
 THINKING_STYLES = ("reasoning_content", "think_tags", "none")
 ARGUMENT_STYLES = ("mapping", "json")
 
 
+PLAN_LINE = re.compile(r"(?im)^[ \t>*#\-]*\**plan\**\s*:.*$\n?")
+
+
 def assistant_message(thinking: str, commands: list[dict], thinking_style: str = "reasoning_content",
-                      arguments_style: str = "mapping", call_id_prefix: str = "call") -> dict:
-    """One assistant turn: thinking + one tool call per command ({"tool": name, ...args})."""
+                      arguments_style: str = "mapping", call_id_prefix: str = "call", plan: str = "") -> dict:
+    """One assistant turn: thinking + visible "PLAN: ..." content + one tool call per command
+    ({"tool": name, ...args}). The PLAN line is what the model says out loud, so it goes in
+    content (the SFT target) and is removed from the thinking text if the reply prose was merged in."""
     calls = []
     for i, c in enumerate(commands):
         args = {k: v for k, v in c.items() if k != "tool"}
         calls.append({"id": f"{call_id_prefix}_{i}", "type": "function",
                       "function": {"name": str(c.get("tool", "")),
                                    "arguments": json.dumps(args, ensure_ascii=False) if arguments_style == "json" else args}})
-    msg: dict = {"role": "assistant", "content": ""}
+    plan = (plan or "").strip()
+    if plan and thinking:
+        thinking = PLAN_LINE.sub("", thinking).strip()
+    visible = f"PLAN: {plan}" if plan else ""
+    msg: dict = {"role": "assistant", "content": visible}
     if thinking and thinking_style == "reasoning_content":
         msg["reasoning_content"] = thinking
     elif thinking and thinking_style == "think_tags":
-        msg["content"] = f"<think>{thinking}</think>"
+        msg["content"] = f"<think>{thinking}</think>" + (f"\n{visible}" if visible else "")
     if calls:
         msg["tool_calls"] = calls
     return msg

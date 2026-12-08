@@ -104,7 +104,8 @@ def build_records(match: dict, args, tools: list[dict], system_default: str) -> 
             thinking = d.get("thinking", "")
             if pm.get("teacher") and not getattr(args, "keep_bot_thinking", False):
                 thinking = ""   # scripted teacher: its debug line is not reasoning a student should copy
-            asst = halo_adapter.assistant_message(thinking, kept, args.thinking_style, args.arguments_style)
+            plan = "" if getattr(args, "no_plan", False) else str((d.get("raw") or {}).get("plan", "") or "")
+            asst = halo_adapter.assistant_message(thinking, kept, args.thinking_style, args.arguments_style, plan=plan)
             recs.append({
                 "messages": prompt_msgs + [asst],
                 "tools": tools,
@@ -206,6 +207,8 @@ def make_parser() -> argparse.ArgumentParser:
     ap.add_argument("--gamma", type=float, default=1.0, help="discount for return-to-go")
     ap.add_argument("--kto-threshold", type=float, default=0.0, help="kto label = return > threshold")
     ap.add_argument("--min-group", type=int, default=2, help="grpo: min completions per prompt group")
+    ap.add_argument("--no-plan", action="store_true",
+                    help="leave the PLAN line out of assistant content (it is kept by default)")
     ap.add_argument("--thinking-style", choices=halo_adapter.THINKING_STYLES, default="reasoning_content")
     ap.add_argument("--arguments-style", choices=halo_adapter.ARGUMENT_STYLES, default="mapping")
     ap.add_argument("--system-prompt", default=None, help="file with the system prompt (default: AI lane's, else built-in)")

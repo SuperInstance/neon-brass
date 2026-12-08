@@ -133,6 +133,25 @@ func run(t) -> bool:
 	var d9: Dictionary = await gb.decide(grouped, CTX)
 	t.check(tools_of(d9, "attack_move").any(func(c): return c.units == [70, 71, 72]), "grouped unit ids resolved")
 
+	# --- teacher mode: student prompt + PLAN line ---------------------------------
+	var tb = Bot.new(0, {"type": "scripted", "level": "hard", "record_prompt": true}, "hackers")
+	var td: Dictionary = await tb.decide(Fixtures.load_fixture("mid_game"), CTX)
+	t.check(bool(td.prompt_meta.get("teacher", false)), "teacher: prompt_meta.teacher")
+	t.check(String(td.prompt_meta.get("user_prompt", "")).contains("STATE"), "teacher: student user prompt recorded")
+	t.check(String(td.prompt_meta.get("system_prompt", "")).contains("PLAN"), "teacher: prompt asks for a PLAN line")
+	var tplan := String(td.raw.get("plan", ""))
+	t.check(tplan.length() > 10 and not tplan.contains("->"), "teacher: plan is prose: " + tplan)
+	var plain: Dictionary = await Bot.new(0, {"level": "hard"}, "hackers").decide(Fixtures.load_fixture("mid_game"), CTX)
+	t.check(not plain.raw.has("plan"), "no plan without record_prompt")
+	t.eq(Bot.plan_text(["defend: 4 enemies near base -> army to (10,12)", "eco: 3 idle workers -> gather"], []),
+		"4 enemy units are at my base, so the whole army defends at (10,12). Send 3 idle workers to brass.", "plan: defend + eco")
+	t.eq(Bot.plan_text(["wave 2: attacking with 14 units (enemy est 9)", "build factory at (20,8) with worker 5"],
+		[{"tool": "train", "building": 3, "unit": "tank", "count": 2}]),
+		"Send attack wave 2 with 14 units. Build a factory at (20,8), keep the barracks training army units.", "plan: wave + build + train")
+	t.eq(Bot.plan_text(["army 20/14 gathering at staging"], []),
+		"Hold the army of 20 at the staging point until the attack wave is called.", "plan: army over target")
+	t.eq(Bot.plan_text([], []), "Nothing needs new orders right now, so I wait for production.", "plan: idle")
+
 	# --- whole matches in the fake world ----------------------------------------
 	var results := {}
 	# Mirror matchups (same faction) so the fake world's faction balance doesn't decide.

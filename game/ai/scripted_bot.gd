@@ -17,7 +17,7 @@ const _PromptLib = preload("res://ai/prompt.gd")
 ## record_prompt (config): also record the lite prompt an LLM in this seat would see, so the bot's
 ## decisions export as SFT rows in the student's own input format. true, or a dict of
 ## LlmController.lite_messages opts. Defaults suit an imitation target of plain tool calls:
-const TEACHER_PROMPT := {"native_tools": true, "advisor": true, "advisor_pick": false, "plan": false, "max_commands": 12}
+const TEACHER_PROMPT := {"native_tools": true, "advisor": true, "advisor_pick": false, "plan": true, "max_commands": 12}
 var _teacher: Dictionary = {}          # empty = off
 var _teacher_notes = _PromptLib.Notes.new()
 
@@ -586,9 +586,71 @@ func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:
 		var lm := _LlmPrompt.lite_messages(obs, ctx, faction, _teacher_notes.get_all(), _teacher)
 		d.prompt_meta.merge({"teacher": true, "prompt_style": "lite", "system_prompt": lm.system,
 			"user_prompt": lm.user, "system_hash": str(String(lm.system).hash()), "prompt_opts": _teacher.duplicate()}, true)
+		if bool(_teacher.get("plan", true)):
+			d.raw["plan"] = plan_text(why, out)
 		_teacher_notes.push(tick, _PromptLib.summarize("", out))
 	decision_made.emit(player, d)
 	return d
+
+
+## Reason patterns -> [kind, template]. Kind "m" = military intent, "e" = economy. $1.. are
+## the regex groups. First match wins per reason.
+const _PLAN_RULES := [
+	["^defend: (\\d+) enemies near base -> army to \\((\\d+),(\\d+)\\)", "m", "$1 enemy units are at my base, so the whole army defends at ($2,$3)"],
+	["^pull (\\d+) workers", "m", "pull $1 workers in to help defend"],
+	["^retreat: army (\\d+) vs (\\d+)", "m", "retreat, my $1 units are outnumbered by $2"],
+	["^wave (\\d+): attacking with (\\d+) units", "m", "send attack wave $1 with $2 units"],
+	["^regroup (\\d+)/(\\d+) at \\((\\d+),(\\d+)\\)", "m", "regroup the army at ($3,$4) before pushing ($1 of $2 there)"],
+	["^focus enemy HQ", "m", "focus fire on the enemy hq"],
+	["^advance (\\d+) units.*\\((\\d+),(\\d+)\\)", "m", "push $1 units toward ($2,$3)"],
+	["^attack-move (\\d+) units -> \\((\\d+),(\\d+)\\)", "m", "attack-move $1 units to ($2,$3)"],
+	["^army (\\d+)/(\\d+) gathering", "m", "build the army up to $2 units at the staging point ($1 so far)"],
+	["^hijack worker (\\d+)", "m", "hijack enemy worker $1"],
+	["^scout (\\d+) -> \\((\\d+),(\\d+)\\)", "m", "scout toward ($2,$3) to find the enemy"],
+	["^eco: (\\d+) idle workers", "e", "send $1 idle workers to brass"],
+	["^build (\\w+) at \\((\\d+),(\\d+)\\)", "e", "build a $1 at ($2,$3)"],
+	["^saving for (\\w+) \\((\\d+)/(\\d+)\\)", "e", "save brass for a $1 ($2 of $3)"],
+	["^train worker \\((\\d+)/(\\d+)\\)", "e", "train workers toward $2"],
+]
+
+
+## The bot's reasons for this decision as a PLAN line in the words an LLM would use (1-2
+## sentences: military intent first, then economy), so teacher rows match a PLAN-style prompt.
+static func plan_text(why: Array, cmds: Array) -> String:
+	var mil := PackedStringArray()
+	var eco := PackedStringArray()
+	for w in why:
+		var t := String(w)
+		for rule in _PLAN_RULES:
+			var m := RegEx.create_from_string(rule[0]).search(t)
+			if m == null:
+				continue
+			var text := String(rule[2])
+			if text.begins_with("build the army") and m.get_string(1).to_int() >= m.get_string(2).to_int():
+				text = "hold the army of $1 at the staging point until the attack wave is called"
+			for g in range(m.get_group_count(), 0, -1):
+				text = text.replace("$%d" % g, m.get_string(g))
+			if rule[1] == "m":
+				if not text in mil:
+					mil.append(text)
+			elif not text in eco:
+				eco.append(text)
+			break
+	for c in cmds:
+		if String(c.get("tool", "")) == "train" and String(c.get("unit", "")) in ["infantry", "tank"]:
+			eco.append("keep the barracks training army units")
+			break
+	var parts := PackedStringArray()
+	if not mil.is_empty():
+		parts.append(", then ".join(mil.slice(0, 2)))
+	if not eco.is_empty():
+		parts.append(", ".join(eco.slice(0, 3)))
+	if parts.is_empty():
+		return "Nothing needs new orders right now, so I wait for production."
+	var out := PackedStringArray()
+	for p in parts:
+		out.append(p.substr(0, 1).to_upper() + p.substr(1) + ".")
+	return " ".join(out)
 
 
 # ---------------------------------------------------------------------------

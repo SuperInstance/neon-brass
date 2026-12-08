@@ -138,3 +138,19 @@ class TeacherRowsTest(unittest.TestCase):
         self.assertEqual(out[0]["messages"][2].get("reasoning_content", ""), "")
         _, out = run_export(tmp, ["--format", "neutral", "--player", "1", "--keep-bot-thinking"], [rows])
         self.assertEqual(out[0]["messages"][2]["reasoning_content"], "p1 t0")
+
+    def test_plan_goes_to_content(self):
+        tmp = Path(tempfile.mkdtemp())
+        rows = make_trace()
+        for r in rows:
+            if r.get("type") == "decision":
+                r["thinking"] = "weighing options\n\nPLAN: hold the ramp, then push.\n"
+                r.setdefault("raw", {})["plan"] = "hold the ramp, then push."
+        _, out = run_export(tmp, ["--format", "neutral", "--player", "0"], [rows])
+        asst = out[0]["messages"][2]
+        self.assertEqual(asst["content"], "PLAN: hold the ramp, then push.")
+        self.assertEqual(asst["reasoning_content"], "weighing options")
+        _, out = run_export(tmp, ["--format", "neutral", "--player", "0", "--no-plan"], [rows])
+        self.assertEqual(out[0]["messages"][2]["content"], "")
+        _, out = run_export(tmp, ["--format", "neutral", "--player", "0", "--thinking-style", "think_tags"], [rows])
+        self.assertEqual(out[0]["messages"][2]["content"], "<think>weighing options</think>\nPLAN: hold the ramp, then push.")
