@@ -9,6 +9,10 @@ extends RefCounted
 
 const CATALOG_PATH := "res://ai/data/model_catalog.json"
 const MODELS_DIR := "user://models"
+## GGUF files (or symlinks to them) dropped here show up in the picker as llama-server models,
+## so models already on disk elsewhere can be used without copying:
+##   ln -s /path/to/model.gguf "<user data>/models/local/"
+const LOCAL_DIR := "user://models/local"
 const DEFAULT_URLS := {
 	"ollama": "http://127.0.0.1:11434",
 	"llama_server": "http://127.0.0.1:8080",
@@ -77,14 +81,49 @@ static func _slug(repo: String) -> String:
 	return repo.replace("/", "__")
 
 
+## Entries for the GGUF files in LOCAL_DIR (symlinks followed): {id: "local:<file>", local_path, ...}.
+static func local_ggufs(dir: String = LOCAL_DIR) -> Array:
+	var out: Array = []
+	var d := DirAccess.open(dir)
+	if d == null:
+		return out
+	var files := Array(d.get_files())
+	files.sort()
+	for f in files:
+		if not String(f).to_lower().ends_with(".gguf"):
+			continue
+		var path := dir.path_join(f)
+		var fa := FileAccess.open(path, FileAccess.READ)
+		if fa == null:
+			continue   # dangling symlink
+		var gb := fa.get_length() / 1e9
+		fa.close()
+		out.append({"id": "local:" + String(f), "display_name": String(f).get_basename(), "local": true,
+			"local_path": path, "backends": ["llama_server"], "size_gb": snappedf(gb, 0.01),
+			"ram_gb": ceilf(gb * 1.5 + 1.0), "license": "see the model's card",
+			"notes": "Local file in %s (no download). The game starts llama-server with it." % dir})
+	return out
+
+
+func _find_local(id: String) -> Dictionary:
+	for e in local_ggufs():
+		if e.id == id:
+			return e
+	return {}
+
+
 ## user:// path of the (first) GGUF file for an entry.
 func local_gguf_path(entry: Dictionary) -> String:
+	if entry.has("local_path"):
+		return String(entry.local_path)
 	if not entry.has("hf"):
 		return ""
 	return "%s/%s/%s" % [MODELS_DIR, _slug(entry.hf.repo), entry.hf.file]
 
 
 func is_downloaded(entry: Dictionary) -> bool:
+	if entry.has("local_path"):
+		return FileAccess.file_exists(String(entry.local_path))
 	if not entry.has("hf"):
 		return false
 	for f in entry.hf.get("files", [entry.hf.file]):
@@ -96,6 +135,8 @@ func is_downloaded(entry: Dictionary) -> bool:
 ## §6 controller dict for an entry on a backend.
 func controller_config(id: String, backend: String = "ollama", base_url: String = "") -> Dictionary:
 	var e := find(id)
+	if e.is_empty() and id.begins_with("local:"):
+		e = _find_local(id)
 	if e.is_empty():
 		return {}
 	var cfg := {"type": "llm", "backend": backend, "base_url": base_url if base_url != "" else DEFAULT_URLS.get(backend, "")}
@@ -104,5 +145,5 @@ func controller_config(id: String, backend: String = "ollama", base_url: String 
 			cfg["model"] = String(e.get("ollama", id))
 		_:
 			# llama-server serves whatever it loaded; the model name is informational.
-			cfg["model"] = String(e.hf.file).get_basename() if e.has("hf") else id
+			cfg["model"] = String(e.hf.file).get_basename() if e.has("hf") else String(e.get("display_name", id))
 	return cfg

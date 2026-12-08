@@ -58,6 +58,12 @@ static func model_choices() -> Array:
 			if e.has("notes"):
 				note += "\n" + str(e.notes)
 			out.append({"label": label, "note": note, "controller": cc, "entry": e, "backend": str(be)})
+	# GGUF files linked into user://models/local (models already on disk, no download).
+	for e in AiModelCatalog.local_ggufs():
+		var cc: Dictionary = cat.controller_config(str(e.id), "llama_server")
+		out.append({"label": "%s · llama-server (local file)" % str(e.display_name),
+			"note": "%s · %.1f GB · %s" % [ProjectSettings.globalize_path(str(e.local_path)), float(e.size_gb), str(e.notes)],
+			"controller": cc, "entry": e, "backend": "llama_server"})
 	return out
 
 ## A city map for decorative backdrops (menu).

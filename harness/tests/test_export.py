@@ -121,3 +121,20 @@ class FailedDecisionTest(unittest.TestCase):
         _, rows = run_export(self.tmp, ["--format", "neutral", "--player", "0", "--keep-failed"], [self.rows])
         self.assertEqual([r["metadata"]["failed"] for r in rows], [True, True, False])
         self.assertIn("401", rows[0]["metadata"]["error"])
+
+
+class TeacherRowsTest(unittest.TestCase):
+    """Scripted decisions recorded with record_prompt export with the student's prompt, no bot debug text."""
+
+    def test_teacher_prompt_and_no_bot_thinking(self):
+        tmp = Path(tempfile.mkdtemp())
+        rows = make_trace()
+        for r in rows:
+            if r.get("type") == "decision" and r["player"] == 1:
+                r["prompt_meta"].update({"teacher": True, "system_prompt": "SYS lite", "user_prompt": "Tick 10.\nSTATE\n..."})
+        _, out = run_export(tmp, ["--format", "neutral", "--player", "1"], [rows])
+        self.assertTrue(all(r["metadata"]["teacher"] for r in out))
+        self.assertEqual(out[0]["messages"][0]["content"], "SYS lite")
+        self.assertEqual(out[0]["messages"][2].get("reasoning_content", ""), "")
+        _, out = run_export(tmp, ["--format", "neutral", "--player", "1", "--keep-bot-thinking"], [rows])
+        self.assertEqual(out[0]["messages"][2]["reasoning_content"], "p1 t0")

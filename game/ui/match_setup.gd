@@ -280,7 +280,8 @@ func _refresh() -> void:
 		w.append("No human: spectate mode (free camera, both thinking panels, F2 cycles vision).")
 	for s in _slots:
 		var c: Dictionary = CONTROLLERS[s.ctrl.selected][1]
-		if c.type == "llm" and s.model.selected >= 0 and str(model_state(s.model.selected).status) in ["missing", "error"]:
+		if c.type == "llm" and s.model.selected >= 0 and str(model_state(s.model.selected).status) in ["missing", "error"] \
+				and not model_state(s.model.selected).get("downloaded", false):
 			w.append("A Local LLM slot's model is not installed yet: press Get model (or ollama pull <tag> yourself).")
 			break
 	if not _downloads.is_empty():
@@ -352,6 +353,16 @@ func _start() -> void:
 		if CONTROLLERS[s.ctrl.selected][1].type == "remote_api" and remote_key(s).key == "":
 			_refresh()
 			return
+	# llama-server models already on disk but not served yet: launch them before the match.
+	for s in _slots:
+		var idx: int = s.model.selected
+		if CONTROLLERS[s.ctrl.selected][1].type != "llm" or idx < 0 or idx >= _catalog.size():
+			continue
+		if str(_catalog[idx].backend) == "llama_server" and not _overrides.has(idx) and model_state(idx).get("downloaded", false):
+			await _get_model(idx)
+			if not is_inside_tree() or not _overrides.has(idx):
+				_refresh()   # the slot shows why the server did not start
+				return
 	start.emit(build_config())
 
 # ------------------------------------------------------------------ Get model (#29)
@@ -464,7 +475,7 @@ func _compute_state(idx: int) -> Dictionary:
 			if AiModelCatalog.new().is_downloaded(e):
 				if _overrides.has(idx):
 					return {"status": "ready", "msg": "Downloaded; llama-server running at %s." % _overrides[idx].base_url}
-				return {"status": "missing", "msg": "Downloaded. Press Start server to launch llama-server with it.", "downloaded": true}
+				return {"status": "missing", "msg": "On disk. START launches llama-server with it (or press Start server now).", "downloaded": true}
 			return {"status": "missing", "msg": "Not downloaded: %.1f GB from Hugging Face, %s free." % [gb, _free_text(AiModelCatalog.MODELS_DIR)]}
 	return {"status": "unavailable", "msg": ""}
 

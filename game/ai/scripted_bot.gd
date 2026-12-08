@@ -11,6 +11,15 @@ extends "res://ai/controller.gd"
 
 const _Rules = preload("res://ai/game_rules.gd")
 const _Tools = preload("res://ai/tools.gd")
+const _LlmPrompt = preload("res://ai/llm_controller.gd")
+const _PromptLib = preload("res://ai/prompt.gd")
+
+## record_prompt (config): also record the lite prompt an LLM in this seat would see, so the bot's
+## decisions export as SFT rows in the student's own input format. true, or a dict of
+## LlmController.lite_messages opts. Defaults suit an imitation target of plain tool calls:
+const TEACHER_PROMPT := {"native_tools": true, "advisor": true, "advisor_pick": false, "plan": false, "max_commands": 12}
+var _teacher: Dictionary = {}          # empty = off
+var _teacher_notes = _PromptLib.Notes.new()
 
 const LEVELS := {
 	"easy": {"every": 40, "workers": 8, "barracks_at": 7, "max_barracks": 1, "max_factory": 1, "factory_at": 7200,
@@ -77,6 +86,11 @@ func _init(p_player: int = 0, p_config: Dictionary = {}, p_faction: String = "")
 		P = P.duplicate()
 		P.merge(p_config.tune, true)
 	_wave_size = int(P.first_wave)
+	var rp: Variant = p_config.get("record_prompt", false)
+	if typeof(rp) == TYPE_DICTIONARY or (typeof(rp) == TYPE_BOOL and rp):
+		_teacher = TEACHER_PROMPT.duplicate()
+		if typeof(rp) == TYPE_DICTIONARY:
+			_teacher.merge(rp, true)
 
 
 func describe() -> String:
@@ -567,6 +581,12 @@ func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:
 		int(obs.get("resources", {}).get("brass", 0)), workers.size(), army.size(), "; ".join(why)]
 	var d := make_decision(out, thinking, 0, {}, {"level": level, "rejected": batch.rejected, "dropped": batch.dropped})
 	d["prompt_meta"] = prompt_meta()
+	if not _teacher.is_empty():
+		# What an LLM in this seat would have been shown for this exact observation.
+		var lm := _LlmPrompt.lite_messages(obs, ctx, faction, _teacher_notes.get_all(), _teacher)
+		d.prompt_meta.merge({"teacher": true, "prompt_style": "lite", "system_prompt": lm.system,
+			"user_prompt": lm.user, "system_hash": str(String(lm.system).hash()), "prompt_opts": _teacher.duplicate()}, true)
+		_teacher_notes.push(tick, _PromptLib.summarize("", out))
 	decision_made.emit(player, d)
 	return d
 

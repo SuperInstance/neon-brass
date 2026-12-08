@@ -101,7 +101,10 @@ def build_records(match: dict, args, tools: list[dict], system_default: str) -> 
                 system = pm.get("system_prompt") or ctl.get("system_prompt") or system_default
                 user = pm.get("user_prompt") or json.dumps(d.get("obs", {}), separators=(",", ":"), ensure_ascii=False)
                 prompt_msgs = [{"role": "system", "content": system}, {"role": "user", "content": user}]
-            asst = halo_adapter.assistant_message(d.get("thinking", ""), kept, args.thinking_style, args.arguments_style)
+            thinking = d.get("thinking", "")
+            if pm.get("teacher") and not getattr(args, "keep_bot_thinking", False):
+                thinking = ""   # scripted teacher: its debug line is not reasoning a student should copy
+            asst = halo_adapter.assistant_message(thinking, kept, args.thinking_style, args.arguments_style)
             recs.append({
                 "messages": prompt_msgs + [asst],
                 "tools": tools,
@@ -111,7 +114,7 @@ def build_records(match: dict, args, tools: list[dict], system_default: str) -> 
                     "match_id": str(start.get("match_id", "")), "player": p, "tick": int(d["tick"]),
                     "apply_tick": int(d.get("apply_tick", d["tick"])), "faction": str(factions[p]),
                     "winner": winner, "won": winner == p, "model": str(pm.get("model", "")),
-                    "backend": str(pm.get("backend", "")), "controller": ctype,
+                    "backend": str(pm.get("backend", "")), "controller": ctype, "teacher": bool(pm.get("teacher")),
                     "cost_ticks": int(d.get("cost_ticks", 0)), "latency_ms": int(d.get("latency_ms", 0)),
                     "seed": int(start.get("seed", 0)), "git_sha": str(start.get("git_sha", "")),
                     # the model never answered (missing key, HTTP error, refusal, timeout): its empty
@@ -196,6 +199,8 @@ def make_parser() -> argparse.ArgumentParser:
     ap.add_argument("--keep-rejected", dest="drop_rejected", action="store_false",
                     help="keep commands the sim rejected (dropped by default)")
     ap.add_argument("--skip-wait-only", action="store_true", help="drop decisions that only wait/note")
+    ap.add_argument("--keep-bot-thinking", action="store_true",
+                    help="keep a scripted teacher's debug line as reasoning (dropped by default)")
     ap.add_argument("--keep-failed", action="store_true",
                     help="keep decisions whose LLM call failed or timed out (dropped by default)")
     ap.add_argument("--gamma", type=float, default=1.0, help="discount for return-to-go")

@@ -85,17 +85,36 @@ func build_messages(obs: Dictionary, ctx: Dictionary) -> Array:
 	var sys: String
 	var user: String
 	if lite:
-		var text_protocol: bool = (not client.native_tools) or client.hybrid_prompt
-		sys = _Prompt.system_prompt_lite(f, client.native_tools, client.hybrid_prompt, max_commands, advisor_pick, plan)
-		_advice = _Advisor.advise(obs) if use_advisor else {}
-		if advisor_pick and not _advice.is_empty():
-			_advice["pick"] = true
-		user = _Prompt.user_message_lite(obs, ctx, notes.get_all(), _advice, text_protocol, plan)
+		var lm := lite_messages(obs, ctx, f, notes.get_all(), {"native_tools": client.native_tools,
+			"hybrid_prompt": client.hybrid_prompt, "max_commands": max_commands, "advisor": use_advisor,
+			"advisor_pick": advisor_pick, "plan": plan})
+		_advice = lm.advice
+		sys = lm.system
+		user = lm.user
 	else:
 		sys = _Prompt.system_prompt(f, client.native_tools, client.hybrid_prompt)
 		user = _Prompt.user_message(obs, ctx, notes.get_all())
 	_system_hash = str(sys.hash())
 	return [{"role": "system", "content": sys}, {"role": "user", "content": user}]
+
+
+## The lite prompt an LLM in this seat gets: {system, user, advice}. Shared with ScriptedBot's
+## record_prompt mode, so a scripted teacher's trace rows carry exactly the student's input.
+## opts: native_tools (true), hybrid_prompt (false), max_commands (6), advisor (true),
+## advisor_pick (true), plan (true).
+static func lite_messages(obs: Dictionary, ctx: Dictionary, f: String, note_list: Array, opts: Dictionary) -> Dictionary:
+	var native: bool = bool(opts.get("native_tools", true))
+	var hybrid: bool = bool(opts.get("hybrid_prompt", false))
+	var adv_on: bool = bool(opts.get("advisor", true))
+	var pick: bool = adv_on and bool(opts.get("advisor_pick", true))
+	var pl: bool = bool(opts.get("plan", true))
+	var mc: int = clampi(int(opts.get("max_commands", 6)), 1, _Tools.MAX_COMMANDS)
+	var advice: Dictionary = _Advisor.advise(obs) if adv_on else {}
+	if pick and not advice.is_empty():
+		advice["pick"] = true
+	return {"system": _Prompt.system_prompt_lite(f, native, hybrid, mc, pick, pl),
+		"user": _Prompt.user_message_lite(obs, ctx, note_list, advice, (not native) or hybrid, pl),
+		"advice": advice}
 
 
 func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:

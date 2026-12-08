@@ -201,6 +201,33 @@ static func _ids_text(es: Array, cap: int = 24) -> String:
 	return ",".join(ids) + (",..." if es.size() > cap else "")
 
 
+## Own units as one row per unit. The sim groups own units by type when a side has more than
+## 30 (spec §9: {type, count, ids, center, hp_pct, states}); those expand to one row per id at
+## the group's center, with the group's state counts handed out over its ids (counts exact,
+## which id has which state is not known).
+static func own_units(obs: Dictionary) -> Array:
+	var out: Array = []
+	for u in obs.get("own", {}).get("units", []):
+		if typeof(u) != TYPE_DICTIONARY:
+			continue
+		if not u.has("ids"):
+			out.append(u)
+			continue
+		var c: Array = u.get("center", [0, 0]) if typeof(u.get("center")) == TYPE_ARRAY else [0, 0]
+		var states: Array = []
+		var st: Variant = u.get("states", {})
+		if typeof(st) == TYPE_DICTIONARY:
+			for k in st:
+				for _i in int(st[k]):
+					states.append(String(k))
+		var ids: Array = u.ids
+		for i in ids.size():
+			out.append({"id": int(ids[i]), "type": String(u.get("type", "")),
+				"x": float(c[0]) if c.size() > 0 else 0.0, "y": float(c[1]) if c.size() > 1 else 0.0,
+				"state": states[i] if i < states.size() else "unknown", "hp_pct": u.get("hp_pct", 100), "grouped": true})
+	return out
+
+
 static func _pos(e: Dictionary) -> String:
 	return "(%d,%d)" % [int(float(e.get("x", 0))), int(float(e.get("y", 0)))]
 
@@ -219,7 +246,7 @@ static func state_text(obs: Dictionary) -> String:
 	for b in own.get("buildings", []):
 		bl.append("%s %d at %s%s queue %d" % [b.type, int(b.id), _pos(b), "" if b.get("done", true) else " (under construction)", b.get("queue", []).size()])
 	L.append("Your buildings: " + ("; ".join(bl) if not bl.is_empty() else "none besides the hq") + ".")
-	var units: Array = own.get("units", [])
+	var units: Array = own_units(obs)
 	var workers: Array = units.filter(func(u): return String(u.get("type", "")) == "worker")
 	var idle: Array = workers.filter(func(u): return String(u.get("state", "")) == "idle")
 	L.append("Your workers: %d (%d idle%s)." % [workers.size(), idle.size(), (": " + _ids_text(idle)) if not idle.is_empty() else ""])

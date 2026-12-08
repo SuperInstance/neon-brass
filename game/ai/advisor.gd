@@ -9,6 +9,7 @@ extends RefCounted
 ## the enemy hq (known, else map.enemy_start) once the army reaches the wave size.
 
 const _Rules = preload("res://ai/game_rules.gd")
+const _PromptLib = preload("res://ai/prompt.gd")
 
 const WORKERS_BEFORE_BARRACKS := 6
 const WORKERS_TARGET := 10
@@ -48,7 +49,7 @@ static func advise(obs: Dictionary) -> Dictionary:
 	var own: Dictionary = obs.get("own", {})
 	var hq: Dictionary = own.get("hq", {}) if typeof(own.get("hq")) == TYPE_DICTIONARY else {}
 	var buildings: Array = own.get("buildings", [])
-	var units: Array = own.get("units", [])
+	var units: Array = _PromptLib.own_units(obs)   # grouped (>30 units) entries expanded
 	var avail: Dictionary = obs.get("available", {})
 	var map: Dictionary = obs.get("map", {})
 	var calls: Array = []

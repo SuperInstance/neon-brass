@@ -27,4 +27,20 @@ func run(t) -> bool:
 	t.check(msg.length() / 4 < 3000, "user message under ~3k tokens (%d chars)" % msg.length())
 	var s := Prompt.summarize("Long reasoning " .repeat(40), [{"tool": "train"}, {"tool": "gather"}])
 	t.check(s.begins_with("did: train,gather") and s.length() <= 200, "summary format")
+	# Spec §9: >30 own units arrive grouped ({type,count,ids,center,states}); the lite state and
+	# the advisor must still see every unit (an error here used to blank the whole STATE block).
+	var go: Dictionary = Fixtures.load_fixture("mid_game").duplicate(true)
+	if go.is_empty() or not go.has("own"):
+		go = {"tick": 3000, "resources": {"brass": 300, "pop": 31, "pop_cap": 40},
+			"own": {"hq": {"id": 1, "type": "hq", "x": 8, "y": 8, "hp": 2000, "max_hp": 2000, "queue": []}, "buildings": []}}
+	go.own["units"] = [
+		{"type": "worker", "count": 16, "ids": range(100, 116), "center": [11.1, 7.2], "hp_pct": 100, "states": {"gathering": 12, "idle": 3, "building": 1}},
+		{"type": "infantry", "count": 15, "ids": range(200, 215), "center": [9.8, 16.0], "hp_pct": 100, "states": {"idle": 15}}]
+	var flat := Prompt.own_units(go)
+	t.eq(flat.size(), 31, "grouped units expand to one row per id")
+	t.eq(flat.filter(func(u): return u.state == "idle" and u.type == "worker").size(), 3, "group state counts kept")
+	var st := Prompt.state_text(go)
+	t.check(st.contains("Your workers: 16 (3 idle") and st.contains("Your infantry: 15"), "state text renders grouped units: " + st.substr(0, 160))
+	var adv: Dictionary = preload("res://ai/advisor.gd").advise(go)
+	t.check(not str(adv.get("why", [])).contains("/10 workers"), "advisor counts grouped workers (no 'train a worker' at 16)")
 	return true
