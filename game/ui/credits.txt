@@ -7,6 +7,8 @@ Graphics
   ThreeDee, Killst4r and Tim2501
   ambientCG (ambientcg.com) — Asphalt 031, Concrete 034, Metal Plates 006
   surface textures — CC0 1.0
+  Kenney (www.kenney.nl) — Space Kit, Mini Characters, City Kit (Commercial),
+  City Kit (Industrial) 3D models — CC0 1.0
 
 Fonts
   Orbitron — Matt McInerney & The Orbitron Project Authors — SIL Open Font License 1.1
