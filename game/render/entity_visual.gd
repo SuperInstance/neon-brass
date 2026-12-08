@@ -36,6 +36,7 @@ var _clips := {}                # role -> animation name
 ## per character on Apple GL): there the rigid Mini Characters become per-bone static parts.
 static var _rigid_anim := RenderingServer.get_current_rendering_method() == "gl_compatibility"
 var _glow_surfs: Array = []     # [[MeshInstance3D, surface, glow material]] team/emit model surfaces
+var _muzzle: Variant = null     # Vector3 in _turret space (model "Muzzle" marker), else null
 
 ## Carried brass: an orange crate on top of the pack, energy ~1 so it reads as orange, not white.
 const CARRY_COL := Color(1.0, 0.45, 0.1)
@@ -160,6 +161,8 @@ func on_fire() -> void:
 func muzzle_world() -> Vector3:
 	match type:
 		"tank":
+			if _turret and _muzzle is Vector3:
+				return _turret.to_global(_muzzle)
 			if _turret:
 				var fwd := _turret.global_transform.basis.x.normalized()
 				return _turret.global_position + Vector3(0, 0.17 * _body.scale.y, 0) + fwd * footprint * 0.85
@@ -342,7 +345,7 @@ func _build_unit_model() -> bool:
 	if e.is_empty():
 		return false
 	var h := float(e.get("height", 1.0))
-	var m := Models.placed(str(e.path), h, 0.0, float(e.get("yaw", 0.0)))
+	var m := Models.placed(str(e.path), h, 0.0, float(e.get("yaw", 0.0)), bool(e.get("center", true)))
 	if m == null:
 		return false
 	if _rigid_anim:
@@ -353,7 +356,22 @@ func _build_unit_model() -> bool:
 	_glow_surfs = Models.paint(m, e, _team)
 	height = h
 	footprint = float(e.get("footprint", MODEL_FOOTPRINT.get(type, 1.0)))
-	if e.get("turret") is Dictionary:
+	if e.get("turret") is Dictionary and e.turret.has("node"):
+		# turret = a named node of the unit's own scene: it moves under a pivot at its origin,
+		# so the code-driven yaw / recoil / bob act on it like on a separate turret model
+		var tn := m.find_child(str(e.turret.node), true, false) as Node3D
+		if tn:
+			var txf := m.transform * Models._rel(tn, m)
+			_turret = Node3D.new()
+			_turret.position = txf.origin
+			_body.add_child(_turret)
+			var mz := m.find_child("Muzzle", true, false) as Node3D
+			if mz:
+				_muzzle = (m.transform * Models._rel(mz, m)).origin - txf.origin
+			tn.get_parent().remove_child(tn)
+			_turret.add_child(tn)
+			tn.transform = Transform3D(txf.basis, Vector3.ZERO)
+	elif e.get("turret") is Dictionary:
 		var t: Dictionary = e.turret
 		_turret = Node3D.new()
 		_turret.position = Models.v3(t.get("pos"), Vector3(0, 0.5, 0)) * h
@@ -417,10 +435,18 @@ func _model_shading(rim: bool) -> void:
 		biggest = maxf(biggest, vol)
 	for pv in parts:
 		var mi: MeshInstance3D = pv[0]
-		if rim:
+		if rim and not _glow_only(mi):
 			mi.material_overlay = rim_mat
 		if float(pv[1]) / maxf(biggest, 1e-6) < 0.2:
 			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+## True when every surface of the mesh is a team / emissive one (it glows by itself: no rim).
+func _glow_only(mi: MeshInstance3D) -> bool:
+	var n := 0
+	for g in _glow_surfs:
+		if g[0] == mi:
+			n += 1
+	return mi.mesh != null and n > 0 and n >= mi.mesh.get_surface_count()
 
 ## Pick the clip for the sim state: walk while moving, work while mining / building,
 ## shoot while attacking, else idle.
@@ -443,7 +469,7 @@ func _build_building_model() -> bool:
 	if e.is_empty():
 		return false
 	var s := footprint
-	var m := Models.placed(str(e.path), 0.0, float(e.get("fit", 0.8)) * s, float(e.get("yaw", 0.0)))
+	var m := Models.placed(str(e.path), 0.0, float(e.get("fit", 0.8)) * s, float(e.get("yaw", 0.0)), bool(e.get("center", true)))
 	if m == null:
 		return false
 	_body = _model_root
@@ -462,9 +488,11 @@ func _build_building_model() -> bool:
 			_model_root.add_child(pm)
 			_glow_surfs.append_array(Models.paint(pm, e, _team))
 	var b := Models.bounds(_model_root)
-	height = b.end.y
+	height = float(e.height) + 0.16 if e.has("height") else b.end.y
 	for v in e.get("vents", []):
 		vents.append(Models.v3(v) * s)
+	for vn in m.find_children("Vent*", "Node3D", true, false):   # marker nodes baked into the model
+		vents.append(Models._rel(vn, _model_root).origin)
 	if type == "hq":
 		var l := OmniLight3D.new()
 		l.light_color = _team
@@ -514,7 +542,7 @@ func _build_resource_model() -> bool:
 	var e := Models.entry("model.resource." + type)
 	if e.is_empty():
 		return false
-	var m := Models.placed(str(e.path), 0.0, float(e.get("fit", 1.1)), float((id * 137) % 360))
+	var m := Models.placed(str(e.path), 0.0, float(e.get("fit", 1.1)), float((id * 137) % 360), bool(e.get("center", true)))
 	if m == null:
 		return false
 	height = 0.9

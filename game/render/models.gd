@@ -12,12 +12,23 @@ extends RefCounted
 ##   recolor      {material name: "#rrggbb"} faction palette for the pack's flat materials
 ##   team         [material names] replaced by the owner's team colour (glowing trim)
 ##   team_glow    {material name: energy} dark glass lit in the team colour
+##   vertex_color [material names] whose colour comes from the mesh's vertex colours
+##                (one-material characters, see assets/tools/blender/nb_characters.py)
 ##   emit         {material name: ["#rrggbb", energy]} fixed-colour glowing surfaces
 ##   parts        [{path, pos: [x, y, z] in footprint units, yaw, size (fraction of footprint)}]
 ##   anims        {idle, move, work, attack: animation names} (skinned characters)
 ##   carry        [x, y, z] carried-brass crate, as fractions of the unit height
 ##   hand         {path, bone, pos, rot, size} prop held in a bone (infantry weapon)
-##   turret       {path, pos: [x, y, z] in height units, yaw, size} rotating tank turret
+##   turret       {path, pos: [x, y, z] in height units, yaw, size} rotating tank turret, or
+##                {node} = a named node of the unit's own scene that becomes the turret
+##                (pivots about that node's origin; a "Muzzle" marker node sets the barrel tip)
+##   center       false = keep the model's own origin (models authored about their footprint
+##                centre with the base at y = 0); default true recentres on the bounds
+##   height       (buildings) visual height for the health bar and baked shadow, if the
+##                bounds would overstate it (masts)
+##   legacy       the entry used instead when the bespoke models are switched off
+##                (`-- --look-off=models`, Look feature "models"): the Kenney kit stand-in
+## Marker nodes in a building scene named "Vent*" add steam vents (same as `vents`).
 
 static var enabled := true
 static var _mesh_cache := {}
@@ -26,7 +37,10 @@ static func entry(id: String) -> Dictionary:
 	if not enabled:
 		return {}
 	var e := Art.entry(id)
-	if e.is_empty() or Art.path(id) == "":
+	if e.get("legacy") is Dictionary and not Look.on("models"):
+		e = e.legacy
+	var p := str(e.get("path", ""))
+	if p == "" or not ResourceLoader.exists(p):
 		return {}
 	return e
 
@@ -71,7 +85,8 @@ static func _rel(c: Node3D, root: Node3D) -> Transform3D:
 ## Load `p`, centre its footprint on the origin with the base at y = 0, scale it so its height
 ## is `height` (if > 0) or its largest footprint side is `fit_size`, then rotate by `yaw_deg`.
 ## Returns a holder node (scale/yaw live on the holder, the instance keeps its own transform).
-static func placed(p: String, height: float, fit_size: float, yaw_deg: float = 0.0) -> Node3D:
+## `center` false keeps the model's own origin (see the `center` entry field).
+static func placed(p: String, height: float, fit_size: float, yaw_deg: float = 0.0, center := true) -> Node3D:
 	var inst := scene(p)
 	if inst == null:
 		return null
@@ -84,8 +99,9 @@ static func placed(p: String, height: float, fit_size: float, yaw_deg: float = 0
 		s = height / maxf(b.size.y, 0.01)
 	elif fit_size > 0.0:
 		s = fit_size / maxf(maxf(b.size.x, b.size.z), 0.01)
-	var c := b.get_center()
-	inst.position -= Vector3(c.x, b.position.y, c.z)
+	if center:
+		var c := b.get_center()
+		inst.position -= Vector3(c.x, b.position.y, c.z)
 	holder.scale = Vector3.ONE * s
 	holder.rotation.y = deg_to_rad(yaw_deg)
 	return holder
@@ -100,6 +116,7 @@ static func paint(n: Node3D, e: Dictionary, team: Color) -> Array:
 	var team_names: Array = e.get("team", [])
 	var team_energy := float(e.get("team_energy", 1.3))
 	var team_glow: Dictionary = e.get("team_glow", {})   # {name: energy}: team-tinted glass
+	var vcol: Array = e.get("vertex_color", [])
 	var glow: Array = []
 	for c in n.find_children("*", "MeshInstance3D", true, false):
 		var mi: MeshInstance3D = c
@@ -120,6 +137,8 @@ static func paint(n: Node3D, e: Dictionary, team: Color) -> Array:
 				var ec := Color(str(es[0]))
 				mat = Mats.emissive(ec, float(es[1]) if es.size() > 1 else 1.3, ec * 0.4)
 				glow.append([mi, i, mat])
+			elif nm in vcol:
+				mat = _vertex_paint()
 			elif recolor.has(nm):
 				var spec = recolor[nm]
 				var col := Color(str(spec[0] if spec is Array else spec))
@@ -129,6 +148,19 @@ static func paint(n: Node3D, e: Dictionary, team: Color) -> Array:
 			if mat:
 				mi.set_surface_override_material(i, mat)
 	return glow
+
+static var _vpaint: StandardMaterial3D
+
+## Matte material showing the vertex colours. They hold the palette's sRGB values as they
+## are: Metal shows them unconverted, like Mats.col material colours; GL decodes them, like
+## its material colours.
+static func _vertex_paint() -> StandardMaterial3D:
+	if _vpaint == null:
+		_vpaint = StandardMaterial3D.new()
+		_vpaint.vertex_color_use_as_albedo = true
+		_vpaint.vertex_color_is_srgb = not Mats.rd
+		_vpaint.roughness = 0.7
+	return _vpaint
 
 const KIT_SHADER := preload("res://render/kit/kit_night.gdshader")
 const KIT_FADE_SHADER := preload("res://render/kit/kit_night_fade.gdshader")
@@ -208,6 +240,7 @@ static func _rigid_parts(mesh: Mesh, skin: Skin, sk: Skeleton3D) -> Array:
 	var verts: PackedVector3Array = a[Mesh.ARRAY_VERTEX]
 	var norms: PackedVector3Array = a[Mesh.ARRAY_NORMAL]
 	var uvs: PackedVector2Array = a[Mesh.ARRAY_TEX_UV] if a[Mesh.ARRAY_TEX_UV] != null else PackedVector2Array()
+	var cols: PackedColorArray = a[Mesh.ARRAY_COLOR] if a[Mesh.ARRAY_COLOR] != null else PackedColorArray()
 	var bones: PackedInt32Array = a[Mesh.ARRAY_BONES]
 	var weights: PackedFloat32Array = a[Mesh.ARRAY_WEIGHTS]
 	var idx: PackedInt32Array = a[Mesh.ARRAY_INDEX] if a[Mesh.ARRAY_INDEX] != null else PackedInt32Array()
@@ -244,6 +277,7 @@ static func _rigid_parts(mesh: Mesh, skin: Skin, sk: Skeleton3D) -> Array:
 		var pv := PackedVector3Array()
 		var pn := PackedVector3Array()
 		var pu := PackedVector2Array()
+		var pc := PackedColorArray()
 		var pi := PackedInt32Array()
 		for v in groups[b]:
 			if not remap.has(v):
@@ -252,6 +286,8 @@ static func _rigid_parts(mesh: Mesh, skin: Skin, sk: Skeleton3D) -> Array:
 				pn.append((nb * norms[v]).normalized() if norms.size() == nv else Vector3.UP)
 				if uvs.size() == nv:
 					pu.append(uvs[v])
+				if cols.size() == nv:
+					pc.append(cols[v])
 			pi.append(remap[v])
 		var arr := []
 		arr.resize(Mesh.ARRAY_MAX)
@@ -259,6 +295,8 @@ static func _rigid_parts(mesh: Mesh, skin: Skin, sk: Skeleton3D) -> Array:
 		arr[Mesh.ARRAY_NORMAL] = pn
 		if pu.size() == pv.size():
 			arr[Mesh.ARRAY_TEX_UV] = pu
+		if pc.size() == pv.size():
+			arr[Mesh.ARRAY_COLOR] = pc
 		arr[Mesh.ARRAY_INDEX] = pi
 		var am := ArrayMesh.new()
 		am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
