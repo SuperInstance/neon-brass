@@ -70,7 +70,8 @@ void fragment() {
 	float grit = vnoise(t * 3.0) * 0.6 + vnoise(t * 7.0) * 0.4;
 
 	vec3 base = mix(asphalt, vec3(0.165, 0.166, 0.172), look);
-	vec4 lm = texture(light_tex, uv);
+	vec4 lm = vec4(0.0, 0.0, 0.0, 1.0);
+	if (look > 0.5) lm = texture(light_tex, uv);
 	// macro variation: slow value drift and darker oily patches (breaks the tiling). The
 	// noise comes from the asphalt roughness map read at two very low frequencies.
 	float macro = 0.5;
@@ -122,7 +123,8 @@ void fragment() {
 	float lane_y = (1.0 - aastep(0.05, abs(fract(t.y / 6.0) - 0.5) * 6.0, tw.y)) * aastep(0.5, fract(t.x * 0.5), tw.x * 0.5);
 	float lanes = max(lane_x, lane_y) * (1.0 - m.b) * (1.0 - puddle * 0.7);
 	// look: worn paint, no self-glow (only neon and light pools carry brightness)
-	float worn = mix(1.0, smoothstep(0.25, 0.7, vnoise(t * 5.0) * 0.6 + macro * 0.5), look);
+	float worn = 1.0;
+	if (look > 0.5) worn = smoothstep(0.25, 0.7, vnoise(t * 5.0) * 0.6 + macro * 0.5);
 	lanes *= worn;
 	col = mix(col, mark * mix(0.55, 0.30, look), lanes * 0.85);
 	vec3 emit = mark * lanes * 0.10 * (1.0 - look);

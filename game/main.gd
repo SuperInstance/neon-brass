@@ -18,6 +18,8 @@ extends Node
 ##   --panel-fit[=png]                DEV: thinking cards stay on screen with worst-case text (#28)
 ##   --perf-census                    DEV: count meshes/casters/lights per entity type
 ##   --screenshot=<png> [--shot-after=<sec>] [--cam=x,y[,dist]]  save a frame and quit (verification)
+##   --look-off=<a,b|all>      A/B the look-dev pass (#49): value, lightmap, ink, mist, grade,
+##                             vignette, grain, discs, detail, marks, debris (render/look.gd)
 ##   --movie                   video capture mode for --replay / --spectate (see docs/video.md):
 ##        [--movie-cam=follow|overview|x,y[,dist]] [--movie-speed=4] [--movie-duration=<sec>]
 ##        [--movie-start=auto|<tick>] [--intro=3] [--outro=3] [--title=<text>]

@@ -110,11 +110,13 @@ void fragment() {
 	float k = mix(0.05, mix(0.4, 1.0, vis), expl);
 	// look: walls darken toward the street and pick up the light pools in front of them;
 	// roofs sit back so the street and the neon read first
-	float side_k = 1.0 - step(0.6, abs(wnorm.y));
-	vec3 pool = texture(light_tex, (wpos.xz + wnorm.xz * 0.75) / map_size).rgb;
-	float ground_k = mix(0.75, mix(0.5, 1.0, smoothstep(0.0, 1.8, wpos.y)), side_k);
-	col *= mix(1.0, ground_k, look);
-	vec3 pool_emit = col * pool * side_k * exp(-wpos.y * 0.8) * 2.6 * look;
+	vec3 pool_emit = vec3(0.0);
+	if (look > 0.5) {
+		float side_k = 1.0 - step(0.6, abs(wnorm.y));
+		vec3 pool = texture(light_tex, (wpos.xz + wnorm.xz * 0.75) / map_size).rgb;
+		col *= mix(0.75, mix(0.5, 1.0, smoothstep(0.0, 1.8, wpos.y)), side_k);
+		pool_emit = col * pool * side_k * exp(-wpos.y * 0.8) * 2.6;
+	}
 	ALBEDO = col * k;
 	ROUGHNESS = rough;
 	METALLIC = metal;

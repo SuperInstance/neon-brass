@@ -40,6 +40,32 @@ instanced model (glTF) before showing it. 2D/UI is not affected (the LUT is 3D-o
 UI textures as they are. Custom shaders: vec3/vec4 uniforms *without* `source_color` and
 values computed in the shader already match.
 
+## Look-dev pass (#49)
+
+An illustrated night look on the Metal/Vulkan renderers, learned from Hollowcore (MIT; credits in `ASSETS.md` "Third-party code"). gl_compatibility keeps the old look: every switch is false when `Mats.rd` is false. Palette and value rules: [art-direction.md](art-direction.md). Before/after frames: `docs/screens/lookdev/`.
+
+Switches live in `render/look.gd` (`Look.on("<feature>")`). All are on by default. Turn features off with `-- --look-off=<a,b|all>`, or the whole pass with Settings > "Illustrated night look" (`render/lookdev`).
+
+| Feature | What it does | Where |
+|---|---|---|
+| `value` | Neutral dark street, dimmer and less violet ambient / moon / sky, deep teal haze, glow threshold raised so only neon and emissive bloom, amber city windows, darker grounded walls | `WorldView._build_environment`, `ground.gdshader`, `kit_night.gdshaderinc`, `tower.gdshaderinc` (`look` uniform) |
+| `lightmap` | `LightMap`: a 2-texel-per-tile half-float texture, RGB = coloured light at street level, A = openness. Baked once from neon signs, street lamps, vents and city blocks (contact darkening plus moon shadows); buildings (team pool, base darkening, shadow) and brass nodes are restamped when that set changes. Ground, city walls and mist sample it. With it on, the 26 static omni lights are hidden and the moon casts no real shadows | `render/lightmap.gd`, `WorldView._apply_look` / `_update_lightmap` |
+| `ink`, `mist` | One full-screen quad on the camera, drawn before every other transparent surface, reading only the depth buffer: ink where the second difference of view depth is large (silhouettes) or small but non-zero (creases), and a low mist layer tinted by the light map | `shaders/post_ink.gdshader`, `LookPost.ink_pass` |
+| `grade` | Lift / gain and luminance-dependent saturation (darks lose their colour cast, brights keep it) in a 32x32x32 colour-correction LUT that also contains the compat curve | `LookPost.grade_lut` |
+| `vignette`, `grain` | Alpha-blended canvas layer between the 3D view and the HUD (no screen copy) | `shaders/post_film.gdshader`, `LookPost.film_overlay` |
+| `discs` | Units stand on one quad with a contact shadow and a thin team ring instead of a glowing disc and torus; rims add a little flat team light; unit parts skip the shadow pass; thinner, dimmer building base trims | `shaders/unit_base.gdshader`, `Mats.unit_base`, `EntityVisual` |
+| `detail` | Street macro variation and oil patches (from the asphalt roughness map at low frequency), cobbled 6x6 sections, brass manholes, framed brass grates, puddles that mirror the light map | `ground.gdshader` (`look_detail`) |
+| `marks`, `debris` | Persistent scorch / voronoi-crack decals with cooling embers (160-mark ring buffer) and a 480-chunk debris pool where things die; one MultiMesh each | `render/battle_marks.gd`, `shaders/marks.gdshader` |
+
+Rules for new content under the look:
+
+- World shaders that should take the look register through `WorldView._register_fog` (or append to `_look_mats`); they then receive `light_tex`, `look` and `look_detail`.
+- Light a place by adding a source to the light map (`lightmap.add_light` before the bake, or a stamp in `_update_lightmap`), not with a new OmniLight3D. Short-lived effect lights (muzzle, explosion) stay real lights.
+- Transparent ground overlays that must sit under the ink / mist pass use `render_priority` below -100 (marks -120, unit bases -110).
+- Keep emissive below about 1.15 (pre-LUT) unless it should bloom.
+
+Cost (M4, mobile renderer, 3200x1800, MSAA 4x, stress replay, same session): lead tip 105 fps, pass fully off 102, pass on 94. The depth-reading quad is the expensive part (about -15 fps: on the mobile renderer a depth read ends the opaque render pass and resolves the 4x depth buffer; the five taps themselves are free). Hiding the static omni lights, baking the moon shadows and dropping unit shadow casters (about 530 fewer draws) pays most of it back.
+
 ## 3D resolution and AA
 
 `Settings` "3D resolution" Auto renders 3D at up to 3200 px wide on Metal/Vulkan (a 2x
