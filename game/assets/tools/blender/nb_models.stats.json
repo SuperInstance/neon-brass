@@ -1,0 +1,307 @@
+{
+ "barracks_hackers": {
+  "fit": 0.8998,
+  "footprint": 3.0,
+  "height": 2.255,
+  "markers": [
+   [
+    "Vent",
+    -0.6,
+    1.78,
+    -0.75
+   ]
+  ],
+  "materials": [
+   "plate",
+   "rust",
+   "copper",
+   "iron",
+   "team"
+  ],
+  "max": [
+   1.43,
+   2.255,
+   1.34
+  ],
+  "min": [
+   -1.2695,
+   0.0,
+   -1.25
+  ],
+  "parts": {
+   "barracks_hackers": 592
+  },
+  "reach": 0.9533,
+  "tris": 592
+ },
+ "barracks_suits": {
+  "fit": 0.8713,
+  "footprint": 3.0,
+  "height": 1.81,
+  "markers": [],
+  "materials": [
+   "steel",
+   "marble",
+   "gold",
+   "glass",
+   "team"
+  ],
+  "max": [
+   1.2,
+   1.81,
+   1.4138
+  ],
+  "min": [
+   -1.2,
+   0.0,
+   -1.2
+  ],
+  "parts": {
+   "barracks_suits": 1000
+  },
+  "reach": 0.9425,
+  "tris": 1000
+ },
+ "brass_node": {
+  "height": 1.0101,
+  "markers": [],
+  "materials": [
+   "rock",
+   "ore",
+   "crystal"
+  ],
+  "max": [
+   0.6625,
+   1.0101,
+   0.4976
+  ],
+  "min": [
+   -0.6101,
+   0.0,
+   -0.3771
+  ],
+  "parts": {
+   "brass_node": 484
+  },
+  "tris": 484
+ },
+ "factory_hackers": {
+  "fit": 0.9317,
+  "footprint": 3.0,
+  "height": 3.0,
+  "markers": [
+   [
+    "Vent",
+    -0.68,
+    2.6,
+    -0.4
+   ],
+   [
+    "Vent",
+    -0.23,
+    2.72,
+    -0.4
+   ],
+   [
+    "Vent",
+    0.22,
+    3.1,
+    -0.4
+   ]
+  ],
+  "materials": [
+   "plate",
+   "rust",
+   "copper",
+   "team",
+   "iron"
+  ],
+  "max": [
+   1.405,
+   3.0,
+   1.3309
+  ],
+  "min": [
+   -1.39,
+   0.0,
+   -1.16
+  ],
+  "parts": {
+   "factory_hackers": 1054
+  },
+  "reach": 0.9367,
+  "tris": 1054
+ },
+ "factory_suits": {
+  "fit": 0.8267,
+  "footprint": 3.0,
+  "height": 2.63,
+  "markers": [
+   [
+    "Vent",
+    -1.0,
+    2.3,
+    -0.85
+   ],
+   [
+    "Vent",
+    -0.72,
+    2.5,
+    -0.85
+   ],
+   [
+    "Vent",
+    -0.44,
+    2.3,
+    -0.85
+   ]
+  ],
+  "materials": [
+   "marble",
+   "gold",
+   "steel",
+   "team"
+  ],
+  "max": [
+   1.24,
+   2.63,
+   1.2417
+  ],
+  "min": [
+   -1.24,
+   0.0,
+   -1.14
+  ],
+  "parts": {
+   "factory_suits": 1048
+  },
+  "reach": 0.8278,
+  "tris": 1048
+ },
+ "hq_hackers": {
+  "fit": 0.9406,
+  "footprint": 4.0,
+  "height": 4.37,
+  "markers": [
+   [
+    "Vent",
+    -1.03,
+    2.0,
+    -0.05
+   ]
+  ],
+  "materials": [
+   "brick",
+   "iron",
+   "copper",
+   "team",
+   "glow",
+   "tin"
+  ],
+  "max": [
+   1.8858,
+   4.37,
+   1.35
+  ],
+  "min": [
+   -1.8768,
+   0.0,
+   -1.43
+  ],
+  "parts": {
+   "hq_hackers": 1522
+  },
+  "reach": 0.9429,
+  "tris": 1522
+ },
+ "hq_suits": {
+  "fit": 0.8,
+  "footprint": 4.0,
+  "height": 5.03,
+  "markers": [],
+  "materials": [
+   "marble",
+   "gold",
+   "glass",
+   "team"
+  ],
+  "max": [
+   1.59,
+   5.03,
+   1.61
+  ],
+  "min": [
+   -1.59,
+   0.0,
+   -1.59
+  ],
+  "parts": {
+   "hq_suits": 1244
+  },
+  "reach": 0.805,
+  "tris": 1244
+ },
+ "tank_hackers": {
+  "height": 1.2,
+  "markers": [
+   [
+    "Muzzle",
+    0.73,
+    0.96,
+    0.0
+   ]
+  ],
+  "materials": [
+   "iron",
+   "copper",
+   "rust",
+   "team"
+  ],
+  "max": [
+   0.7243,
+   1.2,
+   0.47
+  ],
+  "min": [
+   -0.4528,
+   0.0,
+   -0.47
+  ],
+  "parts": {
+   "Hull": 280,
+   "Turret": 434
+  },
+  "tris": 714
+ },
+ "tank_suits": {
+  "height": 0.855,
+  "markers": [
+   [
+    "Muzzle",
+    1.12,
+    0.63,
+    0.0
+   ]
+  ],
+  "materials": [
+   "iron",
+   "gold",
+   "team"
+  ],
+  "max": [
+   1.1,
+   0.855,
+   0.54
+  ],
+  "min": [
+   -0.78,
+   0.0,
+   -0.54
+  ],
+  "parts": {
+   "Hull": 276,
+   "Turret": 192
+  },
+  "tris": 468
+ }
+}

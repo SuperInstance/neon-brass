@@ -17,7 +17,16 @@ extends RefCounted
 ##   anims        {idle, move, work, attack: animation names} (skinned characters)
 ##   carry        [x, y, z] carried-brass crate, as fractions of the unit height
 ##   hand         {path, bone, pos, rot, size} prop held in a bone (infantry weapon)
-##   turret       {path, pos: [x, y, z] in height units, yaw, size} rotating tank turret
+##   turret       {path, pos: [x, y, z] in height units, yaw, size} rotating tank turret, or
+##                {node} = a named node of the unit's own scene that becomes the turret
+##                (pivots about that node's origin; a "Muzzle" marker node sets the barrel tip)
+##   center       false = keep the model's own origin (models authored about their footprint
+##                centre with the base at y = 0); default true recentres on the bounds
+##   height       (buildings) visual height for the health bar and baked shadow, if the
+##                bounds would overstate it (masts)
+##   legacy       the entry used instead when the bespoke models are switched off
+##                (`-- --look-off=models`, Look feature "models"): the Kenney kit stand-in
+## Marker nodes in a building scene named "Vent*" add steam vents (same as `vents`).
 
 static var enabled := true
 static var _mesh_cache := {}
@@ -26,7 +35,10 @@ static func entry(id: String) -> Dictionary:
 	if not enabled:
 		return {}
 	var e := Art.entry(id)
-	if e.is_empty() or Art.path(id) == "":
+	if e.get("legacy") is Dictionary and not Look.on("models"):
+		e = e.legacy
+	var p := str(e.get("path", ""))
+	if p == "" or not ResourceLoader.exists(p):
 		return {}
 	return e
 
@@ -71,7 +83,8 @@ static func _rel(c: Node3D, root: Node3D) -> Transform3D:
 ## Load `p`, centre its footprint on the origin with the base at y = 0, scale it so its height
 ## is `height` (if > 0) or its largest footprint side is `fit_size`, then rotate by `yaw_deg`.
 ## Returns a holder node (scale/yaw live on the holder, the instance keeps its own transform).
-static func placed(p: String, height: float, fit_size: float, yaw_deg: float = 0.0) -> Node3D:
+## `center` false keeps the model's own origin (see the `center` entry field).
+static func placed(p: String, height: float, fit_size: float, yaw_deg: float = 0.0, center := true) -> Node3D:
 	var inst := scene(p)
 	if inst == null:
 		return null
@@ -84,8 +97,9 @@ static func placed(p: String, height: float, fit_size: float, yaw_deg: float = 0
 		s = height / maxf(b.size.y, 0.01)
 	elif fit_size > 0.0:
 		s = fit_size / maxf(maxf(b.size.x, b.size.z), 0.01)
-	var c := b.get_center()
-	inst.position -= Vector3(c.x, b.position.y, c.z)
+	if center:
+		var c := b.get_center()
+		inst.position -= Vector3(c.x, b.position.y, c.z)
 	holder.scale = Vector3.ONE * s
 	holder.rotation.y = deg_to_rad(yaw_deg)
 	return holder

@@ -18,7 +18,11 @@ extends RefCounted
 ##   detail    ground macro variation, light-catching puddles, brass manholes / grates
 ##   marks     persistent scorch / crack decals      debris   capped debris pool
 ##   signs     painted street signs (from the concept art) instead of plain neon boxes
+## Content switch (not part of the pass: on with every renderer and with the pass off):
+##   models    bespoke Blender models (assets/models/neon_brass/) for faction buildings, the
+##             brass node and tanks; off = the Kenney kit stand-ins (`legacy` manifest entries)
 const FEATURES := ["value", "lightmap", "ink", "inkfx", "mist", "grade", "vignette", "grain", "discs", "detail", "marks", "debris", "signs"]
+const CONTENT := ["models"]
 
 static var _state := {}
 static var _ready := false
@@ -28,11 +32,13 @@ static func _init_state() -> void:
 	var master := Mats.rd and bool(Settings.get_value("render", "lookdev", true))
 	for f in FEATURES:
 		_state[f] = master
+	for f in CONTENT:
+		_state[f] = true
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--look-off="):
 			for f in a.trim_prefix("--look-off=").split(","):
 				if f == "all":
-					for k in FEATURES:
+					for k in FEATURES + CONTENT:
 						_state[k] = false
 				else:
 					_state[f] = false
