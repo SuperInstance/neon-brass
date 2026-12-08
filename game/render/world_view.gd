@@ -352,11 +352,14 @@ func _update_tower_fade(dt: float) -> void:
 	if cam == null or _blocks.is_empty():
 		return
 	var from := cam.camera.global_position
+	var view := _view_rect(1.0)   # off-screen entities must not use up the fade budget
 	var hits := {}            # block index -> number of entities it hides
 	var hidden_by := {}       # entity id -> [block indices]
 	for id in visuals:
 		var v: EntityVisual = visuals[id]
 		if v.last_known or (v.kind != "unit" and v.kind != "building"):
+			continue
+		if not view.has_point(Vector2(v.global_position.x, v.global_position.z)):
 			continue
 		var to := v.global_position + Vector3(0, minf(0.4, v.height * 0.5), 0)
 		var flat := Vector2(from.x - to.x, from.z - to.z)

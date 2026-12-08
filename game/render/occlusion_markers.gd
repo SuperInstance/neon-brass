@@ -48,9 +48,12 @@ func _recompute() -> void:
 			var half := v.footprint * 0.45
 			var p := v.global_position
 			buildings.append([v, AABB(Vector3(p.x - half, 0.0, p.z - half), Vector3(half * 2.0, v.height * 0.85, half * 2.0))])
+	var view: Rect2 = world._view_rect(0.5)
 	for id in world.visuals:
 		var u: EntityVisual = world.visuals[id]
 		if u.kind != "unit" or u.last_known:
+			continue
+		if not view.has_point(Vector2(u.global_position.x, u.global_position.z)):
 			continue
 		if world.tower_hidden.has(id):
 			occluded[id] = true
