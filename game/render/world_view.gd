@@ -122,12 +122,16 @@ func _build_environment() -> void:
 	env.set_glow_level(3, 0.6)
 	env.set_glow_level(4, 0.3)
 	env.fog_enabled = true
-	env.fog_light_color = Color(0.08, 0.06, 0.16)
+	# compat adds its fog colour un-linearised; on Metal the same look needs the sRGB-encoded
+	# value (fog then lifts the far city into purple instead of crushing it to black, #25)
+	env.fog_light_color = Color(0.313, 0.272, 0.437) if Mats.rd else Color(0.08, 0.06, 0.16)
 	env.fog_density = 0.0026   # camera sits CameraRig.DIST_K further out than the old lens
 	env.fog_sky_affect = 0.0
 	env.adjustment_enabled = true
 	env.adjustment_contrast = 1.08
 	env.adjustment_saturation = 1.0
+	if Mats.rd:
+		env.adjustment_color_correction = compat_curve()
 	_env = WorldEnvironment.new()
 	_env.environment = env
 	add_child(_env)
@@ -141,6 +145,24 @@ func _build_environment() -> void:
 	# save ~200 shadow draws per frame over four (#33)
 	moon.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
 	add_child(moon)
+
+## Renderer look match (#25). The game's look was tuned on gl_compatibility, whose 3D output
+## measures as the mobile/forward renderers' output with an sRGB -> linear curve applied
+## (darker mids, deeper blacks, more saturated neon; per-pixel error 0.23 -> 0.03 once the
+## curve is applied; same on native GL and ANGLE). On Metal/Vulkan this 1D colour-correction
+## LUT puts that curve back, so every light, emission and shader value tuned on compat keeps
+## its meaning. Float texels so the darks don't band.
+static var _curve: ImageTexture
+
+static func compat_curve() -> ImageTexture:
+	if _curve == null:
+		var img := Image.create(256, 1, false, Image.FORMAT_RGBAF)
+		for i in 256:
+			var x := i / 255.0
+			var y := x / 12.92 if x <= 0.04045 else pow((x + 0.055) / 1.055, 2.4)
+			img.set_pixel(i, 0, Color(y, y, y, 1.0))
+		_curve = ImageTexture.create_from_image(img)
+	return _curve
 
 # ------------------------------------------------------------------ ground
 func _tile(x: int, y: int) -> String:
@@ -192,8 +214,19 @@ func _build_ground() -> void:
 	ap.size = Vector2(W + 80, H + 80)
 	apron.mesh = ap
 	apron.position = Vector3(W * 0.5, -0.02, H * 0.5)
-	apron.material_override = Mats.matte(Color(0.012, 0.013, 0.02), 0.9)
+	apron.material_override = Mats.matte(Color(0.012, 0.013, 0.02), 0.9) if not Mats.rd else _rd_apron()
 	add_child(apron)
+
+## gl_compatibility lights the near-black apron to a flat navy (the moon does it there; the
+## same material is black on Metal). Keep that backdrop on the RD renderers with an unshaded
+## colour picked to match the compat frames (#25).
+func _rd_apron() -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.albedo_color = APRON_RD
+	return m
+
+const APRON_RD := Color(0.19, 0.165, 0.35)
 
 # ------------------------------------------------------------------ city
 func _components() -> Array:
@@ -531,7 +564,7 @@ func _build_rain() -> void:
 	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	m.albedo_color = Color(0.55, 0.65, 0.9, 0.28)
+	m.albedo_color = Mats.col(Color(0.55, 0.65, 0.9, 0.28))
 	m.billboard_mode = BaseMaterial3D.BILLBOARD_FIXED_Y
 	_rain.material_override = m
 	_rain.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
@@ -850,7 +883,7 @@ func show_ghost(type: String, tile: Vector2i, valid: bool, faction: String) -> v
 		_ghost.add_child(pad)
 	_ghost.visible = true
 	_ghost.position = Vector3(tile.x, 0, tile.y)
-	_ghost_mat.albedo_color = Color(0.2, 1.0, 0.45, 0.35) if valid else Color(1.0, 0.15, 0.2, 0.4)
+	_ghost_mat.albedo_color = Mats.col(Color(0.2, 1.0, 0.45, 0.35) if valid else Color(1.0, 0.15, 0.2, 0.4))
 
 func hide_ghost() -> void:
 	if _ghost:

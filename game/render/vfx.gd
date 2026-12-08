@@ -82,7 +82,7 @@ func _billboard(parent: Node3D, color: Color, size: float) -> MeshInstance3D:
 	m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	m.albedo_texture = Mats.soft_dot_texture()
-	m.albedo_color = color
+	m.albedo_color = Mats.col(color)
 	m.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
 	m.billboard_keep_scale = true
 	m.disable_receive_shadows = true
@@ -355,7 +355,7 @@ func explosion(pos: Vector3, size: float = 1.0, tint: Color = Color(1.0, 0.55, 0
 	rm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	rm.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 	rm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	rm.albedo_color = Color(tint.r, tint.g, tint.b, 1.0)
+	rm.albedo_color = Mats.col(Color(tint.r, tint.g, tint.b, 1.0))
 	ring.material_override = rm
 	ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	f.add_child(ring)
@@ -365,7 +365,7 @@ func explosion(pos: Vector3, size: float = 1.0, tint: Color = Color(1.0, 0.55, 0
 		fire.scale = Vector3.ONE * size * (0.8 + e * 2.0)
 		core.scale = Vector3.ONE * size * (0.5 + e) * (1.0 - k)
 		neon.scale = Vector3.ONE * size * (1.0 + e * 2.6)
-		(fire.material_override as StandardMaterial3D).albedo_color = Color(1.0, lerpf(0.75, 0.25, k), lerpf(0.35, 0.05, k), 1.0 - k)
+		(fire.material_override as StandardMaterial3D).albedo_color = Mats.col(Color(1.0, lerpf(0.75, 0.25, k), lerpf(0.35, 0.05, k), 1.0 - k))
 		(core.material_override as StandardMaterial3D).albedo_color.a = 1.0 - k
 		(neon.material_override as StandardMaterial3D).albedo_color.a = 0.6 * (1.0 - k)
 		var rs := 0.2 + e * 1.8 * size
@@ -443,7 +443,7 @@ func pulse(pos: Vector3, color: Color, radius: float = 1.0, life: float = 0.5) -
 		rm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 		rm.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 		rm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		rm.albedo_color = color
+		rm.albedo_color = Mats.col(color)
 		_pulse_mats[key] = rm
 	var f := _fx(pos + Vector3(0, 0.06, 0), life)
 	var ring := MeshInstance3D.new()

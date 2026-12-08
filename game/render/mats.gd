@@ -8,13 +8,29 @@ static var fog_materials: Array[ShaderMaterial] = []
 
 const NEON_SHADER := preload("res://render/shaders/neon.gdshader")
 
+## True on the Metal/Vulkan renderers (mobile, forward_plus), false on the gl_compatibility
+## fallback the look was first tuned on (#25). Used for the few values that render
+## differently between the two; see WorldView.compat_curve().
+static var rd: bool = RenderingServer.get_current_rendering_method() != "gl_compatibility"
+## compat shades metals closer to diffuse than the RD renderers do: brass units read tan
+## there and dark maroon on Metal at the same metallic. 0.75x sits between the 0.5x (too
+## pale) and 1.0x (too dark) captures against the compat frames (#25).
+const RD_METALLIC := 0.75
+
+## Material colour as gl_compatibility shows it. compat feeds StandardMaterial3D colours and
+## `source_color` shader uniforms to lighting without sRGB -> linear conversion; the RD
+## renderers convert them. Pre-encoding them on RD gives the lit result the palette was tuned
+## against (e.g. barracks roofs lavender, not black; brass tan, not maroon). Identity on compat.
+static func col(c: Color) -> Color:
+	return Color(c.linear_to_srgb(), c.a) if rd else c
+
 static func metal(c: Color, rough: float = 0.4, metallic: float = 0.85) -> StandardMaterial3D:
 	var key := "metal%s%.2f%.2f" % [c.to_html(), rough, metallic]
 	if not _cache.has(key):
 		var m := StandardMaterial3D.new()
-		m.albedo_color = c
+		m.albedo_color = col(c)
 		m.roughness = rough
-		m.metallic = metallic
+		m.metallic = metallic * (RD_METALLIC if rd else 1.0)
 		m.metallic_specular = 0.6
 		_cache[key] = m
 	return _cache[key]
@@ -27,7 +43,7 @@ static func glow(c: Color, energy: float = 2.0) -> StandardMaterial3D:
 	if not _cache.has(key):
 		var m := StandardMaterial3D.new()
 		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		m.albedo_color = Color(c.r * energy, c.g * energy, c.b * energy)
+		m.albedo_color = col(Color(c.r * energy, c.g * energy, c.b * energy))
 		_cache[key] = m
 	return _cache[key]
 
@@ -36,9 +52,9 @@ static func emissive(c: Color, energy: float = 1.5, base: Color = Color(0.05, 0.
 	var key := "emis%s%.2f%s" % [c.to_html(), energy, base.to_html()]
 	if not _cache.has(key):
 		var m := StandardMaterial3D.new()
-		m.albedo_color = base
+		m.albedo_color = col(base)
 		m.emission_enabled = true
-		m.emission = c
+		m.emission = col(c)
 		m.emission_energy_multiplier = energy
 		m.roughness = 0.3
 		_cache[key] = m
@@ -52,7 +68,7 @@ static func additive(c: Color, billboard: bool = false, tex: Texture2D = null) -
 		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 		m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		m.albedo_color = c
+		m.albedo_color = col(c)
 		m.no_depth_test = false
 		m.disable_receive_shadows = true
 		m.cull_mode = BaseMaterial3D.CULL_DISABLED
@@ -75,7 +91,7 @@ static func neon(c: Color, intensity: float = 2.5, flicker: float = 0.0, seed: f
 	if not _cache.has(key):
 		var m := ShaderMaterial.new()
 		m.shader = NEON_SHADER
-		m.set_shader_parameter("color", c)
+		m.set_shader_parameter("color", col(c))
 		m.set_shader_parameter("intensity", intensity)
 		m.set_shader_parameter("flicker", flicker)
 		m.set_shader_parameter("seed", seed)
@@ -93,7 +109,7 @@ static func rim(c: Color, intensity: float = 2.2) -> ShaderMaterial:
 	if not _cache.has(key):
 		var m := ShaderMaterial.new()
 		m.shader = RIM_SHADER
-		m.set_shader_parameter("color", c)
+		m.set_shader_parameter("color", col(c))
 		m.set_shader_parameter("intensity", intensity)
 		_cache[key] = m
 	return _cache[key]
