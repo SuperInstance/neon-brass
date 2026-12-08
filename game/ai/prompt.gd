@@ -142,6 +142,18 @@ static func results_text(last_results: Variant, max_items: int = 4) -> String:
 const PLAN_RULE := "Start with one line PLAN: 1-2 short sentences on your strategy right now (economy, army, attack or defend) and why. Spectators read it."
 const PLAN_EXAMPLE := "PLAN: Their 6 fighters are at my base and I have 9 infantry, so I defend with everything and keep both barracks training."
 
+## Faction-specific army advice for the lite cheat sheet. Suits units cost about twice as much, so
+## a unit-count rule ("attack with 8 infantry") sends them in late and outnumbered.
+const LITE_TACTICS := {
+	"hackers": ["Attack: with 8 or more infantry, attack_move all army units to the enemy hq (or the enemy start position)."],
+	"suits": [
+		"Compare armies by brass value, not unit count: one Enforcer (105 hp, armour 1) beats about two Cutouts, and its armour cuts each Cutout hit from 6 to 5 damage.",
+		"Hackers attack early with 12-18 Cutouts and hijack workers. Build a 2nd barracks right after the first, keep the army at home near your workers, and beat their first wave there, where reinforcements arrive.",
+		"Attack: after you beat a wave, or when your army is worth clearly more brass than the enemy army you have seen, attack_move all army units together to the enemy hq. Add Brassbacks from a factory for the push.",
+	],
+}
+const RETREAT_RULE := "move ignores enemies, so units on a move order die without shooting back. Fight with attack_move; to fall back, attack_move toward your hq."
+
 static func system_prompt_lite(faction: String, native_tools: bool, text_protocol: bool, max_cmds: int, pick: bool = false, plan: bool = false) -> String:
 	var f := faction if faction in ["hackers", "suits"] else "hackers"
 	var lines := PackedStringArray()
@@ -154,7 +166,9 @@ static func system_prompt_lite(faction: String, native_tools: bool, text_protoco
 	lines.append("- At about 6 workers, build a barracks with one worker at a listed valid spot. Then train infantry nonstop. Build a 2nd barracks when brass piles up.")
 	lines.append("- Workers train only at the hq; infantry only at a barracks. Use only ids and spots that appear in the state.")
 	lines.append("- Defend: if enemy fighters are near your base, attack_move all army units onto them.")
-	lines.append("- Attack: with 8 or more infantry, attack_move all army units to the enemy hq (or the enemy start position).")
+	for t in LITE_TACTICS.get(f, LITE_TACTICS.hackers):
+		lines.append("- " + t)
+	lines.append("- " + RETREAT_RULE)
 	lines.append("- " + THINK_TIME_RULE + " Your units idle while you think, so answer fast.")
 	lines.append("")
 	lines.append("EACH TURN")

@@ -145,5 +145,6 @@ static func tile_blocked(terrain: Dictionary, x: int, y: int) -> bool:
 static func rules_text(faction: String) -> String:
 	var f := faction if faction in ["hackers", "suits"] else "hackers"
 	return ("Costs (brass): worker %d, infantry %d, tank %d, barracks %d, factory %d (factory needs a finished barracks). "
-		+ "Population: worker 1, infantry 1, tank %d.") % [
-		cost("worker", f), cost("infantry", f), cost("tank", f), cost("barracks", f), cost("factory", f), pop("tank", f)]
+		+ "Population: worker %d, infantry %d, tank %d.") % [
+		cost("worker", f), cost("infantry", f), cost("tank", f), cost("barracks", f), cost("factory", f),
+		pop("worker", f), pop("infantry", f), pop("tank", f)]
