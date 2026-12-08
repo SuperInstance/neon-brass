@@ -21,6 +21,7 @@ const FX_SOFT := 140
 const FX_HARD := 320
 const MAX_SCORCH := 24
 var _scorches: Array = []
+var ground_scorch := true   # false when BattleMarks draws the persistent decals (#49)
 var _spark_mat: StandardMaterial3D
 var _ramps := {}   # Color -> Gradient (spark colour ramps are shared)
 var _pulse_mesh: TorusMesh
@@ -318,6 +319,8 @@ func steam_puff(pos: Vector3, size: float = 0.9) -> void:
 
 ## Burn mark left on the street; fades slowly.
 func scorch(pos: Vector3, size: float) -> void:
+	if not ground_scorch:
+		return
 	var texs := Mats.texs(Art.textures("vfx.scorch"))
 	if texs.is_empty():
 		return

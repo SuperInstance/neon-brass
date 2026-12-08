@@ -57,6 +57,8 @@ void fragment() {
 	lit = max(lit, wlit);
 	r = mix(r, r2, step(0.5, wlit));
 	vec3 wc = r > 0.95 ? vec3(0.3, 0.9, 1.0) : (r > 0.9 ? vec3(1.0, 0.35, 0.7) : vec3(1.0, 0.72, 0.38));
+	// look: city windows are warm amber (neon carries the other hues)
+	wc = mix(wc, mix(vec3(1.0, 0.58, 0.24), vec3(1.0, 0.80, 0.50), fract(r * 13.0)), look);
 	wc = mix(wc, tint.rgb * (0.75 + 0.5 * fract(r * 7.0)), tint.a);
 	col = mix(col, vec3(0.02, 0.025, 0.04), glass * 0.85);
 	vec3 emit = wc * lit * window_energy;

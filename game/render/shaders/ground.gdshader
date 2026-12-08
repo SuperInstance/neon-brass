@@ -89,9 +89,29 @@ void fragment() {
 	rough = mix(rough, texture(asphalt_rough, auv).r, 0.6 * detail * d_rough);
 	vec3 nmap = mix(vec3(0.5, 0.5, 1.0), texture(asphalt_normal, auv).rgb, detail * d_normal);
 
+	// cobbled street sections: whole 6x6 street cells (the lane grid) paved with setts
+	if (look_detail > 0.5) {
+		vec2 sc = floor((t + 3.0) / 6.0);
+		float cob = step(0.78, hash(sc * 1.7 + 41.0));
+		vec2 e6 = abs(fract((t + 3.0) / 6.0) - 0.5) * 6.0;
+		cob *= 1.0 - smoothstep(2.75, 2.95, max(e6.x, e6.y) + (grit - 0.5) * 0.3);
+		if (cob > 0.0) {
+			float row = floor(t.y * 5.5);
+			vec2 bc = vec2(t.x * 3.2 + 0.5 * mod(row, 2.0), t.y * 5.5);
+			vec2 bf = abs(fract(bc) - 0.5);
+			vec2 bw = fwidth(bc);
+			float mortar = max(aastep(0.44, bf.x, bw.x), aastep(0.40, bf.y, bw.y));
+			float stone = hash(floor(bc) + 7.0);
+			vec3 sett = base * (0.95 + 0.4 * stone) * vec3(1.05, 1.0, 0.95);
+			sett = mix(sett, base * 0.55, mortar);
+			col = mix(col, sett * (0.85 + 0.3 * grit), cob);
+			rough = mix(rough, mix(0.42, 0.9, mortar), cob);
+			nmap = mix(nmap, vec3(0.5 + (fract(bc.x) - 0.5) * 0.25 * (1.0 - mortar), 0.5 + (fract(bc.y) - 0.5) * 0.25 * (1.0 - mortar), 1.0), cob * 0.8);
+		}
+	}
 	// puddles: big smooth patches, very glossy and darker
 	float puddle = smoothstep(0.56, 0.62, n - 0.06 * look_detail);
-	col = mix(col, base * 0.7, puddle);
+	col = mix(col, base * mix(0.7, 0.82, look) + vec3(0.0, 0.004, 0.012) * look, puddle);
 	rough = mix(rough, 0.04, puddle);
 	spec = mix(spec, 0.9, puddle);
 	nmap = mix(nmap, vec3(0.5, 0.5, 1.0), puddle * 0.85);   // standing water is flat

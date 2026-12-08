@@ -54,6 +54,7 @@ var lightmap: LightMap
 var _look_mats: Array[ShaderMaterial] = []
 var _lm_key := ""
 var _ink_mat: ShaderMaterial
+var marks: BattleMarks
 var _moon: DirectionalLight3D
 
 func setup(p_map: Dictionary, p_factions: Array, p_local: int, p_fog: bool) -> void:
@@ -84,6 +85,10 @@ func setup(p_map: Dictionary, p_factions: Array, p_local: int, p_fog: bool) -> v
 	set_rain(bool(Settings.get_value("render", "rain", true)))   # Settings > Rain (#33)
 	vfx = Vfx.new()
 	add_child(vfx)
+	if Look.on("marks") or Look.on("debris"):
+		marks = BattleMarks.new()
+		add_child(marks)
+		vfx.ground_scorch = not Look.on("marks")   # the decals replace the fading sprite
 	cam = CameraRig.new()
 	cam.bounds = Rect2(0, 0, W, H)
 	add_child(cam)
@@ -1062,6 +1067,12 @@ func _play_event(ev: Dictionary, p: Vector3, owner: int, col: Color) -> void:
 			elif ut in ["hq", "barracks", "factory"]:
 				size = 2.6
 			vfx.death(p, ut, col)
+			if marks:
+				# what the fight leaves behind (#49): scorch (cracked paving under big blasts)
+				# and a few chunks of the thing that died
+				var big := size > 2.0
+				marks.scorch(p, size * (1.9 if big else 1.7), 1.0 if big else (0.6 if ut == "tank" else 0.0))
+				marks.debris(p, 14 if big else (7 if ut == "tank" else 3), size * 0.8, col)
 		"build_start":
 			vfx.pulse(p, Art.AMBER, 2.0, 0.6)
 		"build_done":
@@ -1080,6 +1091,9 @@ func _play_event(ev: Dictionary, p: Vector3, owner: int, col: Color) -> void:
 		"hq_destroyed":
 			vfx.explosion(p, 4.0, col)
 			cam.add_shake(1.0)
+			if marks:
+				marks.scorch(p, 8.0, 1.0)
+				marks.debris(p, 30, 3.2, col)
 
 # ------------------------------------------------------------------ picking
 ## Picking: units / brass by a screen radius around their body, buildings by their projected

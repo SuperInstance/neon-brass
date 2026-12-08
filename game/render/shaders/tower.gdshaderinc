@@ -72,6 +72,7 @@ void fragment() {
 		float r = hash(id + floor(wpos.xz * 0.1) * 13.0);
 		float lit = step(1.0 - window_density, r) * win * step(0.8, wpos.y);
 		vec3 wc = r > 0.93 ? vec3(0.3, 0.9, 1.0) : (r > 0.86 ? vec3(1.0, 0.35, 0.7) : vec3(1.0, 0.7, 0.35));
+		wc = mix(wc, mix(vec3(1.0, 0.58, 0.24), vec3(1.0, 0.80, 0.50), fract(r * 13.0)), look);
 		wc = mix(wc, tint.rgb * (0.75 + 0.5 * fract(r * 7.0)), tint.a);
 		emit = wc * lit * window_energy;
 		vec2 tuv = vec2(along, wpos.y) * 0.35;
