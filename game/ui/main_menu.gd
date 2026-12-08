@@ -181,4 +181,5 @@ func _open_settings() -> void:
 	rain.button_pressed = Settings.get_value("render", "rain", true)
 	rain.toggled.connect(func(on): Settings.save_value("render", "rain", on); (_backdrop as WorldView).set_rain(on))
 	v.add_child(rain)
+	v.add_child(Settings.render_scale_row())
 	v.add_child(_back_button())

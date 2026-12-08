@@ -39,6 +39,9 @@ func _ready() -> void:
 	_set_cursor()
 	get_window().title = "Neon Brass"
 	var opts := _opts()
+	_fit_window(opts)
+	get_window().size_changed.connect(Settings.apply_render_scale)
+	Settings.apply_render_scale()
 	if opts.has("screenshot"):
 		_shot_path = str(opts.screenshot)
 		_shot_after = float(opts.get("shot-after", 3.0))
@@ -97,6 +100,28 @@ func _ready() -> void:
 			t.out_png = str(opts["ui-selftest"])
 		t.e2e = opts.has("ui-e2e")
 		add_child(t)
+
+## HiDPI (#33): project.godot's 1600x900 is in physical pixels, so on a 2x Retina display the
+## window would open at a quarter of the screen with half-size text. Interactive runs open at
+## 1600x900 x screen scale, shrunk to fit the usable screen. Dev/capture runs keep 1600x900.
+const DEV_FLAGS := ["movie", "screenshot", "playtest", "ui-selftest", "panel-fit", "hotseat-check", "perf", "perf-census"]
+
+func _fit_window(opts: Dictionary) -> void:
+	for f in DEV_FLAGS:
+		if opts.has(f):
+			return
+	for a in OS.get_cmdline_args():
+		if a.begins_with("--write-movie") or a == "--resolution" or a.begins_with("--fullscreen") or a.begins_with("--maximized"):
+			return
+	var w := get_window()
+	var sc := DisplayServer.screen_get_scale(w.current_screen)
+	if DisplayServer.get_name() == "headless" or sc <= 1.0 or w.mode != Window.MODE_WINDOWED:
+		return
+	var usable := DisplayServer.screen_get_usable_rect(w.current_screen)
+	var want := Vector2(1600, 900) * sc
+	var k := minf(1.0, minf(usable.size.x * 0.96 / want.x, usable.size.y * 0.92 / want.y))
+	w.size = Vector2i(want * k)
+	w.position = usable.position + (usable.size - w.size) / 2
 
 func _opts() -> Dictionary:
 	var o := {}
