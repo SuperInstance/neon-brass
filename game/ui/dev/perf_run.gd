@@ -22,6 +22,7 @@ var warmup := 2.0
 var label := ""
 var exp := ""   # A/B toggles, see header
 var _t := 0.0
+var _all: Array = []      # [t_s, dt_ms] for every frame from the first GameScreen frame (hitches, #25)
 var _frames: Array = []   # [dt_ms, process_ms, draw_calls, units, fx, {sections}, render_cpu_ms, render_gpu_ms]
 var _g: GameScreen
 var _first := _First.new()   # runs before every other _process; perf_run runs after all
@@ -51,6 +52,7 @@ func _process(delta: float) -> void:
 		_g = gs[0]
 	if exp != "" and Engine.get_process_frames() % 15 == 0:
 		_apply_exp()
+	_all.append([snappedf(_t, 0.01), delta * 1000.0])
 	if _t < warmup:
 		return
 	var units := 0
@@ -120,6 +122,20 @@ func _apply_exp() -> void:
 			for mi in (v as Node).find_children("*", "MeshInstance3D", true, false):
 				(mi as MeshInstance3D).material_overlay = null
 
+## First-use hitches (#25): every frame since the match screen appeared, warm-up included.
+## The first frame (scene build) is reported apart as load_ms.
+func _hitch() -> Dictionary:
+	var rest := _all.slice(1)
+	var worst := rest.duplicate()
+	worst.sort_custom(func(a, b): return a[1] > b[1])
+	var warm: Array = rest.filter(func(f): return f[0] < warmup).map(func(f): return f[1])
+	return {"load_ms": snappedf(_all[0][1], 0.1) if not _all.is_empty() else 0.0,
+		"warmup_max_ms": snappedf(_pct(warm, 1.0), 0.1),
+		"over_33ms": rest.filter(func(f): return f[1] > 33.3).size(),
+		"over_50ms": rest.filter(func(f): return f[1] > 50.0).size(),
+		"over_100ms": rest.filter(func(f): return f[1] > 100.0).size(),
+		"worst": worst.slice(0, 8).map(func(f): return [f[0], snappedf(f[1], 0.1)])}
+
 ## Largest Perf section of one frame: "name:ms".
 static func _top(sec: Dictionary) -> String:
 	var best := ""
@@ -170,6 +186,9 @@ func _report() -> void:
 		"sections": sections,
 		"spikes": _frames.filter(func(f): return f[0] > 60.0 or int(f[5].get("all_process", 0)) > 30000).map(func(f): return [snappedf(f[0], 0.1), f[5]]).slice(0, 12),
 		"renderer": RenderingServer.get_current_rendering_method(), "gpu": RenderingServer.get_video_adapter_name(),
+		"window": [get_window().size.x, get_window().size.y],
+		"msaa": get_viewport().msaa_3d, "scale3d": snappedf(get_viewport().scaling_3d_scale, 0.01),
+		"hitch": _hitch(),
 	}
 	print(JSON.stringify({"perf": out}))
 	get_tree().quit()
