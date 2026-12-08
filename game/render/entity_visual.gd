@@ -472,6 +472,16 @@ func _build_building_model() -> bool:
 		l.omni_range = 7.0
 		l.position = Vector3(0, minf(height * 0.6, 2.5), 0)
 		_model_root.add_child(l)
+		if Look.on("signs"):
+			# painted name plate over the street-side door (look-dev #49): the Hackers squat
+			# a telegraph exchange, the Suits trade as Brass & Sons
+			var sm := Mats.sign_mat(4 if faction == "hackers" else 2, 0.0, 0.0)
+			if sm != null:
+				var tex: Texture2D = sm.get_shader_parameter("tex")
+				var q := QuadMesh.new()
+				q.size = Vector2(s * 0.62, s * 0.62 * tex.get_height() / float(tex.get_width()))
+				var smi := _mesh(_model_root, q, sm, Vector3(0, 0.75, s * 0.5 + 0.12), Vector3(-0.45, 0, 0), true)
+				smi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	# shadow budget: small parts don't cast
 	var biggest := 0.0
 	var vols := {}

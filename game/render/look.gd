@@ -17,7 +17,8 @@ extends RefCounted
 ##   discs     small team rings + contact shadows instead of the glowing team discs
 ##   detail    ground macro variation, light-catching puddles, brass manholes / grates
 ##   marks     persistent scorch / crack decals      debris   capped debris pool
-const FEATURES := ["value", "lightmap", "ink", "inkfx", "mist", "grade", "vignette", "grain", "discs", "detail", "marks", "debris"]
+##   signs     painted street signs (from the concept art) instead of plain neon boxes
+const FEATURES := ["value", "lightmap", "ink", "inkfx", "mist", "grade", "vignette", "grain", "discs", "detail", "marks", "debris", "signs"]
 
 static var _state := {}
 static var _ready := false

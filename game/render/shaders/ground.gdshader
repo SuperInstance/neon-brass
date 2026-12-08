@@ -111,7 +111,7 @@ void fragment() {
 			vec3 cb = detail_mul(cobble_albedo, t / 2.4);
 			float cl = clamp(dot(cb, vec3(0.333)), 0.0, 2.0);
 			cb = mix(vec3(cl), cb, 0.6);
-			vec3 sett = base * cb * 0.9 * (0.9 + 0.2 * macro) * vec3(1.04, 1.0, 0.95);
+			vec3 sett = base * cb * 0.8 * (0.9 + 0.2 * macro) * vec3(1.04, 1.0, 0.95);
 			col = mix(col, sett, cob);
 			rough = mix(rough, mix(0.9, 0.3, smoothstep(0.5, 1.5, cl)), cob);
 			nmap = mix(nmap, vec3(0.5, 0.5, 1.0), cob * 0.7);

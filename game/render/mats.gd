@@ -154,6 +154,35 @@ static func neon(c: Color, intensity: float = 2.5, flicker: float = 0.0, seed: f
 		_cache[key] = m
 	return _cache[key]
 
+const SIGN_SHADER := preload("res://render/shaders/sign.gdshader")
+const SIGN_DIR := "res://assets/props/neon_brass_concept/"
+## Painted street signs cut from the concept art (#49, ASSETS.md "AI-generated"):
+## [file, light colour, light energy scale, neon?]. Plates get a dim warm pool.
+const SIGNS := [
+	["sign_gearworks", Color(0.15, 0.95, 1.0), 1.0, true],
+	["sign_steam_baths", Color(1.0, 0.2, 0.75), 1.0, true],
+	["sign_brass_and_sons", Color(1.0, 0.8, 0.55), 0.45, false],
+	["sign_noodles", Color(1.0, 0.5, 0.18), 1.0, true],
+	["sign_telegraph", Color(0.15, 0.95, 1.0), 1.0, true],
+	["sign_boilers", Color(1.0, 0.8, 0.55), 0.45, false],
+	["sign_oil_24h", Color(1.0, 0.7, 0.2), 1.0, true],
+]
+
+## Material for SIGNS[i]; one per sign (they share nothing but the shader). Returns null if
+## the texture is missing, so callers can fall back to a neon box.
+static func sign_mat(i: int, flicker: float, seed: float) -> ShaderMaterial:
+	var path: String = SIGN_DIR + SIGNS[i][0] + ".png"
+	if not ResourceLoader.exists(path):
+		return null
+	var m := ShaderMaterial.new()
+	m.shader = SIGN_SHADER
+	m.set_shader_parameter("tex", load(path))
+	m.set_shader_parameter("plate", 0.5 if SIGNS[i][3] else 0.85)
+	m.set_shader_parameter("glow", 3.0 if SIGNS[i][3] else 0.0)
+	m.set_shader_parameter("flicker", flicker)
+	m.set_shader_parameter("seed", seed)
+	return m
+
 const RIM_SHADER := preload("res://render/shaders/rim.gdshader")
 
 ## Team-coloured fresnel outline, used as GeometryInstance3D.material_overlay on units.

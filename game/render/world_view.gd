@@ -523,16 +523,56 @@ func _build_city() -> void:
 			3:
 				pos.z -= ext.y
 				size = Vector3(size.z, size.y, size.x)
+		var flick := 0.3 if _rng.randf() < 0.3 else 0.0
+		var fseed := _rng.randf() * 10.0
 		var sign := MeshInstance3D.new()
-		var sm := BoxMesh.new()
-		sm.size = size
-		sign.mesh = sm
-		sign.material_override = Mats.neon(col, 2.6, 0.3 if _rng.randf() < 0.3 else 0.0, _rng.randf() * 10.0, true)
+		var smat: ShaderMaterial = null
+		var si := (mn.x * 7 + mn.y * 13 + _blocks.size()) % Mats.SIGNS.size()
+		if Look.on("signs"):
+			smat = Mats.sign_mat(si, flick, fseed)
+		if smat != null:
+			# painted sign: a quad that always faces the camera side (south) and leans back
+			# toward it. East / west walls carry it as a blade sign; a north wall is hidden
+			# from the camera, so that sign moves to the south wall.
+			var tex: Texture2D = smat.get_shader_parameter("tex")
+			var sw := 2.1
+			var sh := sw * tex.get_height() / float(tex.get_width())
+			if sh > 1.2:
+				sw *= 1.2 / sh
+				sh = 1.2
+			pos = Vector3(cx, clampf(sign_h, 1.1, 2.2), cz)
+			match face:
+				0: pos.x += ext.x + sw * 0.5
+				1: pos.x -= ext.x + sw * 0.5
+				_: pos.z += ext.y + 0.3
+			if face < 2:
+				# bracket arm from the wall along the top of a blade sign
+				var arm := MeshInstance3D.new()
+				var am := BoxMesh.new()
+				am.size = Vector3(sw + 0.25, 0.05, 0.05)
+				arm.mesh = am
+				arm.material_override = Mats.metal(Art.BRASS_DARK, 0.5, 0.8)
+				arm.position = pos + Vector3(0.1 if face == 1 else -0.1, sh * 0.5 * cos(0.45) + 0.03, -sh * 0.5 * sin(0.45))
+				arm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				add_child(arm)
+			var qm := QuadMesh.new()
+			qm.size = Vector2(sw, sh)
+			sign.mesh = qm
+			sign.rotation.x = -0.45
+			_register_fog(smat)
+			sign.material_override = smat
+			col = Mats.SIGNS[si][1]
+		else:
+			var sm := BoxMesh.new()
+			sm.size = size
+			sign.mesh = sm
+			sign.material_override = Mats.neon(col, 2.6, flick, fseed, true)
 		sign.position = pos
 		sign.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(sign)
 		var sign_out := (pos - Vector3(cx, pos.y, cz)).normalized()
-		lightmap.add_light(Vector2(pos.x + sign_out.x * 0.9, pos.z + sign_out.z * 0.9), col, 3.4, 1.5)
+		var sign_e: float = 1.5 * (Mats.SIGNS[si][2] if smat != null else 1.0)
+		lightmap.add_light(Vector2(pos.x + sign_out.x * 0.9, pos.z + sign_out.z * 0.9), col, 3.4, sign_e)
 		if light_budget > 0 and _rng.randf() < 0.75:
 			light_budget -= 1
 			var l := OmniLight3D.new()
