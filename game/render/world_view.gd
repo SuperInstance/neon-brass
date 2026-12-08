@@ -48,6 +48,7 @@ var _fade_t := 0.0
 var _max_tower_h := 0.0
 ## ids of entities still hidden behind a tower that was not faded (cap) -> for OcclusionMarkers
 var tower_hidden := {}
+var _kit_ready := {}          # kit night materials already wired to this world's fog / fade
 
 func setup(p_map: Dictionary, p_factions: Array, p_local: int, p_fog: bool) -> void:
 	map = p_map
@@ -232,6 +233,7 @@ func _tower_mat(seed: float, fog: bool) -> ShaderMaterial:
 func _build_city() -> void:
 	var box := BoxMesh.new()
 	box.size = Vector3.ONE
+	var kit := _city_kit()   # CC0 City Kit buildings (#16); {} -> procedural box towers
 	var mats := [_tower_mat(1.0, true), _tower_mat(2.0, true), _tower_mat(3.0, true)]
 	var neon_cols := [Art.CYAN, Art.MAGENTA, Art.AMBER, Art.VIOLET, Art.LIME]
 	var light_budget := 14
@@ -247,7 +249,15 @@ func _build_city() -> void:
 		var rect_full: bool = comp.size() == (mx.x - mn.x + 1) * (mx.y - mn.y + 1)
 		var mat: ShaderMaterial = mats[_rng.randi() % mats.size()]
 		var blk := {"meshes": [], "tank": null, "box": AABB(Vector3(mn.x, 0, mn.y), Vector3(mx.x - mn.x + 1, h, mx.y - mn.y + 1)), "faded": false, "hold": 0.0}
-		if rect_full:
+		if not kit.is_empty():
+			# kit buildings: own seeded RNG, so the shared _rng sequence (signs, lights, skyline)
+			# and the block layout stay exactly as before
+			var top := _kit_block(kit, blk, comp, mn, mx, rect_full, h)
+			var bb: AABB = blk.box
+			bb.size.y = top
+			blk.box = bb
+			_max_tower_h = maxf(_max_tower_h, top)
+		elif rect_full:
 			blk.meshes.append(_tower(box, mat, Vector3(mn.x, 0, mn.y), Vector3(mx.x - mn.x + 1, h, mx.y - mn.y + 1)))
 		else:
 			for p in comp:
@@ -293,7 +303,7 @@ func _build_city() -> void:
 			var out := (pos - Vector3(cx, pos.y, cz)).normalized()
 			l.position = pos + out * 0.8 - Vector3(0, sign_h * 0.6, 0)
 			add_child(l)
-		if _rng.randf() < 0.6:
+		if _rng.randf() < 0.6 and kit.is_empty():   # kit roofs carry their own clutter
 			var tank := MeshInstance3D.new()
 			var cm := CylinderMesh.new()
 			cm.top_radius = 0.3
@@ -324,7 +334,8 @@ func _build_city() -> void:
 			1: p = Vector3(t * (W + 16) - 8, 0, H + depth)
 			2: p = Vector3(-depth - w, 0, t * (H + 16) - 8)
 			3: p = Vector3(W + depth, 0, t * (H + 16) - 8)
-		_tower(box, sky_mat, p, Vector3(w, h, d))
+		if kit.is_empty() or not _kit_skyline(kit, i, side, p, Vector3(w, h, d)):
+			_tower(box, sky_mat, p, Vector3(w, h, d))
 		if _rng.randf() < 0.35:
 			var s := MeshInstance3D.new()
 			var sm := BoxMesh.new()
@@ -338,6 +349,111 @@ func _build_city() -> void:
 		f.shader = TOWER_FADE_SHADER
 		_register_fog(f)
 		_fade_mats[m] = f
+
+# ------------------------------------------------------------------ city kit (#16)
+## Model pools from art_manifest.json ("model.city.*"); {} when the pack is missing.
+func _city_kit() -> Dictionary:
+	if not Models.enabled:
+		return {}
+	var k := {"mid": Art.paths("model.city.mid"), "ind": Art.paths("model.city.industrial"),
+		"tower": Art.paths("model.city.tower"), "low": Art.paths("model.city.low")}
+	for pool in k.values():
+		if (pool as Array).is_empty():
+			return {}
+	return k
+
+## Lot sizes along one block side: 3s and 2s (a 1-wide block stays 1).
+func _lots(n: int) -> Array:
+	var out: Array = []
+	var left := n
+	while left > 0:
+		var take := 3 if left >= 5 or left == 3 else mini(2, left)
+		out.append(take)
+		left -= take
+	return out
+
+## Fill a map block with kit buildings, one per lot (per tile for irregular blocks), heights
+## near the procedural height `h`. Adds the meshes to the block (tower fade); returns the top.
+func _kit_block(kit: Dictionary, blk: Dictionary, comp: Array, mn: Vector2i, mx: Vector2i, rect_full: bool, h: float) -> float:
+	var lrng := RandomNumberGenerator.new()
+	lrng.seed = hash(mn) ^ 0x6b1d
+	var lots: Array = []
+	if rect_full:
+		var zx := mn.x
+		for wx in _lots(mx.x - mn.x + 1):
+			var zz := mn.y
+			for wz in _lots(mx.y - mn.y + 1):
+				lots.append(Rect2i(zx, zz, wx, wz))
+				zz += wz
+			zx += wx
+	else:
+		for p in comp:
+			lots.append(Rect2i(p, Vector2i.ONE))
+	var top := 0.0
+	for lot in lots:
+		var small: bool = lot.size.x <= 2 and lot.size.y <= 2
+		var pool: Array = kit.mid if small or lrng.randf() < 0.5 else kit.ind
+		var path: String = pool[lrng.randi() % pool.size()]
+		var mi := _kit_mesh(path, Vector3(lot.position.x, 0, lot.position.y), Vector3(lot.size.x, h * lrng.randf_range(0.85, 1.15), lot.size.y), lrng.randi() % 4, float(1 + lrng.randi() % 3), true, 0.97)
+		if mi:
+			blk.meshes.append(mi)
+			top = maxf(top, _kit_top(mi))
+	return maxf(top, 1.0)
+
+func _kit_top(mi: MeshInstance3D) -> float:
+	return (mi.transform * mi.get_aabb()).end.y
+
+## Skyline backdrop: a skyscraper (tall north ring) or low-detail block stretched to the box.
+func _kit_skyline(kit: Dictionary, i: int, side: int, corner: Vector3, size: Vector3) -> bool:
+	var lrng := RandomNumberGenerator.new()
+	lrng.seed = i * 7919 + 17
+	var pool: Array = kit.tower if side == 0 and size.y > 7.0 else kit.low
+	var mi := _kit_mesh(pool[lrng.randi() % pool.size()], corner, size, lrng.randi() % 4, 9.0, false, 1.0, true)
+	return mi != null
+
+## One kit building filling `size` (x, z: footprint; y: target height) at `corner`. In-map
+## lots keep the model's proportions within limits; the skyline stretches to the box.
+func _kit_mesh(path: String, corner: Vector3, size: Vector3, quarter: int, seed: float, fog: bool, fill: float, stretch := false) -> MeshInstance3D:
+	var md := Models.mesh_of(path)
+	if md.is_empty():
+		return null
+	var mesh: Mesh = md[0]
+	var b: AABB = md[2]
+	var odd := quarter % 2 == 1
+	var bx := b.size.z if odd else b.size.x
+	var bz := b.size.x if odd else b.size.z
+	var sx := size.x * fill / maxf(bx, 0.01)
+	var sz := size.z * fill / maxf(bz, 0.01)
+	var sy := size.y / maxf(b.size.y, 0.01)
+	if not stretch:
+		var avg := (sx + sz) * 0.5
+		sy = clampf(sy, avg * 0.7, avg * 1.5)
+	var bc := b.get_center()
+	var mi := MeshInstance3D.new()
+	mi.mesh = mesh
+	var centre := corner + Vector3(size.x * 0.5, 0, size.z * 0.5)
+	mi.transform = Transform3D(Basis.from_scale(Vector3(sx, sy, sz)) * Basis(Vector3.UP, quarter * PI * 0.5), centre) \
+		* Transform3D(Basis.IDENTITY, -Vector3(bc.x, b.position.y, bc.z)) * (md[1] as Transform3D)
+	mi.material_override = _kit_mat(mesh.surface_get_material(0), seed, fog)
+	add_child(mi)
+	return mi
+
+## Night material per (pack colormap, window seed); in-map ones are fog aware and get a
+## see-through twin for the tower fade, the skyline ones are dimmer and fog free.
+func _kit_mat(src: Material, seed: float, fog: bool) -> ShaderMaterial:
+	var m := Models.kit_material(src, seed)
+	if not _kit_ready.has(m):
+		_kit_ready[m] = true
+		if fog:
+			_register_fog(m)
+			var f := Models.kit_material(src, seed, Color(0, 0, 0, 0), true)
+			_register_fog(f)
+			_fade_mats[m] = f
+		else:
+			m.set_shader_parameter("fog_enabled", 0.0)
+			m.set_shader_parameter("window_density", 0.3)
+			m.set_shader_parameter("wall_k", 0.45)
+	return m
 
 func _tower(box: BoxMesh, mat: Material, corner: Vector3, size: Vector3) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
