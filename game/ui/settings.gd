@@ -28,16 +28,21 @@ static func apply() -> void:
 	if root:
 		root.root.msaa_3d = clampi(int(get_value("render", "msaa", Viewport.MSAA_4X)), 0, 3) as Viewport.MSAA
 
-## 3D render resolution (#33). "render_scale" 0 = auto: a window wider than AUTO_3D_WIDTH
-## renders 3D at about that width and upscales it (the 2D UI stays at full resolution), so a
-## 2x Retina window costs about what 2144x1206 does. Otherwise a fixed scale 0.5..1.0.
+## 3D render resolution (#33). "render_scale" 0 = auto: a window wider than the auto width
+## renders 3D at about that width and upscales it (the 2D UI stays at full resolution).
+## Otherwise a fixed scale 0.5..1.0. Auto width by renderer (#25, stress replay on an M4 at
+## 3200x1800, MSAA 4x): gl_compatibility is CPU-bound at ~45 fps and 2144 px (a 2x Retina
+## window costs about what 2144x1206 does) is the most it can afford; Metal/Vulkan run full
+## 3200 px 3D at 112 fps vs 121 at 0.67, so they render the Retina window 1:1 and only
+## larger windows (4K/5K) are scaled.
 const AUTO_3D_WIDTH := 2144.0
+const AUTO_3D_WIDTH_RD := 3200.0
 const RENDER_SCALES := [0.0, 0.5, 0.67, 0.75, 1.0]
 
 static func render_scale_for(window_width: int) -> float:
 	var s := float(get_value("render", "render_scale", 0.0))
 	if s <= 0.0:
-		s = AUTO_3D_WIDTH / maxf(1.0, float(window_width))
+		s = (AUTO_3D_WIDTH_RD if Mats.rd else AUTO_3D_WIDTH) / maxf(1.0, float(window_width))
 	return clampf(s, 0.5, 1.0)
 
 static func apply_render_scale() -> void:
