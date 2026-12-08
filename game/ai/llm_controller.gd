@@ -156,25 +156,12 @@ func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:
 	busy = false
 	var latency: int = Time.get_ticks_msec() - t0
 	var timed_out: bool = bool(res.get("timed_out", false)) or latency >= max_think_ms
-	var ex := _Reasoning.extract(String(res.get("thinking", "")), String(res.get("content", "")), res.get("tool_calls", []))
-	var map: Dictionary = obs.get("map", {})
-	var calls: Array = ex.calls
-	var used: Array = []
-	if advisor_pick and not _advice.is_empty():
-		used = parse_use(String(ex.visible), _advice.get("calls", []).size())
-		var picked: Array = []
-		for i in used:
-			picked.append(_advice.calls[i - 1].duplicate(true))
-		calls = picked + calls
-	var repairs: Array = []
-	if bool(config.get("repair", true)):
-		var fixed: Array = []
-		for c in calls:
-			var rp := _Repair.repair(c, obs)
-			fixed.append(rp.call)
-			repairs.append_array(rp.repairs)
-		calls = fixed
-	var batch := _Tools.validate_batch(calls, int(map.get("w", 64)), int(map.get("h", 64)), max_commands)
+	var cr := commands_from_reply(String(res.get("thinking", "")), String(res.get("content", "")), res.get("tool_calls", []),
+		obs, _advice if advisor_pick else {}, bool(config.get("repair", true)), max_commands)
+	var ex: Dictionary = cr.ex
+	var used: Array = cr.used
+	var repairs: Array = cr.repairs
+	var batch: Dictionary = cr.batch
 	var commands: Array = batch.commands
 	if timed_out or res.get("aborted", false):
 		# Spec §8: max_think_ms aborts a call (cost = max, commands = []).
@@ -214,6 +201,35 @@ func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:
 	d["prompt_meta"] = pm
 	decision_made.emit(player, d)
 	return d
+
+
+## Reply -> commands, the LLM seat's whole post-processing path: reasoning/tool-call extraction,
+## advisor `USE n` picks (when `pick_advice` is the advisor dict; {} = off), observation-aware
+## repair, then §5 validate_batch. Shared with the GRPO branch server (runner/branch_server.gd), so a
+## scored reply is turned into exactly the commands the game would submit.
+## Returns {"ex": extract() dict, "used": [advisor picks], "repairs": [String], "batch": validate_batch() dict}.
+static func commands_from_reply(thinking_field: String, content: String, native_calls: Array, obs: Dictionary,
+		pick_advice: Dictionary, do_repair: bool, max_cmds: int) -> Dictionary:
+	var ex := _Reasoning.extract(thinking_field, content, native_calls)
+	var map: Dictionary = obs.get("map", {})
+	var calls: Array = ex.calls
+	var used: Array = []
+	if not pick_advice.is_empty():
+		used = parse_use(String(ex.visible), pick_advice.get("calls", []).size())
+		var picked: Array = []
+		for i in used:
+			picked.append(pick_advice.calls[i - 1].duplicate(true))
+		calls = picked + calls
+	var repairs: Array = []
+	if do_repair:
+		var fixed: Array = []
+		for c in calls:
+			var rp := _Repair.repair(c, obs)
+			fixed.append(rp.call)
+			repairs.append_array(rp.repairs)
+		calls = fixed
+	var batch := _Tools.validate_batch(calls, int(map.get("w", 64)), int(map.get("h", 64)), max_cmds)
+	return {"ex": ex, "used": used, "repairs": repairs, "batch": batch}
 
 
 ## Wait after a failed call: 200 ticks (10 s game time) for config/auth errors, 60 for transient ones.
