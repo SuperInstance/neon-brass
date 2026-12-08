@@ -41,6 +41,13 @@ The validator prints one JSON line and exits 0 when every path loads and every `
   - Music, ambience and engine loops already have `loop=true` in their `.import`.
   - Pick `variants` at random and jitter `pitch_scale` 0.9–1.1 for gunfire, hits and steam.
 
+## 3D models (#16)
+
+- `game/assets/models/<pack>/` holds CC0 Kenney glTF packs (Space Kit, Mini Characters, City Kit Commercial + Industrial); only the files in use, plus each `License.txt`.
+- Manifest ids: `model.unit.<type>.<faction>`, `model.building.<type>.<faction>`, `model.resource.brass_node`, and the city pools `model.city.mid|industrial|tower|low`. Field reference (height/fit, yaw, recolor, team, team_glow, emit, parts, anims, hand, turret, carry, vents, windows) is at the top of `game/render/models.gd`.
+- `EntityVisual` uses the model when its id resolves and falls back to the procedural primitives otherwise (missing file, or `Models.enabled = false`). `WorldView` fills each city block with kit buildings per 2-3 tile lot using its own seeded RNG, so the shared `_rng` layout (signs, lights, skyline) is unchanged; no kit → the old box towers.
+- Team colour: Space Kit `metalRed` surfaces become the owner's team colour; `recolor` gives Hackers copper and Suits steel. City Kit meshes use `render/kit/kit_night.gdshader` (fog aware, lit windows) and a see-through twin for the tower fade.
+
 ## Gaps / caveats
 
 - There are no dedicated neon-sign sprites (no suitable CC0/CC-BY set was found). Neon comes from `vfx.glow`, `vfx.ring` and `vfx.lightning` tinted in palette colours, plus lights.
