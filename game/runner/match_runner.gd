@@ -113,7 +113,7 @@ func _make_agent(p: int, ccfg: Dictionary, ctl: Variant) -> Dictionary:
 		"ready_tick": 0, "in_flight": false, "gen": 0,
 		"max_think_ms": int(ccfg.get("max_think_ms", DEFAULT_MAX_THINK_MS)),
 		"last_cost": {"ms": 0, "ticks": 0}, "last_thinking_tokens": 0, "notes": [], "last_rec": {},
-		"n_decisions": 0, "n_timeouts": 0, "sum_latency_ms": 0, "sum_cost_ticks": 0,
+		"n_decisions": 0, "n_timeouts": 0, "n_errors": 0, "sum_latency_ms": 0, "sum_cost_ticks": 0,
 		"n_commands": 0, "n_rejected": 0, "n_dropped": 0,
 	}
 
@@ -350,8 +350,15 @@ func _decide(a: Dictionary, t: int) -> void:
 	_pending.append({"apply_tick": apply_tick, "seq": _seq, "player": p, "cmds": sim_cmds, "rec": rec})
 	_seq += 1
 	a["in_flight"] = false
+	# LLM failures (missing key, HTTP 4xx/5xx, refusals) live in raw.error; pass them on so the
+	# thinking panel can say why a controller produced no commands instead of looking idle.
+	var err := ""
+	if result.get("raw") is Dictionary:
+		err = str(result["raw"].get("error", ""))
+	if err != "":
+		a["n_errors"] += 1
 	decision_made.emit(p, {"tick": t, "apply_tick": apply_tick, "thinking": thinking, "commands": commands,
-		"latency_ms": latency, "cost_ticks": cost, "timed_out": timed_out, "tokens": tokens})
+		"latency_ms": latency, "cost_ticks": cost, "timed_out": timed_out, "tokens": tokens, "error": err})
 
 
 ## Runs controller.decide with a max_think_ms guard. Returns {"result": Dictionary, "_timeout": bool}.
@@ -471,7 +478,7 @@ func finish() -> Dictionary:
 	for a in agents:
 		var n: int = maxi(1, a["n_decisions"])
 		per_player.append({
-			"controller": a["type"], "decisions": a["n_decisions"], "timeouts": a["n_timeouts"],
+			"controller": a["type"], "decisions": a["n_decisions"], "timeouts": a["n_timeouts"], "errors": a["n_errors"],
 			"avg_latency_ms": float(a["sum_latency_ms"]) / n, "avg_cost_ticks": float(a["sum_cost_ticks"]) / n,
 			"total_cost_ticks": a["sum_cost_ticks"], "commands": a["n_commands"],
 			"rejected": a["n_rejected"], "dropped": a["n_dropped"],

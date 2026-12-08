@@ -114,6 +114,10 @@ def build_records(match: dict, args, tools: list[dict], system_default: str) -> 
                     "backend": str(pm.get("backend", "")), "controller": ctype,
                     "cost_ticks": int(d.get("cost_ticks", 0)), "latency_ms": int(d.get("latency_ms", 0)),
                     "seed": int(start.get("seed", 0)), "git_sha": str(start.get("git_sha", "")),
+                    # the model never answered (missing key, HTTP error, refusal, timeout): its empty
+                    # command list is not something to imitate
+                    "failed": bool(d.get("timed_out")) or bool(str((d.get("raw") or {}).get("error", "") or "")),
+                    "error": str((d.get("raw") or {}).get("error", "") or "")[:300],
                 },
             })
     return recs
@@ -121,6 +125,8 @@ def build_records(match: dict, args, tools: list[dict], system_default: str) -> 
 
 def keep(rec: dict, args) -> bool:
     md = rec["metadata"]
+    if md.get("failed") and not getattr(args, "keep_failed", False):
+        return False
     if args.winner_only and not md["won"]:
         return False
     if args.controller_type and md["controller"] not in args.controller_type:
@@ -190,6 +196,8 @@ def make_parser() -> argparse.ArgumentParser:
     ap.add_argument("--keep-rejected", dest="drop_rejected", action="store_false",
                     help="keep commands the sim rejected (dropped by default)")
     ap.add_argument("--skip-wait-only", action="store_true", help="drop decisions that only wait/note")
+    ap.add_argument("--keep-failed", action="store_true",
+                    help="keep decisions whose LLM call failed or timed out (dropped by default)")
     ap.add_argument("--gamma", type=float, default=1.0, help="discount for return-to-go")
     ap.add_argument("--kto-threshold", type=float, default=0.0, help="kto label = return > threshold")
     ap.add_argument("--min-group", type=int, default=2, help="grpo: min completions per prompt group")

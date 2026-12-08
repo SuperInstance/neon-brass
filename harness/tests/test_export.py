@@ -98,3 +98,26 @@ class ExportTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FailedDecisionTest(unittest.TestCase):
+    """Decisions whose LLM call failed (raw.error) or timed out are not imitation data."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        rows = make_trace()
+        p0 = [r for r in rows if r.get("type") == "decision" and r["player"] == 0]
+        p0[0]["raw"] = {"error": "http_401: invalid x-api-key"}
+        p0[0]["commands"], p0[0]["results"] = [{"tool": "wait", "ticks": 200}], [{"ok": True, "local": True}]
+        p0[1]["timed_out"] = True
+        self.rows = rows
+
+    def test_dropped_by_default(self):
+        info, rows = run_export(self.tmp, ["--format", "neutral", "--player", "0"], [self.rows])
+        self.assertEqual(len(rows), 1)
+        self.assertFalse(rows[0]["metadata"]["failed"])
+
+    def test_keep_failed(self):
+        _, rows = run_export(self.tmp, ["--format", "neutral", "--player", "0", "--keep-failed"], [self.rows])
+        self.assertEqual([r["metadata"]["failed"] for r in rows], [True, True, False])
+        self.assertIn("401", rows[0]["metadata"]["error"])

@@ -87,11 +87,26 @@ func _run() -> void:
 	_ms.ollama_url_override = m.url()
 	_ms.start.connect(func(_c): _started += 1)
 	root.add_child(_ms)
+	# The picker reorders (installed first) once detection finishes; look choices up after that.
+	for _i in 600:
+		if not _ms._backends.is_empty():
+			break
+		await process_frame
 	var a := _choice("qwen3:4b")
 	var b := _choice("gemma3:1b")
 	var c := _choice("llama3.2:1b")
 	var d := _choice("qwen3.5:0.8b")
 	checks["catalog_choices_found"] = a >= 0 and b >= 0 and c >= 0 and d >= 0
+	# Every installed choice (● in the list) comes before every one that needs a download.
+	var ob: OptionButton = _ms._slots[1].model
+	var seen_missing := false
+	var order_ok := true
+	for i in ob.item_count:
+		var inst: bool = _ms._is_installed(_ms._catalog[i])
+		order_ok = order_ok and not (inst and seen_missing) and (inst == ob.get_item_text(i).begins_with("●"))
+		seen_missing = seen_missing or not inst
+	checks["installed_listed_first"] = order_ok and _ms._is_installed(_ms._catalog[a]) and _ms._is_installed(_ms._catalog[0])
+	notes["picker_top"] = ob.get_item_text(0) + " | " + ob.get_item_text(1) + " | " + ob.get_item_text(2)
 	# 1. detection
 	_select(1, a)
 	checks["installed_detected"] = await _wait_state(a, ["ready"], 600) == "ready"

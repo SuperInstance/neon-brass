@@ -1,0 +1,16 @@
+{
+  "batch_id": "overnight",
+  "_doc": "Unattended data collection, local and free. Run: python3 harness/run_batch.py harness/batches/overnight.json --hours 8 --resume. Scripted-vs-scripted matches fill the CPU in parallel; the local LLM pairing runs one match at a time on Ollama. Export: python3 harness/halo_export.py traces/overnight --out traces/exports/overnight_sft.jsonl",
+  "base_config": {"map": "res://data/maps/district_one.json", "max_ticks": 36000, "time_mode": "fast"},
+  "pairings": [
+    {"name": "hard_vs_normal", "p0": {"type": "scripted", "level": "hard"}, "p1": {"type": "scripted", "level": "normal"}},
+    {"name": "hard_vs_hard",   "p0": {"type": "scripted", "level": "hard"}, "p1": {"type": "scripted", "level": "hard"}},
+    {"name": "qwen3_1p7b_vs_normal",
+     "p0": {"type": "llm", "backend": "ollama", "model": "qwen3:1.7b", "base_url": "http://127.0.0.1:11434", "max_think_ms": 20000},
+     "p1": {"type": "scripted", "level": "normal"}}
+  ],
+  "seeds": {"start": 1, "count": 4},
+  "factions": [["hackers", "suits"], ["suits", "hackers"]],
+  "endpoint_concurrency": {"http://127.0.0.1:11434": 1},
+  "timeout_s": 3600
+}

@@ -68,6 +68,7 @@ class Card extends PanelContainer:
 	var _last_push_ms := -100000
 	var _total_cost := 0
 	var _total_ms := 0
+	var _errors := 0   # consecutive failed LLM calls
 
 	func _init(p: int, title: String, subtitle: String) -> void:
 		player = p
@@ -144,9 +145,15 @@ class Card extends PanelContainer:
 		_total_cost += cost
 		_total_ms += ms
 		var th := str(d.get("thinking", "")).strip_edges()
-		if th == "":
+		var err := str(d.get("error", "")).strip_edges()
+		_errors = _errors + 1 if err != "" else 0
+		if th == "" and err != "":
+			th = "[color=#f77]LLM call failed: %s[/color]" % explain_error(err).replace("[", "[lb]")
+		elif th == "" and bool(d.get("timed_out", false)):
+			th = "[color=#fc5]Timed out before the model answered (max think time); no commands this turn.[/color]"
+		elif th == "":
 			th = "[i](no reasoning text)[/i]"
-		_full = "[color=#8892b0]tick %d[/color]  %s" % [int(d.get("tick", 0)), th.replace("[", "[lb]") if not th.begins_with("[i]") else th]
+		_full = "[color=#8892b0]tick %d[/color]  %s" % [int(d.get("tick", 0)), th.replace("[", "[lb]") if not (th.begins_with("[i]") or th.begins_with("[color=")) else th]
 		_text.text = _full
 		# typewriter only when decisions are far enough apart to read it (LLMs); fast
 		# scripted bots / high game speeds show the text at once
@@ -163,22 +170,25 @@ class Card extends PanelContainer:
 			if not (c is Dictionary):
 				continue
 			var ok := true
-			var err := ""
+			var cerr := ""
 			var known := i < results.size() and results[i] is Dictionary
 			if known:
 				ok = bool(results[i].get("ok", true))
-				err = str(results[i].get("error", ""))
+				cerr = str(results[i].get("error", ""))
 			lines.append("%s [color=#%s]%s[/color] %s%s" % [
 				("[color=#5f5]✓[/color]" if ok else "[color=#f55]✗[/color]") if known else "[color=#fc5]›[/color]",
 				Art.CYAN.to_html(false) if ok else "ff7777",
 				str(c.get("tool", "?")), _args(c),
-				(" [color=#f77](%s)[/color]" % err) if err != "" else ""])
+				(" [color=#f77](%s)[/color]" % cerr) if cerr != "" else ""])
 		if lines.is_empty():
 			lines.append("[color=#8892b0](no commands)[/color]")
 		_tools.text = "\n".join(lines.slice(maxi(0, lines.size() - 8)))
 		var cost_col := "5f5" if cost < 10 else ("fc5" if cost < 60 else "f55")
 		_status.text = "decided @ tick %d   cost %d ticks (%d ms)" % [int(d.get("tick", 0)), cost, ms]
 		_status.add_theme_color_override("font_color", Color("#" + cost_col))
+		if err != "":
+			_status.text = "ERROR ×%d in a row: %s" % [_errors, explain_error(err)]
+			_status.add_theme_color_override("font_color", Color("#f55"))
 		_stats.text = "%d decisions · avg %.0f ms · total think cost %d ticks (%.1f s game time)" % [_count, float(_total_ms) / _count, _total_cost, _total_cost / 20.0]
 
 	## Streaming reasoning (Controller.thinking_partial): full text so far.
@@ -192,6 +202,25 @@ class Card extends PanelContainer:
 		_text.text = _full
 		_shown = float(_text.get_total_character_count())
 		_text.visible_characters = -1
+
+	## Short, actionable text for an LLM client error (raw.error from LlmController).
+	static func explain_error(err: String) -> String:
+		var e := err.to_lower()
+		if e.begins_with("missing_api_key"):
+			return "no API key. Paste one in Match Setup, or set the key's env var before launching the game."
+		if e.contains("http_401") or e.contains("authentication_error") or e.contains("invalid x-api-key"):
+			return "API key rejected (401). Check the key in Match Setup."
+		if e.contains("http_403") or e.contains("permission_error"):
+			return "API key lacks access to this model (403)."
+		if e.contains("http_404") or e.contains("not_found_error"):
+			return "model not found (404). Check the model id."
+		if e.contains("http_429") or e.contains("rate_limit"):
+			return "rate limited (429); the next decision retries."
+		if e.contains("http_529") or e.contains("overloaded"):
+			return "API overloaded (529); the next decision retries."
+		if e == "refusal":
+			return "the model declined this turn."
+		return err.substr(0, 220)
 
 	func _args(c: Dictionary) -> String:
 		var parts: PackedStringArray = []

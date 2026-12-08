@@ -161,6 +161,10 @@ func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:
 		# Spec §8: max_think_ms aborts a call (cost = max, commands = []).
 		commands = []
 		latency = max(latency, max_think_ms) if timed_out else latency
+	elif not bool(res.get("ok", false)) and commands.is_empty():
+		# The call failed outright (no key, HTTP error, refusal). Back off instead of re-calling
+		# every tick: long for errors that will not fix themselves, short for transient ones.
+		commands = [{"tool": "wait", "ticks": backoff_ticks(String(res.get("error", "")))}]
 	else:
 		var dw := int(config.get("default_wait_ticks", 0))
 		if dw > 0 and not commands.any(func(c): return c.tool == "wait"):
@@ -191,6 +195,15 @@ func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:
 	d["prompt_meta"] = pm
 	decision_made.emit(player, d)
 	return d
+
+
+## Wait after a failed call: 200 ticks (10 s game time) for config/auth errors, 60 for transient ones.
+static func backoff_ticks(err: String) -> int:
+	var e := err.to_lower()
+	for k in ["missing_api_key", "http_401", "http_403", "http_404", "http_400", "authentication", "permission", "not_found"]:
+		if e.contains(k):
+			return 200
+	return 60
 
 
 ## How many advisor suggestions were issued unchanged (same tool and key arguments).

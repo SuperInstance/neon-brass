@@ -77,6 +77,10 @@ Optional LLM keys:
 
 API keys are read only from the environment variable named by `api_key_env`, never from config files.
 
+In Match Setup, a Remote API slot takes either a pasted key or an env var name. A pasted key is put into a process-local env var (`NEON_BRASS_API_KEY_P<n>`), and only that name goes into the config, trace and replay. The slot says where its key comes from, and START is blocked while no key is found. Apps launched from Finder or the dock do not see shell exports, so the env var route needs the game started from a shell. When a call fails (no key, 401, 404, 429, refusal), the thinking panel shows the reason in red and the controller backs off with a `wait`: 200 ticks for config or auth errors, 60 for transient ones. The error is also kept in the trace as `raw.error`.
+
+The Local LLM model picker lists installed models first (marked ●: in Ollama, or a GGUF already downloaded for llama-server). Installed Ollama models that are not in the catalog are added at the top too.
+
 ## Scripted bot
 
 The build order is worker, then barracks, then factory. After that it:

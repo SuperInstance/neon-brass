@@ -22,7 +22,15 @@ Batch file (JSON):
 }
 Outputs in traces/<batch_id>/: <match_id>.jsonl traces, replays/, configs/, logs/,
 manifest.json (one entry per match) and stats.json (aggregates). One summary line per match
-is printed as it finishes; the aggregate table is printed at the end.
+is printed as it finishes; the aggregate table is printed at the end. The manifest is rewritten
+after every match and merges with an existing one, so an interrupted run loses nothing.
+
+Long unattended runs (data collection overnight):
+    python3 harness/run_batch.py harness/batches/overnight.json --hours 8 --resume
+    python3 harness/run_batch.py harness/batches/overnight.json --until 07:30 --resume
+--resume skips matches that already finished (trace has a match_end line). --hours/--until repeat
+the batch with fresh seeds (the seed block shifted by its span each round) until the deadline;
+no new match starts after it, running ones finish (bounded by timeout_s).
 """
 from __future__ import annotations
 
@@ -59,6 +67,39 @@ def expand_seeds(spec) -> list[int]:
     if isinstance(spec, int):
         return [spec]
     return [int(s) for s in (spec or [1])]
+
+
+def shift_seeds(spec, rnd: int):
+    """Seed spec for repeat round `rnd` (0 = unchanged): the block moves by its own span."""
+    if rnd == 0:
+        return spec
+    seeds = expand_seeds(spec)
+    span = max(seeds) - min(seeds) + 1
+    return [x + rnd * span for x in seeds]
+
+
+def trace_complete(path) -> bool:
+    """True when a trace file ends with its match_end line (the match finished and was written)."""
+    p = Path(path)
+    if not p.exists() or p.stat().st_size == 0:
+        return False
+    with open(p, "rb") as f:
+        f.seek(max(0, p.stat().st_size - 65536))
+        tail = f.read().decode("utf-8", "replace").strip().splitlines()
+    return bool(tail) and '"match_end"' in tail[-1]
+
+
+def parse_deadline(hours: float | None, until: str | None, now: float | None = None) -> float | None:
+    """Epoch seconds for --hours N or --until HH:MM (next occurrence, local time)."""
+    now = time.time() if now is None else now
+    if hours:
+        return now + hours * 3600
+    if until:
+        hh, mm = (int(x) for x in until.split(":"))
+        lt = time.localtime(now)
+        t = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, hh, mm, 0, 0, 0, -1))
+        return t if t > now else t + 86400
+    return None
 
 
 def expand_jobs(batch: dict, out_dir: Path) -> list[dict]:
@@ -126,7 +167,8 @@ class Scheduler:
     `endpoint_concurrency[ep]` (default 1) concurrently per LLM endpoint."""
 
     def __init__(self, cmd_for, parallel: int, endpoint_limits: dict | None = None, timeout_s: float = 3600,
-                 on_done=None, poll_s: float = 0.05):
+                 on_done=None, poll_s: float = 0.05, deadline: float | None = None):
+        self.deadline = deadline   # epoch seconds: start no new job after it
         self.cmd_for = cmd_for
         self.parallel = max(1, parallel)
         self.limits = endpoint_limits or {}
@@ -144,6 +186,8 @@ class Scheduler:
         busy: dict[str, int] = defaultdict(int)
         done: list[dict] = []
         while pending or running:
+            if self.deadline is not None and time.time() >= self.deadline:
+                pending = []   # out of time: let running matches finish, start nothing new
             # start what fits
             i = 0
             while i < len(pending) and len(running) < self.parallel:
@@ -295,6 +339,21 @@ def verify_all(godot: str, results: list[dict], parallel: int, env: dict | None 
     Scheduler(lambda j: godot_cmd(godot, [f"--verify-replay={j['replay']}"]), parallel, on_done=done).run(vjobs, env)
 
 
+def merge_previous(out_dir: Path, results: list[dict]) -> list[dict]:
+    """Earlier runs' manifest entries plus this run's (this run wins on the same match_id)."""
+    man = out_dir / "manifest.json"
+    merged = {}
+    if man.exists():
+        try:
+            for m in json.loads(man.read_text()).get("matches", []):
+                merged[m["match_id"]] = m
+        except (json.JSONDecodeError, KeyError):
+            pass
+    for r in results:
+        merged[r["match_id"]] = r
+    return sorted(merged.values(), key=lambda r: r["match_id"])
+
+
 def write_outputs(out_dir: Path, batch: dict, results: list[dict], sha: str) -> dict:
     stats = aggregate(results)
     manifest = {"batch_id": batch.get("batch_id"), "created": time.strftime("%Y-%m-%dT%H:%M:%S"), "git_sha": sha,
@@ -316,6 +375,9 @@ def main(argv=None) -> int:
     ap.add_argument("--dry-run", action="store_true", help="only write configs + print the job list")
     ap.add_argument("--no-import", action="store_true", help="skip `godot --import` before running")
     ap.add_argument("--stats-only", metavar="BATCH_DIR", help="recompute stats.json from a batch dir's manifest")
+    ap.add_argument("--resume", action="store_true", help="skip matches whose trace already has match_end")
+    ap.add_argument("--hours", type=float, default=None, help="keep running rounds with fresh seeds for N hours")
+    ap.add_argument("--until", default=None, metavar="HH:MM", help="keep running rounds until this local time")
     a = ap.parse_args(argv)
 
     if a.stats_only:
@@ -335,12 +397,22 @@ def main(argv=None) -> int:
     batch_id = batch.get("batch_id") or Path(a.batch).stem
     batch["batch_id"] = batch_id
     out_dir = Path(a.out).resolve() / batch_id
-    jobs = expand_jobs(batch, out_dir)
-    for j in jobs:
-        Path(j["config_path"]).parent.mkdir(parents=True, exist_ok=True)
-        Path(j["config_path"]).write_text(json.dumps(j["config"], indent=1))
+    deadline = parse_deadline(a.hours, a.until)
+
+    def round_jobs(rnd: int) -> list[dict]:
+        b = dict(batch, seeds=shift_seeds(batch.get("seeds", [1]), rnd))
+        js = expand_jobs(b, out_dir)
+        if a.resume:
+            js = [j for j in js if not trace_complete(j["config"]["trace_path"])]
+        for j in js:
+            Path(j["config_path"]).parent.mkdir(parents=True, exist_ok=True)
+            Path(j["config_path"]).write_text(json.dumps(j["config"], indent=1))
+        return js
+
+    jobs = round_jobs(0)
     parallel = a.parallel or int(batch.get("parallel", 0)) or max(1, (os.cpu_count() or 2) // 2)
-    print(f"batch {batch_id}: {len(jobs)} matches, parallel {parallel}, out {out_dir}", file=sys.stderr)
+    print(f"batch {batch_id}: {len(jobs)} matches, parallel {parallel}, out {out_dir}"
+          + (f", until {time.strftime('%Y-%m-%d %H:%M', time.localtime(deadline))}" if deadline else ""), file=sys.stderr)
     if a.dry_run:
         for j in jobs:
             print(j["match_id"], j["labels"], j["endpoints"])
@@ -355,18 +427,30 @@ def main(argv=None) -> int:
     env = dict(os.environ, NB_GIT_SHA=sha)
     t0 = time.time()
 
+    results: list[dict] = []
+
     def on_done(r):
         s = r.get("summary") or {}
         print(f"[{r['status']:7s}] {r['match_id']:48s} winner={s.get('winner', '?')} ticks={s.get('ticks', '?')} "
               f"wall={r['wall_s']:.1f}s", file=sys.stderr, flush=True)
+        results.append(r)
+        write_outputs(out_dir, batch, merge_previous(out_dir, [r]), sha)   # crash-safe progress
 
     sched = Scheduler(lambda j: godot_cmd(godot, [f"--match={j['config_path']}"]), parallel,
-                      batch.get("endpoint_concurrency", {}), float(batch.get("timeout_s", 3600)), on_done)
-    results = sched.run(jobs, env)
+                      batch.get("endpoint_concurrency", {}), float(batch.get("timeout_s", 3600)), on_done,
+                      deadline=deadline)
+    rnd = 0
+    while True:
+        sched.run(jobs, env)
+        rnd += 1
+        if deadline is None or time.time() >= deadline:
+            break
+        jobs = round_jobs(rnd)
+        print(f"round {rnd}: {len(jobs)} more matches (seeds {jobs[0]['seed'] if jobs else '-'}…)", file=sys.stderr)
     results.sort(key=lambda r: r["match_id"])
     if a.verify or batch.get("verify_replays"):
         verify_all(godot, [r for r in results if r["status"] == "ok"], parallel, env)
-    stats = write_outputs(out_dir, batch, results, sha)
+    stats = write_outputs(out_dir, batch, merge_previous(out_dir, results), sha)
     print(format_stats(stats), file=sys.stderr)
     print(f"done in {time.time() - t0:.1f}s -> {out_dir / 'manifest.json'}", file=sys.stderr)
     print(json.dumps({"batch_id": batch_id, "out_dir": str(out_dir), "ok": stats["ok"], "failed": stats["failed"],

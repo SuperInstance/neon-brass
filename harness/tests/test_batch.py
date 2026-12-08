@@ -97,3 +97,42 @@ class SchedulerTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LongRunTest(unittest.TestCase):
+    """--resume / --hours / --until support for unattended (overnight) runs."""
+
+    def test_shift_seeds(self):
+        self.assertEqual(run_batch.shift_seeds({"start": 1, "count": 4}, 0), {"start": 1, "count": 4})
+        self.assertEqual(run_batch.shift_seeds({"start": 1, "count": 4}, 2), [9, 10, 11, 12])
+        self.assertEqual(run_batch.shift_seeds([3, 5], 1), [6, 8])
+
+    def test_trace_complete(self):
+        d = Path(tempfile.mkdtemp())
+        p = d / "t.jsonl"
+        self.assertFalse(run_batch.trace_complete(p))
+        p.write_text('{"type": "match_start"}\n{"type": "decision"}\n')
+        self.assertFalse(run_batch.trace_complete(p))
+        p.write_text(p.read_text() + '{"type": "match_end", "winner": 0}\n')
+        self.assertTrue(run_batch.trace_complete(p))
+
+    def test_parse_deadline(self):
+        import time as _t
+        now = _t.mktime((2026, 12, 7, 22, 0, 0, 0, 0, -1))
+        self.assertEqual(run_batch.parse_deadline(2, None, now), now + 7200)
+        self.assertEqual(run_batch.parse_deadline(None, "23:30", now), now + 5400)
+        self.assertEqual(run_batch.parse_deadline(None, "07:00", now), now + 9 * 3600)   # next morning
+        self.assertIsNone(run_batch.parse_deadline(None, None, now))
+
+    def test_manifest_merges_across_runs(self):
+        d = Path(tempfile.mkdtemp())
+        (d / "manifest.json").write_text(json.dumps({"matches": [{"match_id": "a", "status": "ok"},
+                                                                 {"match_id": "b", "status": "failed"}]}))
+        merged = run_batch.merge_previous(d, [{"match_id": "b", "status": "ok"}, {"match_id": "c", "status": "ok"}])
+        self.assertEqual([(m["match_id"], m["status"]) for m in merged], [("a", "ok"), ("b", "ok"), ("c", "ok")])
+
+    def test_scheduler_deadline_starts_nothing_new(self):
+        import time as _t
+        sched = run_batch.Scheduler(lambda j: [sys.executable, "-c", "print(1)"], 1, deadline=_t.time() - 1)
+        jobs = [{"match_id": "x", "log_path": str(Path(tempfile.mkdtemp()) / "x.log")}]
+        self.assertEqual(sched.run(jobs), [])

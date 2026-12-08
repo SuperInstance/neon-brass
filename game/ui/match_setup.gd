@@ -174,9 +174,16 @@ func _slot_card(i: int) -> Control:
 	var model := OptionButton.new()
 	for e in _catalog:
 		model.add_item(str(e.label))
+	# Long model labels must not widen the card past the panel; the popup still shows them whole.
+	model.fit_to_longest_item = false
+	model.clip_text = true
+	model.custom_minimum_size = Vector2(200, 0)
 	model.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	mb.add_child(model)
 	v.add_child(mb)
+	var mh := UiTheme.label("Checking which models are installed…", 11, Art.TEXT_DIM)
+	mh.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	v.add_child(mh)
 	var gr := HBoxContainer.new()
 	gr.add_theme_constant_override("separation", 10)
 	var get_btn := UiTheme.button("Get model", func(): _on_get_pressed(i))
@@ -206,19 +213,40 @@ func _slot_card(i: int) -> Control:
 	rm.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	r1.add_child(rm)
 	rb.add_child(r1)
+	var r3 := HBoxContainer.new()
+	r3.add_child(_lbl("API key"))
+	var kv := LineEdit.new()
+	kv.secret = true
+	kv.placeholder_text = "paste a key (kept in memory only)"
+	kv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	r3.add_child(kv)
+	rb.add_child(r3)
 	var r2 := HBoxContainer.new()
-	r2.add_child(_lbl("Key env var"))
+	r2.add_child(_lbl("or env var"))
 	var ke := LineEdit.new()
 	ke.text = "ANTHROPIC_API_KEY"
 	ke.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	r2.add_child(ke)
 	rb.add_child(r2)
-	rb.add_child(UiTheme.label("The key is read from this environment variable; it is never written to configs.", 11, Art.TEXT_DIM))
+	var ks := UiTheme.label("", 12, Art.TEXT_DIM)
+	ks.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	rb.add_child(ks)
+	rb.add_child(UiTheme.label("A pasted key lives only in this game process; configs, traces and replays store just the env var name.", 11, Art.TEXT_DIM))
 	v.add_child(rb)
 	slot = {"faction": fac, "ctrl": ctrl, "model": model, "model_box": mb, "note": note,
-		"get_row": gr, "get_btn": get_btn, "bar": bar, "get_status": gst, "remote_box": rb, "remote_model": rm, "key_env": ke}
+		"get_row": gr, "get_btn": get_btn, "bar": bar, "get_status": gst, "remote_box": rb, "remote_model": rm,
+		"key_env": ke, "key_value": kv, "key_status": ks, "model_hint": mh, "model_touched": false}
 	ctrl.item_selected.connect(func(_i): _refresh())
-	model.item_selected.connect(func(_i): _refresh())
+	model.item_selected.connect(func(_i):
+		slot.model_touched = true
+		_refresh())
+	kv.text_changed.connect(func(_t): _refresh())
+	ke.text_changed.connect(func(_t): _refresh())
+	rm.text_changed.connect(func(t: String) -> void:
+		# Follow the provider's usual env var until the user types their own.
+		if ke.text in ["ANTHROPIC_API_KEY", "OPENAI_API_KEY"]:
+			ke.text = "ANTHROPIC_API_KEY" if t.strip_edges().begins_with("claude") else "OPENAI_API_KEY"
+		_refresh())
 	_slots.append(slot)
 	return pc
 
@@ -232,6 +260,7 @@ func _refresh() -> void:
 	for s in _slots:
 		var c: Dictionary = CONTROLLERS[s.ctrl.selected][1]
 		s.model_box.visible = c.type == "llm"
+		s.model_hint.visible = c.type == "llm"
 		s.remote_box.visible = c.type == "remote_api"
 		s.get_row.visible = c.type == "llm" and s.model.selected >= 0 and s.model.selected < _catalog.size()
 		s.note.text = ""
@@ -240,6 +269,10 @@ func _refresh() -> void:
 			_show_model_state(s, s.model.selected)
 		if c.type == "human":
 			humans += 1
+		if c.type == "remote_api":
+			var k := remote_key(s)
+			s.key_status.text = str(k.msg)
+			s.key_status.add_theme_color_override("font_color", Art.LIME if k.key != "" else Color(1, 0.45, 0.45))
 	var w: PackedStringArray = []
 	if humans == 2:
 		w.append("Hotseat: both players share this screen. F4 passes the seat (the match pauses and the screen is hidden while you swap).")
@@ -252,12 +285,37 @@ func _refresh() -> void:
 			break
 	if not _downloads.is_empty():
 		w.append("Downloading a model: START waits until it finishes or you cancel it.")
+	for s in _slots:
+		if CONTROLLERS[s.ctrl.selected][1].type == "remote_api" and remote_key(s).key == "":
+			w.append("A Remote API slot has no key: paste one (or set its env var and relaunch). START is blocked until then.")
+			break
 	_warn.text = "  ".join(w)
+
+## Where a Remote API slot's key comes from: {key, env, msg}. A key pasted into either field
+## wins; otherwise the env var named in "or env var" is read from this process's environment.
+func remote_key(s: Dictionary) -> Dictionary:
+	var pasted := str(s.key_value.text).strip_edges()
+	var env := str(s.key_env.text).strip_edges()
+	if pasted == "" and _looks_like_key(env):
+		pasted = env   # a key pasted into the env var field by mistake
+		env = ""
+	if pasted != "":
+		return {"key": pasted, "env": "", "msg": "✓ Using the pasted key (…%s)." % pasted.right(4)}
+	if env == "":
+		return {"key": "", "env": "", "msg": "✗ No key: paste one above, or name the env var that holds it."}
+	var v := OS.get_environment(env)
+	if v != "":
+		return {"key": v, "env": env, "msg": "✓ Found $%s in the environment (…%s)." % [env, v.right(4)]}
+	return {"key": "", "env": env, "msg": "✗ $%s is not set in this game's environment (apps opened from Finder or the dock don't see shell exports). Paste the key above, or launch from a shell where it is set." % env}
+
+static func _looks_like_key(t: String) -> bool:
+	return t.begins_with("sk-") or (t.length() >= 32 and not t.contains(" ") and t != t.to_upper())
 
 func build_config() -> Dictionary:
 	var f: Array = []
 	var c: Array = []
-	for s in _slots:
+	for si in _slots.size():
+		var s: Dictionary = _slots[si]
 		f.append("hackers" if s.faction.selected == 0 else "suits")
 		var base: Dictionary = (CONTROLLERS[s.ctrl.selected][1] as Dictionary).duplicate()
 		match str(base.type):
@@ -269,7 +327,15 @@ func build_config() -> Dictionary:
 				base["max_think_ms"] = 20000
 			"remote_api":
 				base["model"] = s.remote_model.text.strip_edges()
-				base["api_key_env"] = s.key_env.text.strip_edges()
+				var k := remote_key(s)
+				if k.key != "" and k.env == "":
+					# Pasted key: hand it to the client through a process-local env var, so the
+					# config (and every trace/replay written from it) holds only the name.
+					var name := "NEON_BRASS_API_KEY_P%d" % (si + 1)
+					OS.set_environment(name, str(k.key))
+					base["api_key_env"] = name
+				else:
+					base["api_key_env"] = str(k.env) if str(k.env) != "" else s.key_env.text.strip_edges()
 				base["provider"] = "anthropic" if base.model.begins_with("claude") else "openai_compat"
 				base["max_think_ms"] = 30000
 		c.append(base)
@@ -282,6 +348,10 @@ func _start() -> void:
 	if not _downloads.is_empty():
 		_refresh()
 		return
+	for s in _slots:
+		if CONTROLLERS[s.ctrl.selected][1].type == "remote_api" and remote_key(s).key == "":
+			_refresh()
+			return
 	start.emit(build_config())
 
 # ------------------------------------------------------------------ Get model (#29)
@@ -301,7 +371,65 @@ func _detect_backends() -> void:
 		return
 	_backends = r
 	_model_state.clear()
+	_sort_installed_first()
 	_refresh()
+
+## Installed models first (● in the list), then the ones that need a download, so nobody has to
+## scroll the whole catalog to find what is already on disk. Ollama models that are installed but
+## not in the catalog are added too. Choice indices change, so this runs only before any download.
+func _sort_installed_first() -> void:
+	if not _downloads.is_empty() or not _overrides.is_empty():
+		return
+	var known := {}
+	for ch in _catalog:
+		if str(ch.backend) == "ollama":
+			known[str(ch.entry.get("ollama", ""))] = true
+	var ol: Dictionary = _backends.get("ollama", {})
+	var extra: Array = []
+	for m in ol.get("models", []):
+		var tag := str(m)
+		if tag == "" or known.has(tag) or known.has(tag.trim_suffix(":latest")):
+			continue
+		known[tag] = true
+		var url := ollama_url_override if ollama_url_override != "" else str(AiModelCatalog.DEFAULT_URLS.ollama)
+		extra.append({"label": "%s · ollama" % tag, "extra": true, "backend": "ollama",
+			"note": "%s @ %s · installed in Ollama, not in the benchmarked catalog (tool support is detected at match start)." % [tag, url],
+			"controller": {"type": "llm", "backend": "ollama", "base_url": url, "model": tag},
+			"entry": {"id": tag, "ollama": tag, "display_name": tag}})
+	var prev: Array = []
+	for s in _slots:
+		prev.append(_catalog[s.model.selected] if s.model.selected >= 0 and s.model.selected < _catalog.size() else null)
+	var installed: Array = []
+	var rest: Array = []
+	for ch in _catalog + extra:
+		if _is_installed(ch):
+			installed.append(ch)
+		else:
+			rest.append(ch)
+	_catalog = installed + rest
+	for si in _slots.size():
+		var s: Dictionary = _slots[si]
+		s.model.clear()
+		for ch in _catalog:
+			s.model.add_item(("● %s   (installed)" % ch.label) if _is_installed(ch) else ("    %s" % ch.label))
+		var keep: int = _catalog.find(prev[si]) if s.model_touched and prev[si] != null else -1
+		s.model.select(keep if keep >= 0 else 0)
+		s.model_hint.text = ("● %d installed, listed first · %d more can be downloaded with Get model." % [installed.size(), rest.size()]) if not installed.is_empty() \
+			else "No local models installed yet: pick one and press Get model."
+
+func _is_installed(ch: Dictionary) -> bool:
+	var e: Dictionary = ch.get("entry", {})
+	if e.get("placeholder", false):
+		return false
+	match str(ch.get("backend", "ollama")):
+		"ollama":
+			var tag := str(e.get("ollama", ""))
+			for m in _backends.get("ollama", {}).get("models", []):
+				if str(m) == tag or str(m) == tag + ":latest":
+					return true
+		"llama_server":
+			return AiModelCatalog.new().is_downloaded(e)
+	return false
 
 func model_state(idx: int) -> Dictionary:
 	if _model_state.has(idx):

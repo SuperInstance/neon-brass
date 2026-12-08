@@ -120,6 +120,22 @@ Batch file (JSON):
 - `--stats-only traces/<batch_id>` recomputes `stats.json` from the manifest.
 - Before each batch it runs `godot --import` (skip with `--no-import`) and passes `NB_GIT_SHA` to the child processes.
 
+### Long unattended runs (overnight data collection)
+
+```sh
+# local + free: scripted hard vs normal/hard in parallel, qwen3:1.7b vs normal one at a time on Ollama
+python3 harness/run_batch.py harness/batches/overnight.json --hours 8 --resume
+# paid teacher data: Claude Sonnet 5.5 vs the hard bot (export ANTHROPIC_API_KEY first; run one match to measure cost)
+python3 harness/run_batch.py harness/batches/overnight_claude.json --until 07:30 --resume
+# then: training rows from every finished match
+python3 harness/halo_export.py traces/overnight --out traces/exports/overnight_sft.jsonl
+```
+- `--hours N` / `--until HH:MM` repeat the batch with fresh seeds (the seed block shifts by its span each round) until the deadline. No match starts after it; running ones finish within `timeout_s`.
+- `--resume` skips matches whose trace already ends with `match_end`, so a crashed or stopped run picks up where it left off.
+- `manifest.json` / `stats.json` are rewritten after every match and merged with earlier runs of the same batch.
+- Each match's `players[]` summary has `errors`: LLM calls that failed (missing key, HTTP errors, refusals). A slot with a bad key shows up there, and in the traces as `raw.error`.
+- `halo_export.py` drops failed or timed-out LLM decisions by default (`metadata.failed`; `--keep-failed` keeps them), so a dead API key never becomes "do nothing" training data.
+
 Sample batches: `harness/batches/dev_smoke.json` (dev fakes, about 1 min), `bots.json`, `llm_vs_bot.json` (Ollama qwen2.5 7B against the scripted bot).
 
 ## Interface for main.gd (UI lane) and rendered modes
