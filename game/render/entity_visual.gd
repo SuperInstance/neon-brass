@@ -435,10 +435,18 @@ func _model_shading(rim: bool) -> void:
 		biggest = maxf(biggest, vol)
 	for pv in parts:
 		var mi: MeshInstance3D = pv[0]
-		if rim:
+		if rim and not _glow_only(mi):
 			mi.material_overlay = rim_mat
 		if float(pv[1]) / maxf(biggest, 1e-6) < 0.2:
 			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+## True when every surface of the mesh is a team / emissive one (it glows by itself: no rim).
+func _glow_only(mi: MeshInstance3D) -> bool:
+	var n := 0
+	for g in _glow_surfs:
+		if g[0] == mi:
+			n += 1
+	return mi.mesh != null and n > 0 and n >= mi.mesh.get_surface_count()
 
 ## Pick the clip for the sim state: walk while moving, work while mining / building,
 ## shoot while attacking, else idle.

@@ -12,6 +12,8 @@ extends RefCounted
 ##   recolor      {material name: "#rrggbb"} faction palette for the pack's flat materials
 ##   team         [material names] replaced by the owner's team colour (glowing trim)
 ##   team_glow    {material name: energy} dark glass lit in the team colour
+##   vertex_color [material names] whose colour comes from the mesh's vertex colours
+##                (one-material characters, see assets/tools/blender/nb_characters.py)
 ##   emit         {material name: ["#rrggbb", energy]} fixed-colour glowing surfaces
 ##   parts        [{path, pos: [x, y, z] in footprint units, yaw, size (fraction of footprint)}]
 ##   anims        {idle, move, work, attack: animation names} (skinned characters)
@@ -114,6 +116,7 @@ static func paint(n: Node3D, e: Dictionary, team: Color) -> Array:
 	var team_names: Array = e.get("team", [])
 	var team_energy := float(e.get("team_energy", 1.3))
 	var team_glow: Dictionary = e.get("team_glow", {})   # {name: energy}: team-tinted glass
+	var vcol: Array = e.get("vertex_color", [])
 	var glow: Array = []
 	for c in n.find_children("*", "MeshInstance3D", true, false):
 		var mi: MeshInstance3D = c
@@ -134,6 +137,8 @@ static func paint(n: Node3D, e: Dictionary, team: Color) -> Array:
 				var ec := Color(str(es[0]))
 				mat = Mats.emissive(ec, float(es[1]) if es.size() > 1 else 1.3, ec * 0.4)
 				glow.append([mi, i, mat])
+			elif nm in vcol:
+				mat = _vertex_paint()
 			elif recolor.has(nm):
 				var spec = recolor[nm]
 				var col := Color(str(spec[0] if spec is Array else spec))
@@ -143,6 +148,19 @@ static func paint(n: Node3D, e: Dictionary, team: Color) -> Array:
 			if mat:
 				mi.set_surface_override_material(i, mat)
 	return glow
+
+static var _vpaint: StandardMaterial3D
+
+## Matte material showing the vertex colours. They hold the palette's sRGB values as they
+## are: Metal shows them unconverted, like Mats.col material colours; GL decodes them, like
+## its material colours.
+static func _vertex_paint() -> StandardMaterial3D:
+	if _vpaint == null:
+		_vpaint = StandardMaterial3D.new()
+		_vpaint.vertex_color_use_as_albedo = true
+		_vpaint.vertex_color_is_srgb = not Mats.rd
+		_vpaint.roughness = 0.7
+	return _vpaint
 
 const KIT_SHADER := preload("res://render/kit/kit_night.gdshader")
 const KIT_FADE_SHADER := preload("res://render/kit/kit_night_fade.gdshader")
@@ -222,6 +240,7 @@ static func _rigid_parts(mesh: Mesh, skin: Skin, sk: Skeleton3D) -> Array:
 	var verts: PackedVector3Array = a[Mesh.ARRAY_VERTEX]
 	var norms: PackedVector3Array = a[Mesh.ARRAY_NORMAL]
 	var uvs: PackedVector2Array = a[Mesh.ARRAY_TEX_UV] if a[Mesh.ARRAY_TEX_UV] != null else PackedVector2Array()
+	var cols: PackedColorArray = a[Mesh.ARRAY_COLOR] if a[Mesh.ARRAY_COLOR] != null else PackedColorArray()
 	var bones: PackedInt32Array = a[Mesh.ARRAY_BONES]
 	var weights: PackedFloat32Array = a[Mesh.ARRAY_WEIGHTS]
 	var idx: PackedInt32Array = a[Mesh.ARRAY_INDEX] if a[Mesh.ARRAY_INDEX] != null else PackedInt32Array()
@@ -258,6 +277,7 @@ static func _rigid_parts(mesh: Mesh, skin: Skin, sk: Skeleton3D) -> Array:
 		var pv := PackedVector3Array()
 		var pn := PackedVector3Array()
 		var pu := PackedVector2Array()
+		var pc := PackedColorArray()
 		var pi := PackedInt32Array()
 		for v in groups[b]:
 			if not remap.has(v):
@@ -266,6 +286,8 @@ static func _rigid_parts(mesh: Mesh, skin: Skin, sk: Skeleton3D) -> Array:
 				pn.append((nb * norms[v]).normalized() if norms.size() == nv else Vector3.UP)
 				if uvs.size() == nv:
 					pu.append(uvs[v])
+				if cols.size() == nv:
+					pc.append(cols[v])
 			pi.append(remap[v])
 		var arr := []
 		arr.resize(Mesh.ARRAY_MAX)
@@ -273,6 +295,8 @@ static func _rigid_parts(mesh: Mesh, skin: Skin, sk: Skeleton3D) -> Array:
 		arr[Mesh.ARRAY_NORMAL] = pn
 		if pu.size() == pv.size():
 			arr[Mesh.ARRAY_TEX_UV] = pu
+		if pc.size() == pv.size():
+			arr[Mesh.ARRAY_COLOR] = pc
 		arr[Mesh.ARRAY_INDEX] = pi
 		var am := ArrayMesh.new()
 		am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)

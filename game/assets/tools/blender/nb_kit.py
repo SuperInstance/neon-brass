@@ -42,12 +42,15 @@ class Part:
         self.pivot = Vector(pivot)
         self.verts = []
         self.faces = []   # (vertex indices, material name, smooth)
+        self.tag = ""     # current group label (bone name for skinned characters)
+        self.vtags = []   # one label per vertex
 
     def add(self, verts, faces, mat, m=None, smooth=False):
         base = len(self.verts)
         for v in verts:
             v = Vector(v)
             self.verts.append(m @ v if m is not None else v)
+            self.vtags.append(self.tag)
         for i, f in enumerate(faces):
             sm = smooth[i] if isinstance(smooth, (list, tuple)) else bool(smooth)
             self.faces.append((tuple(base + j for j in f), mat, sm))
@@ -475,13 +478,13 @@ def make_material(name, spec, sheet_color=None):
     return mat
 
 
-def render_sheet(path, lo, hi, yaw_deg=28.0, pitch_deg=48.0, res=640):
+def render_sheet(path, lo, hi, yaw_deg=28.0, pitch_deg=48.0, res=640, color_type="MATERIAL"):
     """Workbench render of the current scene from a game-like angle (contact sheets)."""
     scene = bpy.context.scene
     scene.render.engine = "BLENDER_WORKBENCH"
     sh = scene.display.shading
     sh.light = "STUDIO"
-    sh.color_type = "MATERIAL"
+    sh.color_type = color_type
     sh.show_object_outline = True
     sh.object_outline_color = (0.02, 0.02, 0.03)
     sh.show_cavity = True

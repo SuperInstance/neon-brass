@@ -2,7 +2,7 @@
 
     python3 game/assets/tools/blender/nb_manifest.py
 
-Reads nb_models.stats.json (written by nb_models.py) and rewrites the listed "model.*"
+Reads nb_models.stats.json and nb_characters.stats.json (written by the two generators) and rewrites the listed "model.*"
 lines of game/ui/art_manifest.json: `fit` / `height` come from the generated bounds, so a
 geometry change needs no hand edit. The entry that was there before (the Kenney kit
 stand-in) is kept in a `legacy` field; `-- --look-off=models` switches back to it. Safe
@@ -15,6 +15,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 MANIFEST = os.path.join(HERE, "..", "..", "..", "ui", "art_manifest.json")
 RES = "res://assets/models/neon_brass/"
 WARM = ["#ffb45a", 1.2]
+WORKER = {"idle": "idle", "move": "walk", "work": "work"}
+SOLDIER = {"idle": "idle", "move": "walk", "attack": "shoot"}
 
 # id: (model name, extra fields)
 ENTRIES = {
@@ -45,11 +47,24 @@ ENTRIES = {
     "model.unit.tank.suits": ("tank_suits", {
         "footprint": 1.9, "team_energy": 0.9, "team": ["team"], "turret": {"node": "Turret"},
         "note": "Brassback: brass tracked tank, twin guns. Hull + Turret nodes, faces +X."}),
+    "model.unit.worker.hackers": ("worker_hackers", {
+        "team": ["team"], "team_energy": 1.1, "vertex_color": ["paint"], "anims": WORKER, "carry": [-0.22, 0.95, 0],
+        "note": "Tinker: overalls, goggles, brass pack with a team lamp, wrench. Faces +X."}),
+    "model.unit.worker.suits": ("worker_suits", {
+        "team": ["team"], "team_energy": 1.1, "vertex_color": ["paint"], "anims": WORKER, "carry": [-0.22, 0.95, 0],
+        "note": "Clerk-Unit: black office robot, brass mask and gears, toolbox. Faces +X."}),
+    "model.unit.infantry.hackers": ("infantry_hackers", {
+        "team": ["team"], "team_energy": 1.1, "vertex_color": ["paint"], "anims": SOLDIER,
+        "note": "Cutout: hooded scavenger with a long brass rifle. Faces +X."}),
+    "model.unit.infantry.suits": ("infantry_suits", {
+        "team": ["team"], "team_energy": 1.1, "vertex_color": ["paint"], "anims": SOLDIER,
+        "note": "Enforcer: long coat, brass helmet and pauldrons, heavy rifle. Faces +X."}),
 }
 
 
 def main():
     stats = json.load(open(os.path.join(HERE, "nb_models.stats.json")))
+    stats.update(json.load(open(os.path.join(HERE, "nb_characters.stats.json"))))
     lines = open(MANIFEST).read().split("\n")
     done = set()
     for i, line in enumerate(lines):
