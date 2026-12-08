@@ -64,7 +64,14 @@ func setup(e: Dictionary, fac: String, fp: float) -> void:
 			if not _build_resource_model():
 				if not _build_resource_sprite():
 					_build_resource()
+	if kind == "unit" and Look.on("discs"):
+		# look (#49): the contact-shadow quad grounds the unit, so its parts skip the moon
+		# shadow pass (about 450 draws in the stress replay)
+		for gi in find_children("*", "GeometryInstance3D", true, false):
+			(gi as GeometryInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_build_ring()
+	if _ring:
+		_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_cur = _to_world(e)
 	_prev = _cur
 	position = _cur
@@ -316,6 +323,11 @@ func _build_resource_sprite() -> bool:
 	sp.modulate = Color(1.25, 0.95, 0.55)
 	set_meta("stages", Art.paths(id) if not e.has("stages") else e.stages)
 	set_meta("sprite", sp)
+	if Look.on("discs"):
+		var pm := PlaneMesh.new()
+		pm.size = Vector2(1.75, 1.75)
+		_mesh(_model_root, pm, Mats.unit_base(Art.AMBER, 0.55, 0.5), Vector3(0, 0.03, 0), Vector3.ZERO, true)
+		return true
 	_cyl(_model_root, 0.5, 0.55, 0.02, Mats.additive(Color(1.0, 0.6, 0.2, 0.08)), Vector3(0, 0.02, 0), Vector3.ZERO, 16, true)
 	_torus(_model_root, 0.5, 0.55, Mats.glow(Art.AMBER, 1.6), Vector3(0, 0.03, 0))
 	return true
@@ -437,7 +449,7 @@ func _build_building_model() -> bool:
 	_body = _model_root
 	var concrete := Mats.matte(Color(0.3, 0.29, 0.32), 0.85)
 	_box(_model_root, Vector3(s * 0.98, 0.16, s * 0.98), concrete, Vector3(0, 0.08, 0))
-	_trim(0.17, s * 0.98, s * 0.98, Mats.glow(_team, 2.6), 0.06)
+	_trim(0.17, s * 0.98, s * 0.98, Mats.glow(_team, 1.5 if Look.on("discs") else 2.6), 0.045 if Look.on("discs") else 0.06)
 	m.position = Models.v3(e.get("pos")) * s + Vector3(0, 0.16, 0)
 	_model_root.add_child(m)
 	_glow_surfs = Models.paint(m, e, _team)
@@ -503,6 +515,11 @@ func _build_resource_model() -> bool:
 	height = maxf(0.5, Models.bounds(_model_root).end.y)
 	for c in m.find_children("*", "MeshInstance3D", true, false):
 		(c as MeshInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	if Look.on("discs"):
+		var pm := PlaneMesh.new()
+		pm.size = Vector2(1.75, 1.75)
+		_mesh(_model_root, pm, Mats.unit_base(Art.AMBER, 0.55, 0.5), Vector3(0, 0.03, 0), Vector3.ZERO, true)
+		return true
 	_cyl(_model_root, 0.5, 0.55, 0.02, Mats.additive(Color(1.0, 0.6, 0.2, 0.08)), Vector3(0, 0.02, 0), Vector3.ZERO, 16, true)
 	_torus(_model_root, 0.5, 0.55, Mats.glow(Art.AMBER, 1.6), Vector3(0, 0.03, 0))
 	return true
@@ -641,6 +658,13 @@ func _build_unit() -> void:
 
 ## Neon ring + soft team-coloured pool under a unit.
 func _team_base(fp: float) -> void:
+	if Look.on("discs"):
+		# one quad: contact shadow + thin team ring (#49); the glowing disc hid the unit
+		var pm := PlaneMesh.new()
+		pm.size = Vector2(fp * 1.36, fp * 1.36)
+		var base := _mesh(_model_root, pm, Mats.unit_base(_team), Vector3(0, 0.03, 0), Vector3.ZERO, true)
+		base.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		return
 	var ring := _torus(_model_root, fp * 0.42, fp * 0.42 + 0.06, Mats.glow(_team, 2.2), Vector3(0, 0.03, 0))
 	ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var under := _cyl(_model_root, fp * 0.52, fp * 0.52, 0.01, Mats.additive(Color(_team.r, _team.g, _team.b, 0.16)), Vector3(0, 0.015, 0), Vector3.ZERO, 20, true)
@@ -686,7 +710,7 @@ func _build_building() -> void:
 	var acc := Mats.glow(Art.faction_accent(faction), 2.2)
 	# plinth / footprint pad with neon edge
 	_box(_model_root, Vector3(s * 0.98, 0.16, s * 0.98), concrete, Vector3(0, 0.08, 0))
-	_trim(0.17, s * 0.98, s * 0.98, team_glow, 0.06)
+	_trim(0.17, s * 0.98, s * 0.98, Mats.glow(_team, 1.5) if Look.on("discs") else team_glow, 0.045 if Look.on("discs") else 0.06)
 	match type:
 		"hq":
 			if hack:

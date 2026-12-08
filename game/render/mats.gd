@@ -164,6 +164,24 @@ static func rim(c: Color, intensity: float = 2.2) -> ShaderMaterial:
 		m.shader = RIM_SHADER
 		m.set_shader_parameter("color", col(c))
 		m.set_shader_parameter("intensity", intensity)
+		# look (#49): a little flat team light on the whole part, so units read against
+		# the dark street now that the glowing disc under them is gone
+		m.set_shader_parameter("base", 0.16 if Look.on("discs") else 0.0)
+		_cache[key] = m
+	return _cache[key]
+
+const UNIT_BASE_SHADER := preload("res://render/shaders/unit_base.gdshader")
+
+## Contact shadow + thin team ring under a unit (#49, Look "discs"). ring 0 = shadow only.
+static func unit_base(c: Color, ring: float = 0.85, shadow: float = 0.6) -> ShaderMaterial:
+	var key := "ubase%s%.2f%.2f" % [c.to_html(), ring, shadow]
+	if not _cache.has(key):
+		var m := ShaderMaterial.new()
+		m.shader = UNIT_BASE_SHADER
+		m.render_priority = -110   # under the ink / mist pass
+		m.set_shader_parameter("color", col(c))
+		m.set_shader_parameter("ring", ring)
+		m.set_shader_parameter("shadow", shadow)
 		_cache[key] = m
 	return _cache[key]
 

@@ -5,6 +5,9 @@
 uniform sampler2D fog_tex : filter_linear;
 uniform vec2 map_size = vec2(64.0, 64.0);
 uniform float fog_enabled = 1.0;
+// Look-dev pass (#49): LightMap (rgb light, a openness) + darker, grounded walls. 0 = old look.
+uniform sampler2D light_tex : filter_linear, repeat_disable;
+uniform float look = 0.0;
 uniform vec3 wall = vec3(0.12, 0.11, 0.125);
 uniform vec3 trim = vec3(0.45, 0.32, 0.14);
 uniform float seed = 0.0;
@@ -104,12 +107,19 @@ void fragment() {
 	float expl = smoothstep(0.15, 0.45, fog);
 	float vis = smoothstep(0.6, 0.95, fog);
 	float k = mix(0.05, mix(0.4, 1.0, vis), expl);
+	// look: walls darken toward the street and pick up the light pools in front of them;
+	// roofs sit back so the street and the neon read first
+	float side_k = 1.0 - step(0.6, abs(wnorm.y));
+	vec3 pool = texture(light_tex, (wpos.xz + wnorm.xz * 0.75) / map_size).rgb;
+	float ground_k = mix(0.75, mix(0.5, 1.0, smoothstep(0.0, 1.8, wpos.y)), side_k);
+	col *= mix(1.0, ground_k, look);
+	vec3 pool_emit = col * pool * side_k * exp(-wpos.y * 0.8) * 2.6 * look;
 	ALBEDO = col * k;
 	ROUGHNESS = rough;
 	METALLIC = metal;
 	NORMAL_MAP = nmap;
 	NORMAL_MAP_DEPTH = 0.8;
-	EMISSION = emit * mix(0.0, mix(0.5, 1.0, vis), expl);
+	EMISSION = (emit + pool_emit) * mix(0.0, mix(0.5, 1.0, vis), expl);
 #ifdef FADE
 	// keep the bottom half-unit solid so the footprint still reads as a wall
 	float fk = smoothstep(0.5, 1.1, wpos.y);

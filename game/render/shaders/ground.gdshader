@@ -23,6 +23,11 @@ uniform float detail = 1.0;          // 0 = the old flat procedural look
 uniform float d_albedo = 1.0;
 uniform float d_normal = 1.0;
 uniform float d_rough = 1.0;
+// Look-dev pass (#49), see render/look.gd. All 0 = the old look.
+uniform sampler2D light_tex : filter_linear, repeat_disable;   // LightMap: rgb light, a openness
+uniform float look = 0.0;          // "value": dark neutral street
+uniform float look_detail = 0.0;   // macro variation, light-catching puddles, manholes
+uniform float light_k = 1.0;
 
 varying vec3 wpos;
 
@@ -64,7 +69,19 @@ void fragment() {
 	float n = fbm(t * 0.35);
 	float grit = vnoise(t * 3.0) * 0.6 + vnoise(t * 7.0) * 0.4;
 
-	vec3 col = asphalt * (0.8 + 0.4 * grit);
+	vec3 base = mix(asphalt, vec3(0.165, 0.166, 0.172), look);
+	vec4 lm = texture(light_tex, uv);
+	// macro variation: slow value drift and darker oily patches (breaks the tiling). The
+	// noise comes from the asphalt roughness map read at two very low frequencies.
+	float macro = 0.5;
+	float oil = 0.0;
+	if (look_detail > 0.5) {
+		float avg = textureLod(asphalt_rough, vec2(0.5), 12.0).r;
+		macro = clamp(0.5 + (textureLod(asphalt_rough, t * 0.021 + 0.37, 4.0).r - avg) * 5.0 + (textureLod(asphalt_rough, t * 0.0057, 5.0).r - avg) * 6.0, 0.0, 1.0);
+		oil = smoothstep(0.6, 0.9, 0.5 + (textureLod(asphalt_rough, t.yx * 0.017 + 0.11, 4.0).r - avg) * 7.0);
+		base *= (0.8 + 0.4 * macro) * (1.0 - 0.3 * oil);
+	}
+	vec3 col = base * (0.8 + 0.4 * grit);
 	float rough = 0.55 + 0.25 * grit;
 	float spec = 0.5;
 	vec2 auv = t * 0.3;
@@ -73,8 +90,8 @@ void fragment() {
 	vec3 nmap = mix(vec3(0.5, 0.5, 1.0), texture(asphalt_normal, auv).rgb, detail * d_normal);
 
 	// puddles: big smooth patches, very glossy and darker
-	float puddle = smoothstep(0.56, 0.62, n);
-	col = mix(col, asphalt * 0.7, puddle);
+	float puddle = smoothstep(0.56, 0.62, n - 0.06 * look_detail);
+	col = mix(col, base * 0.7, puddle);
 	rough = mix(rough, 0.04, puddle);
 	spec = mix(spec, 0.9, puddle);
 	nmap = mix(nmap, vec3(0.5, 0.5, 1.0), puddle * 0.85);   // standing water is flat
@@ -84,14 +101,18 @@ void fragment() {
 	float lane_x = (1.0 - aastep(0.05, abs(fract(t.x / 6.0) - 0.5) * 6.0, tw.x)) * aastep(0.5, fract(t.y * 0.5), tw.y * 0.5);
 	float lane_y = (1.0 - aastep(0.05, abs(fract(t.y / 6.0) - 0.5) * 6.0, tw.y)) * aastep(0.5, fract(t.x * 0.5), tw.x * 0.5);
 	float lanes = max(lane_x, lane_y) * (1.0 - m.b) * (1.0 - puddle * 0.7);
-	col = mix(col, mark * 0.55, lanes * 0.85);
-	vec3 emit = mark * lanes * 0.10;
+	// look: worn paint, no self-glow (only neon and light pools carry brightness)
+	float worn = mix(1.0, smoothstep(0.25, 0.7, vnoise(t * 5.0) * 0.6 + macro * 0.5), look);
+	lanes *= worn;
+	col = mix(col, mark * mix(0.55, 0.30, look), lanes * 0.85);
+	vec3 emit = mark * lanes * 0.10 * (1.0 - look);
 
 	// sidewalks: paving slabs with seams
 	if (m.b > 0.5 || m.r > 0.5) {
 		vec2 g = abs(fract(t * 2.0) - 0.5);
 		float seam = smoothstep(0.46, 0.5, max(g.x, g.y));
-		col = sidewalk * (0.85 + 0.3 * grit) * (1.0 - seam * 0.5);
+		col = mix(sidewalk, vec3(0.235, 0.228, 0.222), look) * (0.85 + 0.3 * grit) * (1.0 - seam * 0.5);
+		col *= mix(1.0, 0.8 + 0.4 * macro, look_detail);
 		vec2 suv = t * 0.5;
 		col *= mix(vec3(1.0), detail_mul(sidewalk_albedo, suv), 0.7 * detail * d_albedo);
 		nmap = mix(vec3(0.5, 0.5, 1.0), texture(sidewalk_normal, suv).rgb, detail * d_normal * (1.0 - puddle * 0.6));
@@ -104,18 +125,61 @@ void fragment() {
 			if (texture(map_tex, uv - vec2(px.x, 0.0)).b < 0.5 && texture(map_tex, uv - vec2(px.x, 0.0)).r < 0.5) e = max(e, smoothstep(0.12, 0.04, f.x));
 			if (texture(map_tex, uv + vec2(0.0, px.y)).b < 0.5 && texture(map_tex, uv + vec2(0.0, px.y)).r < 0.5) e = max(e, smoothstep(0.88, 0.96, f.y));
 			if (texture(map_tex, uv - vec2(0.0, px.y)).b < 0.5 && texture(map_tex, uv - vec2(0.0, px.y)).r < 0.5) e = max(e, smoothstep(0.12, 0.04, f.y));
-			col = mix(col, curb * 0.5, e * 0.6);
-			emit += curb * e * 0.35;
+			// look: a dull brass kerb strip instead of a lit orange line
+			col = mix(col, mix(curb * 0.5, vec3(0.30, 0.215, 0.10), look), e * 0.6);
+			emit += curb * e * 0.35 * (1.0 - look);
+			rough = mix(rough, 0.35, e * look);
 		}
 	}
 	// decoration tiles: brass grates
+	float metal = 0.0;
 	if (m.g > 0.5) {
 		vec2 g = abs(fract(t * 4.0) - 0.5);
 		float bar = aastep(0.32, g.x, fwidth(t.x) * 4.0);
 		col = mix(vec3(0.25, 0.18, 0.08), vec3(0.02), bar);
 		rough = 0.3;
 		spec = 0.7;
+		if (look_detail > 0.5) {
+			// framed grate: brass frame, riveted corners, dark slots
+			vec2 e = abs(f - 0.5);
+			float frame = aastep(0.40, max(e.x, e.y), tw.x);
+			float rivet = 1.0 - aastep(0.035, length(e - vec2(0.45)), tw.x);
+			col = mix(col, vec3(0.34, 0.24, 0.10), frame);
+			col = mix(col, vec3(0.5, 0.38, 0.17), rivet);
+			metal = max(frame, 1.0 - bar) * 0.8;
+		}
+	} else if (look_detail > 0.5 && m.b < 0.5 && m.r < 0.5) {
+		// brass manhole covers: one per 6x6 street cell at a hashed spot, only on open road
+		vec2 cell = floor(t / 6.0);
+		float hsh = hash(cell + 3.7);
+		vec2 c = (cell + 0.5) * 6.0 + (vec2(hash(cell), hash(cell + 11.0)) - 0.5) * 3.0;
+		vec4 mc = texture(map_tex, c / map_size);
+		if (hsh > 0.45 && mc.r < 0.5 && mc.b < 0.5 && mc.g < 0.5) {
+			vec2 d = t - c;
+			float r = length(d);
+			float w = tw.x;
+			float disc = 1.0 - aastep(0.42, r, w);
+			float ring = disc * aastep(0.34, r, w);
+			float ang = atan(d.y, d.x);
+			float spokes = (1.0 - aastep(0.30, r, w)) * aastep(0.10, r, w) * aastep(0.55, abs(fract(ang * 8.0 / 6.2832) - 0.5) * 2.0, 0.08 / max(r, 0.05));
+			float hub = 1.0 - aastep(0.07, r, w);
+			vec3 iron = vec3(0.07, 0.07, 0.078);
+			vec3 brass_c = vec3(0.50, 0.36, 0.16) * (0.8 + 0.4 * grit);
+			vec3 cover = mix(iron, brass_c, max(ring, max(spokes * 0.8, hub)));
+			col = mix(col, cover, disc * (1.0 - puddle * 0.5));
+			rough = mix(rough, 0.32, disc);
+			spec = mix(spec, 0.8, disc);
+			metal = disc * max(ring, max(spokes, hub)) * 0.85;
+			nmap = mix(nmap, vec3(0.5, 0.5, 1.0), disc);
+			// dark seam around the cover
+			col *= 1.0 - 0.6 * (1.0 - aastep(0.035, abs(r - 0.44), w));
+		}
 	}
+	// look: contact darkening from the light map's openness, light pools as emission
+	col *= mix(1.0, 0.25 + 0.75 * lm.a, look);
+	vec3 pool = lm.rgb * light_k;
+	// puddles mirror the light above them: stronger, slightly whiter
+	emit += (col * pool * 1.9 + pool * puddle * look_detail * 0.16 * (0.6 + 0.4 * lm.a)) * look;
 
 	// fog of war
 	float fog = mix(1.0, texture(fog_tex, uv).r, fog_enabled);
@@ -125,7 +189,7 @@ void fragment() {
 	ALBEDO = col * k;
 	ROUGHNESS = mix(1.0, rough, expl);
 	SPECULAR = spec * mix(0.0, mix(0.25, 1.0, vis), expl);
-	METALLIC = 0.0;
+	METALLIC = metal;
 	NORMAL_MAP = nmap;
 	NORMAL_MAP_DEPTH = 1.0;
 	// dead-zone grid in unexplored areas
