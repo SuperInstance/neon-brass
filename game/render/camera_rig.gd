@@ -7,7 +7,7 @@ extends Node3D
 signal moved
 signal zoomed(factor: float)   # wheel zoom by the user (follow-cam scales its framing by it)
 
-@export var pitch_deg := 56.0
+@export var pitch_deg := 62.0
 @export var min_dist := 9.0
 @export var max_dist := 96.0
 @export var pan_speed := 22.0
@@ -19,6 +19,13 @@ var keys_enabled := true
 var key_block: Callable           # returns true if a pan key is being used as a hotkey
 var camera: Camera3D
 
+## Lens (#33): a narrow FOV with a steeper pitch keeps towers upright and roughly halves the
+## ground hidden behind them. `dist` stays the logical zoom (what every framing, pan-speed
+## and zoom-limit number is tuned in); the camera sits DIST_K further out so the same
+## ground width as the old 42-degree lens fits on screen.
+const FOV := 25.0
+const DIST_K := 1.7311   # tan(42/2) / tan(25/2)
+
 var _target_dist := 22.0
 var _shake := 0.0
 var _shake_t := 0.0
@@ -27,8 +34,8 @@ var _drag_last := Vector2.ZERO
 
 func _ready() -> void:
 	camera = Camera3D.new()
-	camera.fov = 42.0
-	camera.near = 0.3
+	camera.fov = FOV
+	camera.near = 0.5
 	camera.far = 400.0
 	add_child(camera)
 	_apply()
@@ -132,7 +139,7 @@ func fit_dist(center: Vector2, screen_rect: Rect2) -> float:
 
 func _apply_pose() -> void:
 	var p := deg_to_rad(pitch_deg)
-	camera.position = Vector3(0, sin(p) * dist, cos(p) * dist)
+	camera.position = Vector3(0, sin(p), cos(p)) * dist * DIST_K
 	camera.rotation = Vector3(-p, 0, 0)
 	camera.force_update_transform()
 
@@ -140,7 +147,7 @@ func _apply() -> void:
 	if camera == null:
 		return
 	var p := deg_to_rad(pitch_deg)
-	camera.position = Vector3(0, sin(p) * dist, cos(p) * dist)
+	camera.position = Vector3(0, sin(p), cos(p)) * dist * DIST_K
 	camera.rotation = Vector3(-p, 0, 0)
 	if _shake > 0.0:
 		var s := _shake * _shake * 0.35

@@ -102,7 +102,7 @@ func _build_environment() -> void:
 	env.set_glow_level(4, 0.3)
 	env.fog_enabled = true
 	env.fog_light_color = Color(0.08, 0.06, 0.16)
-	env.fog_density = 0.0045
+	env.fog_density = 0.0026   # camera sits CameraRig.DIST_K further out than the old lens
 	env.fog_sky_affect = 0.0
 	env.adjustment_enabled = true
 	env.adjustment_contrast = 1.08
@@ -115,7 +115,10 @@ func _build_environment() -> void:
 	moon.light_energy = 0.85
 	moon.rotation = Vector3(deg_to_rad(-55), deg_to_rad(30), 0)
 	moon.shadow_enabled = true
-	moon.directional_shadow_max_distance = 60.0
+	moon.directional_shadow_max_distance = 110.0
+	# the steeper, longer-throw camera sees one narrow depth band: two cascades cover it and
+	# save ~200 shadow draws per frame over four (#33)
+	moon.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
 	add_child(moon)
 
 # ------------------------------------------------------------------ ground
