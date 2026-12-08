@@ -7,7 +7,9 @@
 Each --source is NAME=PATH:CAP:REPEAT. CAP = max rows kept from that source after filtering
 (0 = all), REPEAT = how many times each kept row appears (upweights a strong teacher).
 Wait-only rows (every call is wait) are capped at --wait-share of each source's kept rows.
-Validation rows are whole matches (no match is in both splits). Writes train.jsonl, val.jsonl,
+Validation rows are whole matches (no match is in both splits). --system-from NAME gives every
+row the system prompt that source's rows carry for the same faction (a remote teacher sees the
+text-protocol prompt; the student plays with native tools). Writes train.jsonl, val.jsonl,
 stats.json and a Halo data-section snippet. Stdlib only.
 """
 from __future__ import annotations
@@ -52,17 +54,32 @@ def main(argv=None) -> int:
     ap.add_argument("--wait-share", type=float, default=0.15)
     ap.add_argument("--val-frac", type=float, default=0.02)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--system-from", default=None, help="source whose per-faction system prompt every row gets")
     a = ap.parse_args(argv)
     rng = random.Random(a.seed)
     out = Path(a.out_dir)
     out.mkdir(parents=True, exist_ok=True)
     train, val, stats = [], [], {}
-    for spec in a.source:
-        name, path, cap, rep = parse_source(spec)
+    specs = [parse_source(x) for x in a.source]
+    sys_by_faction: dict[str, str] = {}
+    if a.system_from:
+        src = next(p for n, p, _, _ in specs if n == a.system_from)
+        with open(src) as f:
+            for line in f:
+                r = json.loads(line)
+                sys_by_faction.setdefault(r["metadata"].get("faction", ""), r["prompt"][0]["content"])
+                if len(sys_by_faction) >= 2:
+                    break
+    for name, path, cap, rep in specs:
         rows = [json.loads(x) for x in open(path) if x.strip()]
         by_match = defaultdict(list)
+        n_sys = 0
         for r in rows:
             r.setdefault("metadata", {})["source"] = name
+            new_sys = sys_by_faction.get(r["metadata"].get("faction", ""))
+            if new_sys and r["prompt"][0]["role"] == "system" and r["prompt"][0]["content"] != new_sys:
+                r["prompt"][0]["content"] = new_sys
+                n_sys += 1
             by_match[r["metadata"].get("match_id", "?")].append(r)
         matches = sorted(by_match)
         rng.shuffle(matches)
@@ -76,7 +93,7 @@ def main(argv=None) -> int:
         val += kept_val
         stats[name] = {"path": str(path), "rows_in": len(rows), "matches": len(matches), "val_matches": len(val_m),
                        "train_rows": len(kept), "repeat": rep, "train_rows_weighted": len(kept) * rep,
-                       "val_rows": len(kept_val), "wait_only_train": sum(wait_only(r) for r in kept),
+                       "val_rows": len(kept_val), "system_replaced": n_sys, "wait_only_train": sum(wait_only(r) for r in kept),
                        "factions": dict(Counter(r["metadata"].get("faction") for r in kept))}
     rng.shuffle(train)
     for fname, rows in (("train.jsonl", train), ("val.jsonl", val)):
