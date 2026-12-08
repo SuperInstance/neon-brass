@@ -2,10 +2,11 @@ extends SceneTree
 ## Dev motion test for the character and walker clips (#49): a small staged scene on the open
 ## test map, drawn by the real WorldView with the sim stepping at 20 ticks/s, for recording.
 ##   godot --resolution 960x540 --path game --write-movie /abs/out.avi --fixed-fps 30 \
-##       -s res://assets/tools/blender/nb_motion.gd -- --scene=duel|workers|tanks [--player=0|1]
+##       -s res://assets/tools/blender/nb_motion.gd -- --scene=duel|workers|cutouts|tanks [--player=0|1]
 ##       [--dist=6] [--seconds=10] [--follow=<i>] [--look-off=models]
 ## duel     two infantry per side stand (idle), walk at each other, then shoot
 ## workers  the player's starting workers stand, then gather: walk, work, carry back
+## cutouts  two Hackers infantry and a worker walk from the lit HQ street into the dark
 ## tanks    one tank per side drives a loop, then they meet and fire
 ## Uses the sim's debug spawn helper and normal commands; nothing here is gameplay.
 
@@ -48,6 +49,13 @@ func _initialize() -> void:
 				[30, 1, {"tool": "attack_move", "units": b, "x": 7.5, "y": 17.0}]]
 			focus = Vector2(8.5, 17)
 			follow = a + b
+		"cutouts":
+			var c0: int = sim.debug_spawn(0, "infantry", 8.6, 9.2)
+			var c1: int = sim.debug_spawn(0, "infantry", 9.8, 9.6)
+			var w0: int = sim.debug_spawn(0, "worker", 9.2, 10.4)
+			script_cmds = [[40, 0, {"tool": "move", "units": [c0, c1, w0], "x": 8.5, "y": 18.0}]]
+			focus = Vector2(9, 10)
+			follow = [c0, c1, w0]
 		"tanks":
 			var t0: int = sim.debug_spawn(0, "tank", 4.0, 15.0)
 			var t1: int = sim.debug_spawn(1, "tank", 13.0, 19.0)

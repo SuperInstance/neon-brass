@@ -43,8 +43,8 @@ LEATHER = "#7d5230"
 COPPER = "#e08a40"
 TIN = "#b0b8ba"
 IRON = "#33363e"
-OLIVE = "#c2b05e"
-OLIVE_D = "#8a8446"
+OLIVE = "#ecb66a"     # hood: sand, red enough to stay khaki under the blue night light
+OLIVE_D = "#b5874e"   # shoulder cape: darker khaki
 COATB = "#8a5c34"
 TROUSER = "#5e4630"
 BLACK = "#24262e"
@@ -142,7 +142,13 @@ def clerk():
     m.bone("arm.R")
     m.box((0.2, 0.13, 0.11), (0.02, 0.14, 0.2), GOLD, base=True, bevel=0.02)  # toolbox
     m.box((0.1, 0.03, 0.03), (0.02, 0.28, 0.2), GOLD_D)
-    m.clips = worker_clips()
+    # office robot at the node: toolbox held low, the free hand tapping at waist height
+    m.clips = worker_clips(work=[
+        (0, {"torso": (0, 0, 12), "head": (0, 0, 10), "arm.R": (0, 0, 8), "arm.L": (0, 0, 52)}),
+        (3, {"torso": (0, 0, 14), "head": (0, 0, 14), "arm.R": (0, 0, 10), "arm.L": (0, 0, 80)}),
+        (6, {"torso": (0, 0, 12), "head": (0, 0, 10), "arm.R": (0, 0, 8), "arm.L": (0, 0, 52)}),
+        (9, {"torso": (0, 0, 14), "head": (0, -8, 14), "arm.R": (0, 0, 10), "arm.L": (0, 0, 80)}),
+        (12, {"torso": (0, 0, 12), "head": (0, 0, 10), "arm.R": (0, 0, 8), "arm.L": (0, 0, 52)})])
     return m
 
 
@@ -217,7 +223,7 @@ def stride(hip):
 
 # pose: {bone: (rx, ry, rz) degrees in bone space, optional 4th = (x, y, z) offset}.
 # Bones point up with roll 0, so +z swings a hanging limb forward (+x).
-def worker_clips():
+def worker_clips(work=None):
     walk = []
     for (f, a) in ((0, 1.0), (4, 0.0), (8, -1.0), (12, 0.0), (16, 1.0)):
         walk.append((f, {"leg.L": (0, 0, STEP * a), "leg.R": (0, 0, -STEP * a),
@@ -226,7 +232,7 @@ def worker_clips():
     idle = [(0, {"torso": (0, 0, 0), "head": (0, 0, 0)}),
             (24, {"torso": (0, 0, 2), "head": (0, 10, 0), "arm.L": (0, 0, 4), "arm.R": (0, 0, -3)}),
             (48, {"torso": (0, 0, 0), "head": (0, 0, 0)})]
-    work = [(0, {"torso": (0, 0, 8), "arm.R": (0, 0, 115), "arm.L": (0, 0, 20), "head": (0, 0, 8)}),
+    work = work or [(0, {"torso": (0, 0, 8), "arm.R": (0, 0, 115), "arm.L": (0, 0, 20), "head": (0, 0, 8)}),
             (6, {"torso": (0, 0, 16), "arm.R": (0, 0, 40), "arm.L": (0, 0, 28), "head": (0, 0, 14)}),
             (12, {"torso": (0, 0, 8), "arm.R": (0, 0, 115), "arm.L": (0, 0, 20), "head": (0, 0, 8)})]
     return {"idle": idle, "walk": walk, "work": work}
