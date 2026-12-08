@@ -54,6 +54,7 @@ var lightmap: LightMap
 var _look_mats: Array[ShaderMaterial] = []
 var _lm_key := ""
 var _ink_mat: ShaderMaterial
+var _ink_fx: LookInkEffect
 var marks: BattleMarks
 var _moon: DirectionalLight3D
 
@@ -93,7 +94,21 @@ func setup(p_map: Dictionary, p_factions: Array, p_local: int, p_fog: bool) -> v
 	cam.bounds = Rect2(0, 0, W, H)
 	add_child(cam)
 	vfx.shake.connect(func(a): cam.add_shake(a))
-	if Look.on("ink") or Look.on("mist"):
+	if (Look.on("ink") or Look.on("mist")) and Look.on("inkfx"):
+		# compositor effect: one compute pass after the scene pass (cheap on mobile)
+		_ink_fx = LookInkEffect.new()
+		_ink_fx.ink = 0.9 if Look.on("ink") else 0.0
+		_ink_fx.mist = 0.5 if Look.on("mist") else 0.0
+		_ink_fx.map_size = Vector2(W, H)
+		_ink_fx.fog_enabled = fog_enabled
+		_ink_fx.light_tex = lightmap.texture
+		_ink_fx.fog_tex = _fog_tex
+		_ink_fx.noise_tex = LookPost.noise()
+		_ink_fx.camera = cam.camera
+		var comp := Compositor.new()
+		comp.compositor_effects = [_ink_fx]
+		_env.compositor = comp
+	elif Look.on("ink") or Look.on("mist"):
 		_ink_mat = LookPost.ink_pass(cam.camera)
 		_ink_mat.set_shader_parameter("light_tex", lightmap.texture)
 		_register_fog(_ink_mat)
@@ -166,6 +181,8 @@ func _register_fog(m: ShaderMaterial) -> void:
 
 func set_fog_enabled(on: bool) -> void:
 	fog_enabled = on
+	if _ink_fx:
+		_ink_fx.fog_enabled = on
 	for m in _fog_mats:
 		m.set_shader_parameter("fog_enabled", 1.0 if on else 0.0)
 

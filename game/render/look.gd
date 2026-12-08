@@ -8,14 +8,16 @@ extends RefCounted
 ## false for the whole pass. Features:
 ##   value     dark neutral street, dimmer cool moon / ambient, darker haze, glow threshold
 ##   lightmap  CPU-baked light + occlusion texture (signs, lamps, brass nodes, buildings)
-##   ink       depth-edge ink outlines (full-screen pass)
+##   ink       depth-edge ink outlines
+##   inkfx     run ink + mist as a compositor effect (compute pass after the scene pass);
+##             off = the older depth-reading full-screen quad
 ##   mist      low height mist tinted by the light texture (same pass)
 ##   grade     lift / gain / saturation folded into the colour-correction LUT
 ##   vignette  screen-edge darkening      grain   luma-weighted film grain
 ##   discs     small team rings + contact shadows instead of the glowing team discs
 ##   detail    ground macro variation, light-catching puddles, brass manholes / grates
 ##   marks     persistent scorch / crack decals      debris   capped debris pool
-const FEATURES := ["value", "lightmap", "ink", "mist", "grade", "vignette", "grain", "discs", "detail", "marks", "debris"]
+const FEATURES := ["value", "lightmap", "ink", "inkfx", "mist", "grade", "vignette", "grain", "discs", "detail", "marks", "debris"]
 
 static var _state := {}
 static var _ready := false
