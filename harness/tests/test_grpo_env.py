@@ -21,6 +21,9 @@ OBS = json.loads((GAME_DIR / "ai" / "dev" / "fixtures" / "under_attack.json").re
 
 FAKE_SERVER = r'''#!/usr/bin/env python3
 import json, sys, time
+if "--version" in sys.argv:
+    print("4.7.2.stable.fake")
+    sys.exit(0)
 print("Godot Engine banner line", flush=True)
 print(json.dumps({"type": "ready"}), flush=True)
 for line in sys.stdin:
@@ -56,13 +59,26 @@ class RewardMath(unittest.TestCase):
         self.assertEqual(bc.sigmoid(1e6), 1.0)
 
     def test_objective(self):
-        self.assertAlmostEqual(bc.objective(True, 1.0, 50, 50, 100), 0.2 + 0.1 + 0.35)
-        self.assertAlmostEqual(bc.objective(False, 0.0, 50, 50, 100), 0.35)
-        hi = bc.objective(True, 1.0, 1e9, 0, 100)
-        self.assertAlmostEqual(hi, 1.0)
-        self.assertAlmostEqual(bc.objective(False, 0.0, -1e9, 0, 100), 0.0)
-        self.assertGreater(bc.objective(True, 0.5, 200, 0, 150), bc.objective(True, 0.5, 100, 0, 150))
-        self.assertAlmostEqual(bc.objective(True, 2.0, 0, 0), bc.objective(True, 1.0, 0, 0))   # clamped
+        # 0.2*format_valid + 0.5*agreement + 0.3*sigmoid(dD/sigma)
+        self.assertAlmostEqual(bc.objective(1.0, 1.0, 50, 50, 100), 0.2 + 0.5 + 0.15)
+        self.assertAlmostEqual(bc.objective(0.0, 0.0, 50, 50, 100), 0.15)
+        self.assertAlmostEqual(bc.objective(1.0, 1.0, 1e9, 0, 100), 1.0)
+        self.assertAlmostEqual(bc.objective(0.0, 0.0, -1e9, 0, 100), 0.0)
+        self.assertGreater(bc.objective(1.0, 0.5, 200, 0, 150), bc.objective(1.0, 0.5, 100, 0, 150))
+        self.assertAlmostEqual(bc.objective(2.0, 1.5, 0, 0), bc.objective(1.0, 1.0, 0, 0))   # clamped
+        w = {"format": 0.0, "agreement": 0.0, "game": 1.0}
+        self.assertAlmostEqual(bc.objective(1.0, 1.0, 150, 0, 150, w), bc.sigmoid(1.0))
+
+    def test_agreement_is_the_offline_eval_metric(self):
+        state = {"map": [64, 64], "own_start": [8, 8], "enemy_start": [56, 56], "brass": 200,
+                 "units": {"7": "worker"}, "idle_workers": [7], "buildings": {"1": {"type": "hq", "done": True}},
+                 "trainable": {"1": ["worker"]}, "build_types": [], "build_spots": [], "enemies": [],
+                 "enemy_buildings": [], "nodes": [], "threats_near_hq": 0}
+        item = {"id": "x", "state": state, "reference_intent": ["train:worker"]}
+        self.assertEqual(bc.agreement(item, [{"name": "train", "arguments": {"building": 1, "unit": "worker",
+                                                                             "count": 1}}]), 1.0)
+        self.assertEqual(bc.agreement(item, [{"name": "wait", "arguments": {"ticks": 10}}]), 0.0)
+        self.assertIsNone(bc.agreement({"id": "y"}, []))
 
 
 class SplitReply(unittest.TestCase):
@@ -90,6 +106,7 @@ class SplitReply(unittest.TestCase):
         s = bc.split_reply(msg)
         self.assertEqual(s["native_calls"], [{"name": "stop", "arguments": {"units": [5]}}])
         self.assertEqual(s["reply"], "PLAN: z")
+        self.assertEqual(s["bad"], 1)
 
     def test_resolve_match(self):
         self.assertEqual(bc.resolve_match({"match": "/abs/x.json"}, "/pool"), "/abs/x.json")
@@ -161,8 +178,9 @@ class ScorerTests(unittest.TestCase):
         sc = bc.Scorer(fp, pool_dir="/pool", horizon=600, sigma=50.0)
         raw = "PLAN: a<|tool_call>call:wait{ticks:10}<tool_call|><|tool_call>call:bad{x:}<tool_call|>"
         r = sc.reward(self.ITEM, raw, latency_ticks=40)
-        # D_model 150 vs baseline 100 -> sigmoid(1); accepted_frac 1 * 1 call / (1 + 1 bad)
-        self.assertAlmostEqual(r, 0.2 + 0.1 * 0.5 + 0.7 * bc.sigmoid(1.0))
+        # D_model 150 vs baseline 100 -> sigmoid(1); format = parsed * (1 accepted of 1 call + 1 bad); no reference
+        self.assertAlmostEqual(r, 0.2 * 0.5 + 0.5 * 0.0 + 0.3 * bc.sigmoid(1.0))
+        self.assertAlmostEqual(sc.last["format_valid"], 0.5)
         sc.reward(self.ITEM, "PLAN: nothing", latency_ticks=40)
         self.assertEqual(sum(1 for q in fp.reqs if q.get("baseline")), 1)   # cached
         self.assertEqual(fp.reqs[0]["match"], str(Path("/pool/sources/g.source.json").resolve()))
@@ -170,6 +188,90 @@ class ScorerTests(unittest.TestCase):
         self.assertEqual(fp.reqs[0]["horizon"], 600)
         sc.reward(self.ITEM, "PLAN: nothing", latency_ticks=60)
         self.assertEqual(sum(1 for q in fp.reqs if q.get("baseline")), 2)   # new latency, new baseline
+
+    def test_agreement_enters_the_reward(self):
+        state = {"map": [64, 64], "own_start": [8, 8], "enemy_start": [56, 56], "brass": 0, "units": {},
+                 "idle_workers": [], "buildings": {}, "trainable": {}, "build_types": [], "build_spots": [],
+                 "enemies": [], "enemy_buildings": [], "nodes": [], "threats_near_hq": 0}
+        item = dict(self.ITEM, state=state, reference_intent=["wait"])
+        sc = bc.Scorer(FakePool(), pool_dir="/pool", sigma=50.0, weights={"format": 0.2, "agreement": 0.5, "game": 0.3})
+        r = sc.reward(item, "PLAN: a<|tool_call>call:wait{ticks:10}<tool_call|>")
+        self.assertAlmostEqual(sc.last["agreement"], 1.0)
+        self.assertAlmostEqual(r, 0.2 + 0.5 + 0.3 * bc.sigmoid(1.0))
+        with self.assertRaises(ValueError):
+            bc.Scorer(FakePool(), weights={"speed": 1.0})
+
+    def test_concurrent_callers_share_one_baseline_request(self):
+        import threading
+        import time
+
+        class SlowPool(FakePool):
+            def request(self, req):
+                if req.get("baseline"):
+                    time.sleep(0.2)
+                return super().request(req)
+
+        fp = SlowPool()
+        sc = bc.Scorer(fp, pool_dir="/pool")
+        ts = [threading.Thread(target=sc.evaluate, args=(self.ITEM, "PLAN: x")) for _ in range(8)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        self.assertEqual(sum(1 for q in fp.reqs if q.get("baseline")), 1)
+
+
+class Service(unittest.TestCase):
+    """branch_service end to end over HTTP, with the fake Godot (a .godot/ dir present, so no import runs)."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.godot = fake_godot(self.tmp)
+        game = self.tmp / "game"
+        (game / ".godot").mkdir(parents=True)
+        (game / "project.godot").write_text("")
+        self.env = {"NB_GODOT": os.environ.get("NB_GODOT"), "NB_GAME_DIR": os.environ.get("NB_GAME_DIR")}
+        os.environ["NB_GODOT"], os.environ["NB_GAME_DIR"] = self.godot, str(game)
+
+    def tearDown(self):
+        for k, v in self.env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    def test_spawn_score_and_settings_check(self):
+        import socket
+        import urllib.request
+        import branch_service as bs
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        cfg = bs.ServiceConfig(port=port, procs=2, work_dir=str(self.tmp / "work"), sigma=50.0)
+        client = bs.make_client(**{k: getattr(cfg, k) for k in ("port", "procs", "work_dir", "sigma")})
+        try:
+            src = {"match_id": "g7", "seed": 7, "config": {}, "checkpoints": {}}
+            item = {"id": "g7:p0:t10", "tick": 10, "player": 0, "source": src}
+            msg = {"content": "PLAN: x", "tool_calls": [{"function": {"name": "wait", "arguments": '{"ticks": 5}'}}]}
+            out = client.score(item, msg, 0)
+            self.assertEqual(out["D_model"], 10.0)
+            self.assertEqual(out["D_baseline"], 100.0)
+            self.assertAlmostEqual(client.reward(out), 0.2 + 0.3 * bc.sigmoid(-90 / 50.0))
+            self.assertTrue((self.tmp / "work" / "sources" / "g7.source.json").is_file())
+            self.assertEqual(bs.ensure_service(cfg), client.url)    # same settings: reused
+            with self.assertRaises(bc.BranchError):
+                bs.ensure_service(bs.ServiceConfig(port=port, sigma=150.0, work_dir=cfg.work_dir))
+            self.assertEqual(client.health()["stats"]["requests"], 1)
+            with self.assertRaises(bc.BranchError):
+                client.score({"id": "bad"}, "PLAN", 0)   # no tick: a 500 the env turns into an invalid episode
+        finally:
+            urllib.request.urlopen(client.url + "/health")   # still serving after the error
+            os.killpg(os.getpgid(_service_pid(port)), 15)
+
+
+def _service_pid(port: int) -> int:
+    out = __import__("subprocess").run(["lsof", "-ti", f"tcp:{port}", "-sTCP:LISTEN"], capture_output=True, text=True)
+    return int(out.stdout.split()[0])
 
 
 def teacher_game(seed: int, controller=None, finished=True) -> list[dict]:

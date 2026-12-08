@@ -1,6 +1,6 @@
 # GRPO branch environment
 
-*2026-12-08. Code: `game/runner/branch_{server,core,runner,selftest}.gd`, `game/runner/state_clone.gd`, `harness/grpo_env/`.*
+*2026-12-08. Code: `game/runner/branch_{server,core,runner,selftest}.gd`, `game/runner/state_clone.gd`, `harness/grpo_env/` (`branch_client.py`, `branch_service.py`).*
 
 The environment scores one LLM move in online GRPO:
 1. Restore a scripted-vs-scripted match to the decision at tick T.
@@ -30,11 +30,35 @@ sc = Scorer(pool, pool_dir="traces/grpo_pool_v2")      # horizon 600, takeover 1
 r = sc.reward(item, completion_text, latency_ticks=40) # float in [0, 1]; details in sc.last
 ```
 
-The reward is `0.2*parsed_ok + 0.1*accepted_frac + 0.7*sigmoid((D_model - D_baseline)/sigma)`.
-- `D_baseline` is the teacher's move at the same latency, horizon and takeover. It is cached per state.
+The reward (approved mix; `Scorer(weights={"format", "agreement", "game"})` changes it):
+
+`0.2 * format_valid + 0.5 * agreement + 0.3 * sigmoid((D_model - D_baseline) / sigma)`
+- `format_valid` = parsed_ok × accepted_frac, the sim's own accept/reject of the calls.
+- `agreement` = intent-set F1 of the reply's valid calls vs the teacher's reference decision (`halo_task/score.py`, the offline eval's headline metric).
+- `D_baseline` is the teacher's move at the same latency, horizon and takeover. It is cached per state; concurrent callers share one request.
+- The game term mainly penalises blunders: it cannot separate a good move from waiting (see Noise and signal).
 - Gemma 4 native `<|tool_call>call:…<tool_call|>` calls are split out the way llama-server / `backend_hf` do it.
 - Unparsable native calls count against `accepted_frac`.
 - `BranchPool` keeps each source match on one process, so that process's snapshot cache gets the hits.
+
+## The service (for a GRPO trainer)
+
+`branch_service.py` runs one scoring service per node over a `BranchPool` and a `Scorer`. Halo's rollout manager round-robins episodes over its env actors, so a group's G replies land on G actors; with a Godot process per actor each would restore the state again. Through the service they all reach the process holding that state's snapshot: one restore per group, the rest clones.
+
+```sh
+python3 harness/grpo_env/branch_service.py serve --port 8765 --procs 8 --work-dir /tmp/nb_branch
+python3 harness/grpo_env/branch_service.py selftest --work-dir /tmp/nb_branch   # Godot setup, then branch_selftest.gd
+python3 harness/grpo_env/branch_service.py probe --rows grpo.jsonl --n 20        # teacher / wait / blunder replies
+```
+
+- `make_client(**cfg)` (the Halo env's reward client) starts the service if none answers on the port, under a file lock, and refuses a running one whose reward settings differ.
+- `POST /score {"item", "reply", "latency_ticks"}` returns `{"reward", "format_valid", "agreement", "game", "D_model", "D_baseline", "restore", ...}`; `GET /health` returns the settings and counts (requests, restores by kind, Godot restarts).
+- An item may carry its source match inline (`item["source"]`, the pool's `sources/*.source.json`); the service writes it under `work_dir/sources/`.
+- Setup: Godot from `$NB_GODOT` or PATH, else (Linux) the 4.7.2 zip is downloaded into `work_dir`; a game dir without `.godot/` is imported once (copied into `work_dir` first if read-only); an unwritable HOME is replaced for the Godot processes.
+
+Measured, 20 pool states × 8 replies (2 each of teacher, wait, all-units attack-move, unparsable text) through the Halo env on an M4, groups sent together: 20 restores and 140 snapshot hits. Mean rewards: teacher 0.850, wait 0.333, blunder 0.275, unparsable 0.133. Teacher beat wait and blunder in 20 of 20 states, wait beat unparsable in 20 of 20, blunder beat unparsable in 19 of 20.
+
+Linux x86_64 (HF Jobs `cpu-upgrade`, `python:3.12-slim`, Godot 4.7.2 downloaded in the job): selftest 25/25 (rollout of 600 ticks 252 ms, about 1.5–2× the M4), and `probe` on 20 pool states gave the same D as the M4 for all 60 replies, every restore passing the source's hash checkpoints.
 
 ## Request / response
 
@@ -85,12 +109,12 @@ Godot prints a banner and warnings on stdout. The first protocol line is `{"type
 All numbers are from an Apple M4, one Godot process per request stream.
 
 **Pool (current).** `traces/grpo_pool_v2` is built from `traces/scripted_teacher_v2`, which has the final prompt.
-- 310 finished games (hard vs hard and hard vs normal), seeds 1100–1199, git `a47ba95`.
-- 9300 rows (30 per game): early 4141, mid 4132, late 1027.
-- 1240 rows are wait-only.
-- 45 MB, of which each game's source file is about 4 KB.
-- Restores verify against every hash checkpoint, spot-checked on 6 mid and late states.
-- Re-run `build_pool.py` once the v2 batch finishes.
+- All 400 finished games (hard vs hard and hard vs normal), seeds 1100–1199, git `a47ba95` (rebuilt after the batch finished).
+- 12000 rows (30 per game): early 5244, mid 5234, late 1522.
+- 1600 rows are wait-only.
+- 58 MB; each game's source file is about 1 KB.
+- Restores verify against every hash checkpoint (the 20-state probe above, on macOS and Linux).
+- As env-GRPO rows (`competition/neon_brass/grpo/make_grpo_rows.py` in the Halo submission, source inline): the private dataset `akshayrakheja/neon-brass-grpo-v1`, 73 MB.
 
 **Where the measurements come from.** The cost and noise numbers below were measured on the earlier v1 pool: `scripted_teacher_v1`, 400 games, seeds 1000–1099, git `4854347`, 16,000 rows. Between `4854347` and `a47ba95` only `game/ai/prompt.gd` changed. The sim and the bots are identical, so the numbers carry over to v2.
 
@@ -149,7 +173,7 @@ SNR = mean |ΔD| / (√2 · per-evaluation noise std), for one K=1 evaluation. T
 - **Setup:**
   - Run `godot --headless --path game --import` once; it needs `game/` writable for `.godot/`, or bake that directory into the image.
   - Godot also writes logs under `$HOME/.local/share/godot`, so HOME must be writable.
-- **Binary:** the standard export template is not needed. The plain editor binary runs headless.
-  - `https://github.com/godotengine/godot/releases/download/4.7.2-stable/Godot_v4.7.2-stable_linux.x86_64.zip` (78 MB; `_linux.arm64.zip` for ARM). Both URLs were checked with a HEAD request, not downloaded.
+- **Binary:** the standard export template is not needed. The plain editor binary runs headless, also on `python:3.12-slim` (it warns that libfontconfig is missing and runs).
+  - `https://github.com/godotengine/godot/releases/download/4.7.2-stable/Godot_v4.7.2-stable_linux.x86_64.zip` (78 MB; `_linux.arm64.zip` for ARM). `branch_service.py` downloads it when no Godot is found on Linux.
   - Unzip, then set `NB_GODOT=/path/Godot_v4.7.2-stable_linux.x86_64`.
 - **Parallelism:** one process per core. It is single-threaded, about 3500 ticks/s on M4. Linux x86 cores are likely slower, so measure once.

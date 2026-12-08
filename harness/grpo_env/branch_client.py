@@ -3,10 +3,13 @@
 One BranchClient owns one long-lived headless Godot process and talks JSON lines to it; it restarts
 the process after a crash or a timeout. BranchPool spreads requests over several processes, keeping
 each source match on the same process so its snapshot cache hits. score() turns one model reply for
-one pool item into the server's D; reward() combines it with parse/accept rates into the scalar
-GRPO objective:
+one pool item into the server's D plus the reply's intent agreement with the teacher; reward()
+combines them into the scalar GRPO objective (weights configurable, Scorer(weights=...)):
 
-    0.2 * parsed_ok + 0.1 * accepted_frac + 0.7 * sigmoid((D_model - D_baseline) / sigma)
+    0.2 * format_valid + 0.5 * agreement + 0.3 * game
+      format_valid = parsed_ok * accepted_frac          (the sim's own accept/reject of the calls)
+      agreement    = intent-set F1 vs the teacher's reference (halo_task/score.py, the offline eval metric)
+      game         = sigmoid((D_model - D_baseline) / sigma)
 
 where D_baseline is the seat's own scripted (teacher) move at the same state, latency and horizon.
 
@@ -36,14 +39,16 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "halo_task"))
 import gemma4_calls  # noqa: E402
 
-DEFAULT_GAME_DIR = HERE.parent.parent / "game"
+# The game repo keeps game/ beside harness/; the Halo submission copy keeps it beside grpo_env/.
+DEFAULT_GAME_DIR = next((d for d in (HERE.parent.parent / "game", HERE.parent / "game") if (d / "project.godot").is_file()),
+                        HERE.parent.parent / "game")
 SERVER_SCRIPT = "res://runner/branch_server.gd"
 
 # Defaults from the noise study (docs/grpo_env.md).
 DEFAULT_HORIZON = 600
 DEFAULT_SIGMA = 150.0
 DEFAULT_TAKEOVER = 100
-W_PARSED, W_ACCEPTED, W_D = 0.2, 0.1, 0.7
+DEFAULT_WEIGHTS = {"format": 0.2, "agreement": 0.5, "game": 0.3}
 
 
 class BranchError(RuntimeError):
@@ -57,12 +62,38 @@ def sigmoid(x: float) -> float:
     return z / (1.0 + z)
 
 
-def objective(parsed_ok: bool, accepted_frac: float, d_model: float, d_baseline: float, sigma: float = DEFAULT_SIGMA) -> float:
-    """The scalar reward: 0.2*parsed_ok + 0.1*accepted_frac + 0.7*sigmoid((D_model - D_baseline)/sigma).
-    An unparsed reply gets no D term credit beyond what doing nothing earned (its D is still measured)."""
-    s = max(float(sigma), 1e-9)
-    return W_PARSED * float(bool(parsed_ok)) + W_ACCEPTED * min(max(float(accepted_frac), 0.0), 1.0) \
-        + W_D * sigmoid((float(d_model) - float(d_baseline)) / s)
+def _unit(x: float) -> float:
+    return min(max(float(x), 0.0), 1.0)
+
+
+def objective(format_valid: float, agreement: float, d_model: float, d_baseline: float,
+              sigma: float = DEFAULT_SIGMA, weights: dict | None = None) -> float:
+    """The scalar reward: w_format*format_valid + w_agreement*agreement + w_game*sigmoid((D_model - D_baseline)/sigma).
+    format_valid and agreement are clamped to [0, 1]; with weights summing to 1 the reward is in [0, 1]."""
+    w = {**DEFAULT_WEIGHTS, **(weights or {})}
+    return w["format"] * _unit(format_valid) + w["agreement"] * _unit(agreement) \
+        + w["game"] * game_term(d_model, d_baseline, sigma)
+
+
+def game_term(d_model: float, d_baseline: float, sigma: float = DEFAULT_SIGMA) -> float:
+    return sigmoid((float(d_model) - float(d_baseline)) / max(float(sigma), 1e-9))
+
+
+_AGREE: dict = {}
+
+
+def agreement(item: dict, native_calls: list[dict], reply_text: str = "") -> float | None:
+    """Intent-set F1 of the reply's valid calls vs the item's reference decision (halo_task/score.py, the same
+    function the offline eval uses); None when the item has no state / reference to compare with."""
+    if "state" not in item or "reference_intent" not in item:
+        return None
+    if "score" not in _AGREE:
+        import score as nb_score   # halo_task/score.py (stdlib)
+        _AGREE["score"] = nb_score
+        _AGREE["tools"] = nb_score.tools_by_name(json.loads((HERE.parent / "halo_task" / "tools.json").read_text()))
+    nb_score = _AGREE["score"]
+    msg = {"content": reply_text, "tool_calls": [{"function": c} for c in native_calls] or None}
+    return float(nb_score.score_item(item, msg, _AGREE["tools"])["agreement"])
 
 
 def split_reply(reply) -> dict:
@@ -72,7 +103,7 @@ def split_reply(reply) -> dict:
     way llama-server / backend_hf do it; other formats - <tool_call> JSON, fenced or bare JSON - stay in
     the text for the game's own parser), or an OpenAI-style message {"content", "tool_calls"}."""
     if isinstance(reply, dict):
-        calls = []
+        calls, bad = [], int(reply.get("unparsed_native", 0))
         for tc in reply.get("tool_calls") or []:
             fn = tc.get("function", tc)
             args = fn.get("arguments", {})
@@ -83,7 +114,9 @@ def split_reply(reply) -> dict:
                     args = None
             if isinstance(fn.get("name"), str) and isinstance(args, dict):
                 calls.append({"name": fn["name"], "arguments": args})
-        return {"reply": str(reply.get("content") or ""), "native_calls": calls, "bad": int(reply.get("unparsed_native", 0))}
+            else:
+                bad += 1
+        return {"reply": str(reply.get("content") or ""), "native_calls": calls, "bad": bad}
     text = str(reply or "")
     native = gemma4_calls.parse(text)
     if not native:
@@ -250,11 +283,12 @@ def resolve_match(item: dict, pool_dir: str | Path | None = None) -> str:
 
 
 class Scorer:
-    """score()/reward() for pool items, with the baseline D cached per (state, latency, horizon, ...)."""
+    """score()/reward() for pool items, with the baseline D cached per (state, latency, horizon, ...).
+    Concurrent callers asking for the same baseline wait for one request instead of each sending one."""
 
     def __init__(self, pool: BranchPool, pool_dir: str | Path | None = None, horizon: int = DEFAULT_HORIZON,
                  sigma: float = DEFAULT_SIGMA, takeover_ticks: int = DEFAULT_TAKEOVER, k: int = 1, salt: int = 0,
-                 baseline_same_latency: bool = True):
+                 baseline_same_latency: bool = True, weights: dict | None = None):
         self.pool = pool
         self.pool_dir = pool_dir
         self.horizon = horizon
@@ -263,7 +297,12 @@ class Scorer:
         self.k = k
         self.salt = salt
         self.baseline_same_latency = baseline_same_latency
+        self.weights = {**DEFAULT_WEIGHTS, **(weights or {})}
+        unknown = set(self.weights) - set(DEFAULT_WEIGHTS)
+        if unknown or any(v < 0 for v in self.weights.values()):
+            raise ValueError(f"weights take non-negative {sorted(DEFAULT_WEIGHTS)}, got {self.weights}")
         self._base: dict = {}
+        self._base_inflight: dict = {}
         self._base_lock = threading.Lock()
         self.last: dict = {}
 
@@ -277,19 +316,30 @@ class Scorer:
     def baseline(self, item: dict, latency_ticks: int = 0) -> dict:
         lat = int(latency_ticks) if self.baseline_same_latency else 0
         key = (item["id"], lat, self.horizon, self.takeover_ticks, self.k, self.salt)
-        with self._base_lock:
-            if key in self._base:
-                return self._base[key]
-        resp = self.pool.request(dict(self._req(item, lat), baseline=True))
-        if "error" in resp:
-            raise BranchError(resp["error"])
-        with self._base_lock:
-            self._base[key] = resp
-        return resp
+        while True:
+            with self._base_lock:
+                if key in self._base:
+                    return self._base[key]
+                ev = self._base_inflight.get(key)
+                if ev is None:
+                    ev = self._base_inflight[key] = threading.Event()
+                    break
+            ev.wait()   # another caller is fetching it; on its failure the loop retries the fetch here
+        try:
+            resp = self.pool.request(dict(self._req(item, lat), baseline=True))
+            if "error" in resp:
+                raise BranchError(resp["error"])
+            with self._base_lock:
+                self._base[key] = resp
+            return resp
+        finally:
+            with self._base_lock:
+                self._base_inflight.pop(key, None)
+            ev.set()
 
     def score(self, item: dict, reply_text, latency_ticks: int = 0) -> dict:
-        """Server response for the reply, plus "bad" (unparsable native calls) and "accepted_frac" over
-        all calls including unparsable ones."""
+        """Server response for the reply, plus "bad" (unparsable native calls), "accepted_frac" over all calls
+        including unparsable ones, and "agreement" (intent F1 vs the item's reference; None without one)."""
         sp = split_reply(reply_text)
         resp = self.pool.request(dict(self._req(item, latency_ticks), reply=sp["reply"], native_calls=sp["native_calls"]))
         if "error" in resp:
@@ -298,27 +348,37 @@ class Scorer:
         resp["bad"] = sp["bad"]
         if sp["bad"]:
             resp["accepted_frac"] = float(resp.get("accepted_frac", 0.0)) * n / (n + sp["bad"])
+        resp["agreement"] = agreement(item, sp["native_calls"], sp["reply"])
         return resp
 
-    def reward(self, item: dict, reply_text, latency_ticks: int = 0) -> float:
+    def evaluate(self, item: dict, reply_text, latency_ticks: int = 0) -> dict:
+        """{"reward", "format_valid", "agreement", "game", "D_model", "D_baseline", "model", "baseline"}; thread-safe."""
         m = self.score(item, reply_text, latency_ticks)
         b = self.baseline(item, latency_ticks)
-        r = objective(bool(m.get("parsed")), float(m.get("accepted_frac", 0.0)), float(m["D"]), float(b["D"]), self.sigma)
-        self.last = {"reward": r, "D_model": m["D"], "D_baseline": b["D"], "model": m, "baseline": b}
-        return r
+        parts = {"format_valid": float(bool(m.get("parsed"))) * _unit(m.get("accepted_frac", 0.0)),
+                 "agreement": float(m["agreement"] or 0.0),
+                 "game": game_term(m["D"], b["D"], self.sigma)}
+        r = objective(parts["format_valid"], parts["agreement"], m["D"], b["D"], self.sigma, self.weights)
+        return {"reward": r, **parts, "D_model": m["D"], "D_baseline": b["D"], "model": m, "baseline": b}
+
+    def reward(self, item: dict, reply_text, latency_ticks: int = 0) -> float:
+        self.last = self.evaluate(item, reply_text, latency_ticks)
+        return self.last["reward"]
 
 
 _default: dict = {}
 
 
-def score(item: dict, reply_text, latency_ticks: int = 0, **kw) -> dict:
-    """Module-level convenience over a lazily created single-process Scorer (kw go to Scorer)."""
+def _scorer(**kw) -> Scorer:
     if "scorer" not in _default:
         _default["scorer"] = Scorer(BranchPool(int(os.environ.get("NB_BRANCH_PROCS", "1"))), **kw)
-    return _default["scorer"].score(item, reply_text, latency_ticks)
+    return _default["scorer"]
+
+
+def score(item: dict, reply_text, latency_ticks: int = 0, **kw) -> dict:
+    """Module-level convenience over a lazily created single-process Scorer (kw go to Scorer)."""
+    return _scorer(**kw).score(item, reply_text, latency_ticks)
 
 
 def reward(item: dict, reply_text, latency_ticks: int = 0, **kw) -> float:
-    if "scorer" not in _default:
-        _default["scorer"] = Scorer(BranchPool(int(os.environ.get("NB_BRANCH_PROCS", "1"))), **kw)
-    return _default["scorer"].reward(item, reply_text, latency_ticks)
+    return _scorer(**kw).reward(item, reply_text, latency_ticks)

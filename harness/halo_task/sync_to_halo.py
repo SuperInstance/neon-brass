@@ -1,24 +1,48 @@
 #!/usr/bin/env python3
-"""Copy the dataset and eval code into the Halo submission folder (finetune.dataset_code / eval_command).
+"""Copy the dataset, eval and GRPO-environment code into the Halo submission folder.
 
     python3 harness/halo_task/sync_to_halo.py --dest ~/Documents/halo-private/competition/neon_brass
 
 Layout at the destination: the exporter (halo_export.py, halo_adapter.py, tool_schema.py, common.py,
-eval_split.json, template_parity.py) beside halo_task/ (items, score, eval, backends, tools.json).
+eval_split.json, template_parity.py) beside halo_task/ (items, score, eval, backends, tools.json), grpo_env/ (the
+branch client and service, stdlib) and game/ (the git-tracked files of the five folders the headless branch server
+needs: project.godot, ai/, runner/, sim/, data/; mirrored, so files deleted here are deleted there).
 Traces, datasets and checkpoints never go there: they live on HuggingFace.
 """
 from __future__ import annotations
 
 import argparse
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
 HARNESS = Path(__file__).resolve().parent.parent
+REPO = HARNESS.parent
 FILES = ["halo_export.py", "halo_adapter.py", "tool_schema.py", "common.py", "eval_split.json", "template_parity.py",
          "halo_task/items.py", "halo_task/score.py", "halo_task/eval.py", "halo_task/backend_hf.py",
-         "halo_task/backend_openai.py", "halo_task/gemma4_calls.py", "halo_task/tools.json"]
+         "halo_task/backend_openai.py", "halo_task/gemma4_calls.py", "halo_task/tools.json",
+         "grpo_env/branch_client.py", "grpo_env/branch_service.py"]
+GAME_PATHS = ["game/project.godot", "game/ai", "game/runner", "game/sim", "game/data"]
 MAX_BYTES = 10 * 1024 * 1024
+
+
+def game_files() -> list[str]:
+    """Git-tracked files under GAME_PATHS (no .godot/ cache, no untracked scratch)."""
+    out = subprocess.run(["git", "-C", str(REPO), "ls-files", "-z", "--", *GAME_PATHS], check=True,
+                         capture_output=True).stdout.decode()
+    return sorted(f for f in out.split("\0") if f)
+
+
+def copy(src: Path, dst: Path, rel: str, dry_run: bool) -> None:
+    if src.is_symlink():
+        raise SystemExit(f"{rel} is a symlink; the competition copy takes none")
+    if src.stat().st_size > MAX_BYTES:
+        raise SystemExit(f"{rel} is over 10 MB; the competition copy leaves such files out")
+    print(f"{src} -> {dst}")
+    if not dry_run:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
 
 
 def main(argv=None) -> int:
@@ -28,13 +52,14 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     dest = Path(a.dest).expanduser()
     for rel in FILES:
-        src = HARNESS / rel
-        if src.stat().st_size > MAX_BYTES:
-            raise SystemExit(f"{rel} is over 10 MB; the competition copy leaves such files out")
-        print(f"{src} -> {dest / rel}")
-        if not a.dry_run:
-            (dest / rel).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, dest / rel)
+        copy(HARNESS / rel, dest / rel, rel, a.dry_run)
+    game = game_files()
+    if not game:
+        raise SystemExit("no tracked game files found")
+    if not a.dry_run and (dest / "game").exists():
+        shutil.rmtree(dest / "game")   # mirror: a file deleted from the game is deleted from the copy
+    for rel in game:
+        copy(REPO / rel, dest / rel, rel, a.dry_run)
     return 0
 
 
