@@ -90,7 +90,8 @@ func run(t) -> bool:
 	t.eq(r.thinking, "Push now.", "anthropic thinking block")
 	t.eq(r.tool_calls, [{"name": "attack", "arguments": {"units": [30.0], "target": 88.0}}], "anthropic tool_use")
 	var areq: Dictionary = JSON.parse_string(m.requests.back().body)
-	t.check(areq.system == "sys" and areq.messages.size() == 1 and areq.tools[0].has("input_schema"), "anthropic request shape")
+	t.check(typeof(areq.system) == TYPE_ARRAY and areq.system[0].text == "sys" and areq.system[0].cache_control.type == "ephemeral" \
+		and areq.messages.size() == 1 and areq.tools[0].has("input_schema"), "anthropic request shape (system cached)")
 	t.eq(areq.thinking, {"type": "adaptive", "display": "summarized"}, "anthropic adaptive thinking")
 	t.check(m.requests.back().headers.contains("x-api-key: test-key-not-real"), "key from env var header")
 	var no_key = Anthropic.new({"base_url": m.url(), "api_key_env": "NB_DEFINITELY_UNSET_VAR"})

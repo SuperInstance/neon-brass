@@ -134,6 +134,7 @@ python3 harness/halo_export.py traces/overnight --out traces/exports/overnight_s
 - `--resume` skips matches whose trace already ends with `match_end`, so a crashed or stopped run picks up where it left off.
 - `manifest.json` / `stats.json` are rewritten after every match and merged with earlier runs of the same batch.
 - Each match's `players[]` summary has `errors`: LLM calls that failed (missing key, HTTP errors, refusals). A slot with a bad key shows up there, and in the traces as `raw.error`.
+- `python3 harness/cost_report.py traces/<batch>` totals API tokens (input, cache read/write, output incl. thinking) and dollars per match, per decision and per wall-clock hour. Run `harness/batches/cost_probe_claude.json` (one paid match) before an overnight Claude batch. The Anthropic client caches the system prompt + tools per request, so after the first call that prefix bills at the cache-read rate.
 - `halo_export.py` drops failed or timed-out LLM decisions by default (`metadata.failed`; `--keep-failed` keeps them), so a dead API key never becomes "do nothing" training data.
 
 Sample batches: `harness/batches/dev_smoke.json` (dev fakes, about 1 min), `bots.json`, `llm_vs_bot.json` (Ollama qwen2.5 7B against the scripted bot).

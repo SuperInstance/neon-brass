@@ -49,8 +49,13 @@ func chat(messages: Array, tools: Array, opts: Dictionary = {}) -> Dictionary:
 		return res
 	var t0 := Time.get_ticks_msec()
 	var conv := _convert(messages)
+	# Each decision is one call with the same tools + system prompt and a fresh user turn: mark the
+	# end of that shared prefix cacheable (reads cost ~5% of base input on current models).
+	var system: Variant = conv.system
+	if bool(extra.get("cache", true)) and String(conv.system) != "":
+		system = [{"type": "text", "text": conv.system, "cache_control": {"type": "ephemeral"}}]
 	var payload := {"model": model, "max_tokens": int(extra.get("max_tokens", 16000)),
-		"system": conv.system, "messages": conv.messages,
+		"system": system, "messages": conv.messages,
 		"thinking": {"type": "adaptive", "display": "summarized"},
 		"output_config": {"effort": String(extra.get("effort", "low"))}}
 	var headers := PackedStringArray(["x-api-key: " + api_key, "anthropic-version: " + API_VERSION])
@@ -99,5 +104,6 @@ func chat(messages: Array, tools: Array, opts: Dictionary = {}) -> Dictionary:
 		on_thinking.call(res.thinking)
 	var u: Dictionary = j.get("usage", {})
 	res.tokens = {"prompt": int(u.get("input_tokens", 0)), "completion": int(u.get("output_tokens", 0)),
-		"reasoning": estimate_tokens(res.thinking), "reasoning_estimated": true}
+		"reasoning": estimate_tokens(res.thinking), "reasoning_estimated": true,
+		"cache_read": int(u.get("cache_read_input_tokens", 0)), "cache_write": int(u.get("cache_creation_input_tokens", 0))}
 	return res
