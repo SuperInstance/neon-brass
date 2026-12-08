@@ -28,6 +28,11 @@ PRICES = {
     "claude-opus-5-5": (4.00, 20.00, 0.20, 5.00),
     "claude-haiku-5-5": (0.10, 0.50, 0.01, 0.125),
     "claude-fable-5-2": (8.00, 40.00, 0.20, 10.00),
+    # OpenRouter (its models API, 2026-12-08: same as Anthropic list prices). Decisions also record
+    # OpenRouter's own charge (tokens.cost_usd), reported as "billed".
+    "anthropic/claude-sonnet-5.5": (2.00, 10.00, 0.10, 2.50),
+    "anthropic/claude-opus-5.5": (4.00, 20.00, 0.20, 5.00),
+    "anthropic/claude-haiku-5.5": (0.10, 0.50, 0.01, 0.125),
     # Nebius Token Factory (third-party read of its public price list, 2026-11-16; no cache-write charge)
     "deepseek-ai/DeepSeek-V4.1-Flash-1017-fast": (0.60, 2.40, 0.012, 0.0),
     "deepseek-ai/DeepSeek-V4.1-Flash-1017": (0.30, 1.20, 0.006, 0.0),
@@ -63,6 +68,7 @@ def match_costs(path: Path) -> dict | None:
             a["output"] += tk.get("completion", 0)
             a["cache_read"] += tk.get("cache_read", 0)
             a["cache_write"] += tk.get("cache_write", 0)
+            a["billed"] += tk.get("cost_usd", 0.0)
             a["errors"] += 1 if (d.get("raw") or {}).get("error") else 0
     if start is None:
         return None
@@ -72,7 +78,9 @@ def match_costs(path: Path) -> dict | None:
         usd = None
         if pr:
             usd = (a["input"] * pr[0] + a["output"] * pr[1] + a["cache_read"] * pr[2] + a["cache_write"] * pr[3]) / 1e6
+        billed = a.pop("billed", 0.0)
         seats.append({"player": p, "model": model, **{k: int(v) for k, v in a.items()},
+                      "billed_usd": round(billed, 4) if billed else None,
                       "usd": None if usd is None else round(usd, 4),
                       "usd_per_decision": None if usd is None or not a["decisions"] else round(usd / a["decisions"], 5)})
     wall_s = (end or {}).get("wall_ms", 0) / 1000.0
@@ -102,7 +110,8 @@ def main(argv=None) -> int:
         for s in r["seats"]:
             print(f"   P{s['player']} {s['model']}: {s['decisions']} decisions, in {s['input']} + cache read {s['cache_read']}"
                   f" + cache write {s['cache_write']}, out {s['output']} tokens, errors {s['errors']}"
-                  f" -> ${s['usd'] if s['usd'] is not None else 0:.3f} (${s['usd_per_decision'] or 0:.4f}/decision)")
+                  f" -> ${s['usd'] if s['usd'] is not None else 0:.3f} (${s['usd_per_decision'] or 0:.4f}/decision)"
+                  + (f", billed ${s['billed_usd']:.3f}" if s.get("billed_usd") else ""))
     print(f"TOTAL {tot['matches']} matches, {tot['decisions']} decisions: ${tot['usd']:.3f}"
           f" (${tot['usd_per_match']:.3f}/match, ${tot['usd_per_decision']:.4f}/decision)")
     return 0

@@ -72,7 +72,7 @@ func list_models() -> Array:
 func chat(messages: Array, tools: Array, opts: Dictionary = {}) -> Dictionary:
 	var res := empty_result()
 	var t0 := Time.get_ticks_msec()
-	var payload := {"messages": messages, "stream": true,
+	var payload := {"messages": _cache_marked(messages), "stream": true,
 		"stream_options": {"include_usage": true},
 		"temperature": float(opts.get("temperature", extra.get("temperature", 0.4))),
 		"max_tokens": int(opts.get("max_tokens", extra.get("max_tokens", 1024)))}
@@ -193,10 +193,41 @@ func chat(messages: Array, tools: Array, opts: Dictionary = {}) -> Dictionary:
 		estimated = true
 	res.tokens = {"prompt": int(u.get("prompt_tokens", 0)), "completion": int(u.get("completion_tokens", 0)),
 		"reasoning": reasoning, "reasoning_estimated": estimated}
-	# prompt_tokens includes cached ones here; report them apart, as the Anthropic client does.
+	# prompt_tokens includes cache reads and writes here; report them apart, as the Anthropic client does.
 	var pdet: Variant = u.get("prompt_tokens_details", null)
-	if typeof(pdet) == TYPE_DICTIONARY and int(pdet.get("cached_tokens", 0) if pdet.get("cached_tokens") != null else 0) > 0:
-		res.tokens["cache_read"] = int(pdet.cached_tokens)
-		res.tokens.prompt = maxi(0, int(res.tokens.prompt) - int(pdet.cached_tokens))
+	if typeof(pdet) == TYPE_DICTIONARY:
+		for pair in [["cached_tokens", "cache_read"], ["cache_write_tokens", "cache_write"]]:
+			var n := int(pdet.get(pair[0])) if pdet.get(pair[0]) != null else 0
+			if n > 0:
+				res.tokens[pair[1]] = n
+				res.tokens.prompt = maxi(0, int(res.tokens.prompt) - n)
+	# OpenRouter bills each request and reports the charge.
+	if u.get("cost") != null:
+		res.tokens["cost_usd"] = float(u.cost)
 	res.native_tools = native_tools
 	return res
+
+
+## Whether to mark the system prompt as a cache breakpoint ("cache_control", Anthropic-style).
+## Config "cache": true/false; by default on for Claude models behind OpenRouter. Other hosts
+## cache prefixes automatically and may reject content-part arrays, so they stay untouched.
+func _cache_enabled() -> bool:
+	if extra.has("cache"):
+		return bool(extra.cache)
+	return base_url.contains("openrouter.ai") and model.begins_with("anthropic/")
+
+
+## The system prompt (plus the tools before it) is the same on every turn; the state message is not.
+## A breakpoint at the end of the system message caches that prefix (reads cost ~5% of input).
+func _cache_marked(messages: Array) -> Array:
+	if not _cache_enabled():
+		return messages
+	var out := messages.duplicate()
+	for i in out.size():
+		var m: Dictionary = out[i]
+		if String(m.get("role", "")) == "system" and typeof(m.get("content")) == TYPE_STRING and String(m.content) != "":
+			var mm := m.duplicate()
+			mm.content = [{"type": "text", "text": m.content, "cache_control": {"type": "ephemeral"}}]
+			out[i] = mm
+			break
+	return out

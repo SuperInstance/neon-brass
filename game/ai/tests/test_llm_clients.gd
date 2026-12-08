@@ -70,6 +70,23 @@ func run(t) -> bool:
 		"data: [DONE]\n\n"]}
 	var cr: Dictionary = await rc.chat(MSGS, [], {"max_ms": 5000})
 	t.eq([cr.tokens.prompt, cr.tokens.get("cache_read", -1)], [200, 800], "cached prompt tokens reported apart")
+	t.eq(typeof(rbody.messages[0].content), TYPE_STRING, "no cache marker by default on non-OpenRouter hosts")
+	# --- OpenRouter + Claude: system prompt marked as a cache breakpoint; cache writes and cost reported
+	m.routes["/v1/chat/completions"] = {"type": "text/event-stream", "chunks": [
+		_sse({"choices": [{"delta": {"content": "ok"}}]}),
+		_sse({"choices": [], "usage": {"prompt_tokens": 1000, "completion_tokens": 5, "cost": 0.0042,
+			"prompt_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 900}}}),
+		"data: [DONE]\n\n"]}
+	var orc = OpenAI.new({"backend": "remote_api", "base_url": m.url() + "/v1", "model": "anthropic/claude-sonnet-5.5"})
+	orc.base_url = "https://openrouter.ai/api/v1"
+	t.check(orc._cache_enabled(), "cache on by default for Claude via OpenRouter")
+	orc.base_url = m.url() + "/v1"
+	orc.extra["cache"] = true
+	var ocr: Dictionary = await orc.chat(MSGS, [], {"max_ms": 5000})
+	var obody: Dictionary = JSON.parse_string(m.requests.back().body)
+	t.eq(obody.messages[0].content, [{"type": "text", "text": MSGS[0].content, "cache_control": {"type": "ephemeral"}}], "system prompt carries cache_control")
+	t.eq(typeof(MSGS[0].content), TYPE_STRING, "caller's messages untouched")
+	t.eq([ocr.tokens.prompt, ocr.tokens.get("cache_write", -1), ocr.tokens.get("cost_usd", -1.0)], [100, 900, 0.0042], "cache writes and OpenRouter cost reported")
 
 	# --- OpenAI-compatible: server rejects tools -> tools_unsupported
 	m.routes["/v1/chat/completions"] = {"status": 400, "chunks": ["{\"error\": \"tools param requires --jinja flag\"}"]}
