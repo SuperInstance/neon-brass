@@ -33,7 +33,7 @@ func _ready() -> void:
 				"credits": _open_credits()
 				"settings": _open_settings()
 	AudioManager.music("menu")
-	AudioManager.ambience(["rain", "city"])
+	AudioManager.ambience(["city"])
 
 func _build_backdrop() -> void:
 	var map := SimFactory.backdrop_map()

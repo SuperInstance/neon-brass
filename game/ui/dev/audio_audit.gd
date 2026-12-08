@@ -9,7 +9,7 @@ extends SceneTree
 const EVENTS := ["shot", "hit", "death", "build_start", "build_done", "train_done", "gather", "deposit", "ability", "hq_destroyed", "alert"]
 const UNIT_TYPES := ["worker", "infantry", "tank", "hq", "barracks", "factory"]
 const PLAYLISTS := ["menu", "battle", "spectate", "victory", "defeat"]
-const AMBIENCE := ["rain", "city", "neon_buzz"]   # game_screen + main_menu
+const AMBIENCE := ["city"]   # game_screen + main_menu (rain / neon_buzz beds removed, #33)
 
 func _initialize() -> void:
 	var ids := {}

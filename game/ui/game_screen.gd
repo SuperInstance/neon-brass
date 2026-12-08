@@ -154,7 +154,7 @@ func _begin() -> void:
 	_refresh_view()
 	_update_selection_hud()
 	AudioManager.music("spectate" if spectate else "battle")
-	AudioManager.ambience(["rain", "city", "neon_buzz"])
+	AudioManager.ambience(["city"])   # rain + neon_buzz beds removed (#33): too loud, masked gameplay sfx
 	if not driver.replay_mode:
 		hud.alert("Match start — destroy the enemy HQ", Art.CYAN, 3.0)
 	if not spectate:
