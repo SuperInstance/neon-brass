@@ -28,6 +28,11 @@ var _recoil := 0.0
 var _team: Color
 var _flash := 0.0
 var _dim_mat: StandardMaterial3D
+var _lit := true                # building glow parts on (off while under construction / remembered)
+
+## Carried brass: an orange crate on top of the pack, energy ~1 so it reads as orange, not white.
+const CARRY_COL := Color(1.0, 0.45, 0.1)
+const CARRY_ENERGY := 1.15
 
 func setup(e: Dictionary, fac: String, fp: float) -> void:
 	id = int(e.id)
@@ -63,11 +68,18 @@ func update_from(e: Dictionary) -> void:
 	if kind == "unit":
 		_facing = float(e.get("facing", _facing))
 	if _carry:
-		_carry.visible = int(e.get("carrying", 0)) > 0
+		var c := int(e.get("carrying", 0))
+		_carry.visible = c > 0
+		if c > 0:
+			_carry.scale = Vector3.ONE * lerpf(0.7, 1.0, clampf(c / 10.0, 0.0, 1.0))
 	if kind == "building" and _scaffold:
 		var p := float(e.get("progress", 1.0))
 		_scaffold.visible = p < 1.0
 		_model_root.scale = Vector3(1, clampf(0.15 + 0.85 * p, 0.15, 1.0), 1)
+		var lit := p >= 0.9
+		if lit != _lit:
+			_lit = lit
+			_apply_glow()
 		var bp := _scaffold.get_node_or_null("buildplane")
 		if bp:
 			bp.position.y = 0.1 + height * clampf(0.15 + 0.85 * p, 0.15, 1.0)
@@ -91,9 +103,17 @@ func interpolate(alpha: float, delta: float, target_pos: Variant) -> void:
 		var st := str(data.get("state", "idle"))
 		if _body:
 			var bob := 0.0
-			if st == "moving" or st == "gathering":
+			var moving := _prev.distance_squared_to(_cur) > 0.0001
+			if moving and (st == "moving" or st == "gathering"):
 				bob = abs(sin(_t * (14.0 if type != "tank" else 6.0))) * (0.05 if type != "tank" else 0.02)
 			_body.position.y = bob
+			if type == "worker":
+				var nod := 0.0
+				if st == "building":
+					nod = sin(_t * 10.0) * 0.15           # hammering
+				elif st == "gathering" and not moving and int(data.get("carrying", 0)) == 0:
+					nod = sin(_t * 6.0) * 0.12            # mining
+				_body.rotation.z = nod
 		if _turret and target_pos is Vector3:
 			var d: Vector3 = target_pos - global_position
 			if d.length() > 0.1:
@@ -132,12 +152,17 @@ func set_last_known(v: bool) -> void:
 	if v == last_known:
 		return
 	last_known = v
-	# Darken remembered buildings by hiding glow children
+	_apply_glow()
+
+## Glow parts (trim, signs, lit doors, lights) show only on a finished, currently seen
+## building: remembered buildings and construction sites read as dark structure.
+func _apply_glow() -> void:
+	var on := _lit and not last_known
 	for c in _model_root.find_children("*", "MeshInstance3D", true, false):
 		if c.has_meta("glow"):
-			c.visible = not v
+			c.visible = on
 	for l in _model_root.find_children("*", "OmniLight3D", true, false):
-		l.visible = not v
+		l.visible = on
 
 # --------------------------------------------------------------- helpers
 ## Rough size of a part relative to the unit body: its AABB volume in _body space.
@@ -256,7 +281,7 @@ func _build_unit_sprite() -> bool:
 			footprint = 0.75
 	_team_base(footprint)
 	if type == "worker":
-		_carry = _sphere(_body, 0.09, Mats.glow(Art.AMBER, 1.8), Vector3(-0.18, 0.15, 0), true)
+		_carry = _box(_body, Vector3(0.2, 0.16, 0.2), Mats.glow(CARRY_COL, CARRY_ENERGY), Vector3(-0.18, 0.18, 0), true)
 	return true
 
 func _build_resource_sprite() -> bool:
@@ -278,7 +303,8 @@ func _build_resource_sprite() -> bool:
 
 # --------------------------------------------------------------- units
 ## Visual scale per unit type (sim radius is ~0.3 tiles; models are drawn ~2x for readability).
-const UNIT_SCALE := {"worker": 1.55, "infantry": 1.6, "tank": 1.4}
+## Workers are drawn smaller than soldiers so the two read apart at default zoom (#16).
+const UNIT_SCALE := {"worker": 1.35, "infantry": 1.75, "tank": 1.4}
 
 ## Procedural 3D units: distinct silhouettes (short worker with pack, tall rifleman, wide tank
 ## with a rotating turret), team-coloured fresnel outline + neon ground ring.
@@ -304,19 +330,20 @@ func _build_unit() -> void:
 				_sphere(_body, 0.12, cloth, Vector3(0.02, 0.54, 0))
 				_box(_body, Vector3(0.05, 0.05, 0.18), team_glow, Vector3(0.12, 0.55, 0), true)
 				_box(_body, Vector3(0.2, 0.28, 0.26), brass, Vector3(-0.19, 0.36, 0))           # pack
-				_cyl(_body, 0.05, 0.05, 0.2, Mats.glow(Art.LIME, 2.0), Vector3(-0.19, 0.6, 0), Vector3.ZERO, 8, true)
+				_cyl(_body, 0.03, 0.03, 0.12, team_glow, Vector3(-0.19, 0.44, 0.15), Vector3.ZERO, 8, true)  # team light, off the cargo spot
 				_box(_body, Vector3(0.3, 0.05, 0.05), brass, Vector3(0.2, 0.3, 0.12))            # wrench arm
 				_box(_body, Vector3(0.06, 0.1, 0.1), brass_d, Vector3(0.36, 0.3, 0.12))
 			else:
 				_box(_body, Vector3(0.36, 0.1, 0.08), dark, Vector3(0, 0.05, 0.12))             # treads
 				_box(_body, Vector3(0.36, 0.1, 0.08), dark, Vector3(0, 0.05, -0.12))
-				_box(_body, Vector3(0.3, 0.3, 0.3), brass_d, Vector3(0, 0.27, 0))
-				_box(_body, Vector3(0.2, 0.14, 0.22), brass, Vector3(0.02, 0.5, 0))
+				_box(_body, Vector3(0.3, 0.3, 0.3), brass, Vector3(0, 0.27, 0))                # torso: light brass reads on dark streets
+				_box(_body, Vector3(0.31, 0.05, 0.31), team_glow, Vector3(0, 0.33, 0), true)   # team chest band
+				_box(_body, Vector3(0.2, 0.14, 0.22), brass_d, Vector3(0.02, 0.5, 0))
 				_box(_body, Vector3(0.04, 0.05, 0.18), team_glow, Vector3(0.12, 0.51, 0), true)
 				_box(_body, Vector3(0.22, 0.16, 0.06), dark, Vector3(0.04, 0.22, 0.2))          # briefcase
 				_cyl(_body, 0.015, 0.015, 0.22, brass, Vector3(-0.06, 0.66, 0))
 				_sphere(_body, 0.035, acc, Vector3(-0.06, 0.78, 0), true)
-			_carry = _box(_body, Vector3(0.18, 0.14, 0.18), Mats.glow(Art.AMBER, 2.0), Vector3(-0.2, 0.6, 0), true)
+			_carry = _box(_body, Vector3(0.26, 0.2, 0.26), Mats.glow(CARRY_COL, CARRY_ENERGY), Vector3(-0.2, 0.72, 0), true)
 		"infantry":
 			height = 1.1
 			footprint = 0.75
@@ -549,17 +576,27 @@ func _build_building() -> void:
 	# construction scaffold (amber neon wireframe) — model rises with progress
 	_scaffold = Node3D.new()
 	add_child(_scaffold)
-	var wire := Mats.glow(Art.AMBER, 1.8)
+	# team-coloured corner posts (whose site), amber rails at energy ~1.2 so they don't bloom white
+	var wire := Mats.glow(Art.AMBER, 1.2)
+	var post := Mats.glow(_team, 1.4)
 	for cx in [-1, 1]:
 		for cz in [-1, 1]:
-			_box(_scaffold, Vector3(0.06, height, 0.06), wire, Vector3(cx * s * 0.47, height * 0.5, cz * s * 0.47), true)
+			_box(_scaffold, Vector3(0.08, height, 0.08), post, Vector3(cx * s * 0.47, height * 0.5, cz * s * 0.47), true)
 	for y in [height * 0.33, height * 0.66, height]:
 		_box(_scaffold, Vector3(s * 0.94, 0.04, 0.04), wire, Vector3(0, y, s * 0.47), true)
 		_box(_scaffold, Vector3(s * 0.94, 0.04, 0.04), wire, Vector3(0, y, -s * 0.47), true)
 		_box(_scaffold, Vector3(0.04, 0.04, s * 0.94), wire, Vector3(s * 0.47, y, 0), true)
 		_box(_scaffold, Vector3(0.04, 0.04, s * 0.94), wire, Vector3(-s * 0.47, y, 0), true)
-	var bp := _box(_scaffold, Vector3(s * 0.94, 0.03, s * 0.94), Mats.additive(Color(1.0, 0.6, 0.2, 0.35)), Vector3(0, 0.1, 0), true)
+	# build line: a thin frame at the current build height (a full plane washed the site white)
+	var bp := Node3D.new()
 	bp.name = "buildplane"
+	bp.position = Vector3(0, 0.1, 0)
+	_scaffold.add_child(bp)
+	var edge := Mats.glow(Art.AMBER, 1.3)
+	for sz in [1, -1]:
+		_box(bp, Vector3(s * 0.94, 0.05, 0.05), edge, Vector3(0, 0, sz * s * 0.47), true)
+		_box(bp, Vector3(0.05, 0.05, s * 0.94), edge, Vector3(sz * s * 0.47, 0, 0), true)
+	_box(bp, Vector3(s * 0.94, 0.02, s * 0.94), Mats.additive(Color(1.0, 0.6, 0.2, 0.08)), Vector3.ZERO, true)
 	_scaffold.visible = false
 
 func _sign(pos: Vector3, size: Vector2, mat: Material) -> void:

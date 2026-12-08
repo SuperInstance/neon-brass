@@ -8,6 +8,9 @@ const TOWER_SHADER := preload("res://render/shaders/tower.gdshader")
 const TOWER_FADE_SHADER := preload("res://render/shaders/tower_fade.gdshader")
 const CHUNK := 8
 
+## Every event that passed the fog / off-screen gate and was drawn (IntentOverlay floaters).
+signal event_played(ev: Dictionary, pos: Vector3, owner: int)
+
 var map: Dictionary
 var W := 64
 var H := 64
@@ -682,6 +685,7 @@ func play_events(events: Array, sim_speed: float = 1.0) -> void:
 		var col := Art.team_color(owner)
 		var pe := Perf.t0()
 		_play_event(ev, p, owner, col)
+		event_played.emit(ev, p, owner)
 		if Perf.enabled:
 			Perf.add("vfx." + str(ev.type), pe)
 
