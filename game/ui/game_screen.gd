@@ -42,6 +42,9 @@ var _cmd_sig := ""
 var _ended := false
 ## Spectate: auto-follow action camera (Director); C toggles, manual panning switches to free.
 var director: Director
+## #33 item 5: per-player goal chips, economy/intent overlay, match-start objective card.
+var goal_strip: GoalStrip
+var intent: IntentOverlay
 var auto_cam := false
 var show_cam_label := true     # MovieMode turns it off (it runs its own camera)
 ## Hotseat (#20): both players human on one screen. F4 passes the seat: the match pauses
@@ -83,8 +86,8 @@ func _fail(msg: String) -> void:
 	layer.add_child(pc)
 	var v := VBoxContainer.new()
 	pc.add_child(v)
-	v.add_child(UiTheme.neon_label("CAN'T START MATCH", 22, Color(1, 0.35, 0.35)))
-	var l := UiTheme.label(msg, 14, Art.TEXT)
+	v.add_child(UiTheme.neon_label("CAN'T START MATCH", UiTheme.FS_HEADING, Color(1, 0.35, 0.35)))
+	var l := UiTheme.label(msg, UiTheme.FS_BODY, Art.TEXT)
 	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	v.add_child(l)
 	v.add_child(UiTheme.button("Main menu", func(): exit_requested.emit(true)))
@@ -110,6 +113,13 @@ func _begin() -> void:
 	add_child(hud)
 	hud.build(world, spectate)
 	hud.action.connect(_on_hud_action)
+	intent = IntentOverlay.new()
+	hud.root.add_child(intent)
+	hud.root.move_child(intent, hud.overlay.get_index() + 1)
+	intent.setup(world, self)
+	goal_strip = GoalStrip.new()
+	hud.root.add_child(goal_strip)
+	hud.root.move_child(goal_strip, intent.get_index() + 1)
 	hud.minimap.jump.connect(_minimap_jump)
 	hud.minimap.right_clicked.connect(func(t): _right_click_tile(t))
 	world.cam.moved.connect(_on_manual_cam)
@@ -154,9 +164,11 @@ func _begin() -> void:
 	_refresh_view()
 	_update_selection_hud()
 	AudioManager.music("spectate" if spectate else "battle")
-	AudioManager.ambience(["rain", "city", "neon_buzz"])
+	AudioManager.ambience(["city"])   # rain + neon_buzz beds removed (#33): too loud, masked gameplay sfx
 	if not driver.replay_mode:
-		hud.alert("Match start — destroy the enemy HQ", Art.CYAN, 3.0)
+		var card := ObjectiveCard.new()
+		hud.root.add_child(card)
+		card.setup(hud, spectate)
 	if not spectate:
 		for p in ([0, 1] if hotseat else [local_player]):
 			_start_economy(p)
@@ -321,6 +333,7 @@ func _update_resources() -> void:
 		var c := Art.team_color(p).to_html(false)
 		parts.append("[color=#%s]P%d %s[/color]  [color=#ffc25a]◆ %d[/color] brass   [color=#9fe8ff]● %d/%d[/color]" % [c, p + 1, factions[p].capitalize(), int(r.get("brass", 0)), int(r.get("pop", 0)), int(r.get("pop_cap", 40))])
 	hud.set_resources_text("      ".join(parts))
+	goal_strip.refresh(self)
 	if spectate:
 		hud.set_vision_text(("" if not show_cam_label else ("cam: follow [C]   " if auto_cam else "cam: free [C]   ")) + "vision: " + ("all" if vision < 0 else "P%d" % (vision + 1)) + " [F2]")
 
@@ -352,9 +365,9 @@ func _update_selection_hud() -> void:
 		else:
 			info.hp = int(d.get("hp", 0))
 			info.max_hp = int(d.get("max_hp", 1))
-			lines.append("State: %s" % str(d.get("state", "idle")))
-			if int(d.get("carrying", 0)) > 0:
-				lines.append("Carrying %d brass" % int(d.carrying))
+			var dsc := intent.describe(v)
+			if str(dsc.text) != "":
+				lines.append(dsc)
 			if float(d.get("progress", 1.0)) < 1.0:
 				lines.append("Under construction: %d%%" % int(float(d.progress) * 100))
 		var bl := GameData.blurb(v.type)
@@ -368,7 +381,9 @@ func _update_selection_hud() -> void:
 			for item in q:
 				var ut := str(item.get("unit", "")) if item is Dictionary else str(item)
 				var e := {"label": GameData.display_name(ut, fac)}
-				if item is Dictionary and item.has("left_ticks"):
+				if qi.is_empty() and d.has("train_progress"):
+					e.frac = clampf(float(d.train_progress), 0.0, 1.0)
+				elif item is Dictionary and item.has("left_ticks"):
 					var tot := float(GameData.FALLBACK_UNITS.get(ut, {}).get("time", 300))
 					e.frac = clampf(1.0 - float(item.left_ticks) / tot, 0.0, 1.0)
 				qi.append(e)
@@ -389,6 +404,10 @@ func _update_selection_hud() -> void:
 		for t in counts:
 			gs.append({"type": t, "label": GameData.display_name(t, fac), "count": counts[t], "color": Art.team_color(owner).lightened(0.3)})
 		info.groups = gs
+	if info.is_empty() and spectate:
+		info = {"title": "Spectating", "subtitle": "nothing selected", "color": Art.TEXT_DIM, "lines": [
+			"Click any unit or building to see what it is doing.",
+			{"text": "C: follow the action   F2: switch vision   Tab: AI thinking   F1: how it works", "color": Art.TEXT_DIM}]}
 	hud.set_selection(info)
 	_update_command_card()
 
@@ -1031,13 +1050,13 @@ func pass_seat() -> void:
 	var t := UiTheme.neon_label("PLAYER %d · %s" % [nxt + 1, factions[nxt].to_upper()], 40, col)
 	t.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(t)
-	var l := UiTheme.label("Player %d, look away: the match is paused.\nPlayer %d, take the seat and press Enter or click below." % [local_player + 1, nxt + 1], 17, Art.TEXT)
+	var l := UiTheme.label("Player %d, look away: the match is paused.\nPlayer %d, take the seat and press Enter or click below." % [local_player + 1, nxt + 1], UiTheme.FS_BODY, Art.TEXT)
 	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(l)
 	var b := UiTheme.button("Take the seat ›", func(): _take_seat())
 	b.custom_minimum_size = Vector2(260, 52)
 	b.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	b.add_theme_font_size_override("font_size", 20)
+	b.add_theme_font_size_override("font_size", UiTheme.FS_MENU_BUTTON)
 	v.add_child(b)
 	_handover.set_meta("next", nxt)
 

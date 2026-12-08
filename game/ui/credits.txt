@@ -5,10 +5,16 @@ Graphics
   Particle Pack, Smoke Particles, UI Pack (Sci-Fi), Cursor Pack, Game Icons — CC0 1.0
   Particle Pack filter templates: Indigo Ray, Craig Nisbet, Zoltan Erdokovy, Heliagon,
   ThreeDee, Killst4r and Tim2501
+  ambientCG (ambientcg.com) — Asphalt 031, Concrete 034, Metal Plates 006
+  surface textures — CC0 1.0
+  Kenney (www.kenney.nl) — Space Kit, Mini Characters, City Kit (Commercial),
+  City Kit (Industrial) 3D models — CC0 1.0
 
 Fonts
   Orbitron — Matt McInerney & The Orbitron Project Authors — SIL Open Font License 1.1
   Audiowide — Brian J. Bonislawsky (Astigmatic) — SIL Open Font License 1.1
+  Chakra Petch — Cadson Demak & The Chakra Petch Project Authors — SIL Open Font License 1.1
+  JetBrains Mono — JetBrains & The JetBrains Mono Project Authors — SIL Open Font License 1.1
   Share Tech Mono — Carrois Type Design, Ralph du Carrois — SIL Open Font License 1.1
   Kenney Future — Kenney (www.kenney.nl) — CC0 1.0
 
@@ -40,7 +46,7 @@ Licences: CC0 1.0 https://creativecommons.org/publicdomain/zero/1.0/
           CC BY 3.0 https://creativecommons.org/licenses/by/3.0/
           CC BY 4.0 https://creativecommons.org/licenses/by/4.0/
           SIL OFL 1.1 https://openfontlicense.org
-Sources: kenney.nl, opengameart.org, github.com/google/fonts
+Sources: kenney.nl, opengameart.org, ambientcg.com, github.com/google/fonts
 Some audio was converted to Ogg Vorbis from MP3/FLAC/WAV sources; otherwise
 unmodified.
 

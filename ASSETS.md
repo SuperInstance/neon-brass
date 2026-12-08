@@ -16,10 +16,16 @@ Graphics
   Particle Pack, Smoke Particles, UI Pack (Sci-Fi), Cursor Pack, Game Icons — CC0 1.0
   Particle Pack filter templates: Indigo Ray, Craig Nisbet, Zoltan Erdokovy, Heliagon,
   ThreeDee, Killst4r and Tim2501
+  ambientCG (ambientcg.com) — Asphalt 031, Concrete 034, Metal Plates 006
+  surface textures — CC0 1.0
+  Kenney (www.kenney.nl) — Space Kit, Mini Characters, City Kit (Commercial),
+  City Kit (Industrial) 3D models — CC0 1.0
 
 Fonts
   Orbitron — Matt McInerney & The Orbitron Project Authors — SIL Open Font License 1.1
   Audiowide — Brian J. Bonislawsky (Astigmatic) — SIL Open Font License 1.1
+  Chakra Petch — Cadson Demak & The Chakra Petch Project Authors — SIL Open Font License 1.1
+  JetBrains Mono — JetBrains & The JetBrains Mono Project Authors — SIL Open Font License 1.1
   Share Tech Mono — Carrois Type Design, Ralph du Carrois — SIL Open Font License 1.1
   Kenney Future — Kenney (www.kenney.nl) — CC0 1.0
 
@@ -51,7 +57,7 @@ Licences: CC0 1.0 https://creativecommons.org/publicdomain/zero/1.0/
           CC BY 3.0 https://creativecommons.org/licenses/by/3.0/
           CC BY 4.0 https://creativecommons.org/licenses/by/4.0/
           SIL OFL 1.1 https://openfontlicense.org
-Sources: kenney.nl, opengameart.org, github.com/google/fonts
+Sources: kenney.nl, opengameart.org, ambientcg.com, github.com/google/fonts
 Some audio was converted to Ogg Vorbis from MP3/FLAC/WAV sources; otherwise
 unmodified.
 
@@ -78,10 +84,17 @@ Paths are relative to `game/assets/`. One row per pack directory; every file in 
 | `ui/kenney_ui_scifi/{grey,green,yellow,extra}/*.png` | https://kenney.nl/assets/ui-pack-sci-fi | Kenney Vleugels | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | optional | Panels, buttons, bars and crosshairs. Green = Hackers, yellow = Suits, grey = neutral. Blue and red dropped. |
 | `ui/kenney_cursors/*.png` (32) | https://kenney.nl/assets/cursor-pack | Kenney Vleugels | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | optional | Outline 32 px cursors: pointer, target, hand, build, gather, edge-scroll, busy, forbidden. |
 | `ui/kenney_game_icons/*.png` | https://kenney.nl/assets/game-icons | Kenney Vleugels | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | optional | White 1x icon set (menu, media, settings, warning). |
+| `terrain/ambientcg/{Asphalt031,Concrete034,MetalPlates006}_1K-JPG_*.jpg` (7) | https://ambientcg.com/view?id=Asphalt031 , https://ambientcg.com/view?id=Concrete034 , https://ambientcg.com/view?id=MetalPlates006 | Lennart Demes (ambientCG) | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | not required | 1K JPG maps, unmodified: Color + NormalGL for all three, Roughness for the asphalt. Sampled in world space by `render/shaders/ground.gdshader` (road, sidewalk) and `tower.gdshaderinc` (walls, roofs, Suits HQ glass). Imported VRAM-compressed with mipmaps; normal maps flagged as normal maps. `SOURCE.txt` holds URLs and licence (checked 2026-12-07). |
+| `models/kenney_space_kit/*.glb` (18) | https://kenney.nl/assets/space-kit | Kenney Vleugels (Kenney.nl) | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | "Space Kit by Kenney (kenney.nl), CC0" (optional) | Space Kit 2.0, GLB files unmodified. Faction buildings (hangars, glass dome, dishes, chimneys), hover-tank hulls + turrets, brass-node crystal rocks. Flat named materials (`metal`, `metalDark`, `dark`, `metalRed`); the game recolours them per faction and puts the team colour on `metalRed` at runtime (`render/models.gd`). `License.txt` is included. Checked 2026-12-07. |
+| `models/kenney_mini_characters/*.glb` (5) + `Textures/colormap.png` | https://kenney.nl/assets/mini-characters | Kenney Vleugels | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | optional | Mini Characters 2.0. Skinned characters with idle/walk/interact/shoot clips: workers (`character-worker`, `character-robot`), infantry (`character-raider`, `character-male-e`) and the blaster (`weapon-shooter`). Unmodified. `License.txt` is included. Checked 2026-12-07. |
+| `models/kenney_city_kit_commercial/*.glb` (35) + `Textures/colormap.png` | https://kenney.nl/assets/city-kit-commercial | Kenney Vleugels | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | optional | City Kit (Commercial) 2.1. City blocks (`building-a..n`), skyline (`building-skyscraper-a..e`, `low-detail-building-*`) and the Suits HQ tower. Drawn with our night shader (`render/kit/kit_night.gdshaderinc`), which samples the pack colormap. Unmodified. `License.txt` is included. Checked 2026-12-07. |
+| `models/kenney_city_kit_industrial/*.glb` (20) + `Textures/colormap.png` | https://kenney.nl/assets/city-kit-industrial | Kenney Vleugels | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | optional | City Kit (Industrial) 2.0. Larger city-block lots (`building-a..t`). Unmodified. `License.txt` is included. Checked 2026-12-07. |
 | `fonts/kenney_fonts/Kenney Future*.ttf` | https://kenney.nl/assets/ui-pack-sci-fi (bundled font) | Kenney Vleugels | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | optional | UI font that matches the panels. |
-| `fonts/orbitron/Orbitron-wght.ttf` | https://github.com/google/fonts/tree/main/ofl/orbitron (upstream https://github.com/theleagueof/orbitron) | Matt McInerney / The Orbitron Project Authors | SIL OFL 1.1 — https://openfontlicense.org | "Orbitron, Copyright 2018 The Orbitron Project Authors, SIL OFL 1.1" | Display font. A variable font (wght 400–900). The file was renamed from `Orbitron[wght].ttf`; the font data is unmodified. `OFL.txt` is included. |
+| `fonts/orbitron/Orbitron-wght.ttf` | https://github.com/google/fonts/tree/main/ofl/orbitron (upstream https://github.com/theleagueof/orbitron) | Matt McInerney / The Orbitron Project Authors | SIL OFL 1.1 — https://openfontlicense.org | "Orbitron, Copyright 2018 The Orbitron Project Authors, SIL OFL 1.1" | Display font (no longer the body font; see Chakra Petch). A variable font (wght 400–900). The file was renamed from `Orbitron[wght].ttf`; the font data is unmodified. `OFL.txt` is included. |
 | `fonts/audiowide/Audiowide-Regular.ttf` | https://github.com/google/fonts/tree/main/ofl/audiowide | Brian J. Bonislawsky DBA Astigmatic (AOETI) | SIL OFL 1.1 — https://openfontlicense.org | "Audiowide, Copyright (c) 2012 Astigmatic, SIL OFL 1.1" | Alternative display font for titles and the logo. `OFL.txt` is included. |
-| `fonts/sharetechmono/ShareTechMono-Regular.ttf` | https://github.com/google/fonts/tree/main/ofl/sharetechmono | Carrois Type Design, Ralph du Carrois | SIL OFL 1.1 — https://openfontlicense.org | "Share Tech Mono, Copyright (c) 2012 Carrois Type Design, SIL OFL 1.1" | Mono font for the thinking panel and logs. `OFL.txt` is included. |
+| `fonts/sharetechmono/ShareTechMono-Regular.ttf` | https://github.com/google/fonts/tree/main/ofl/sharetechmono | Carrois Type Design, Ralph du Carrois | SIL OFL 1.1 — https://openfontlicense.org | "Share Tech Mono, Copyright (c) 2012 Carrois Type Design, SIL OFL 1.1" | Former mono font (now `font.mono_alt`; JetBrains Mono replaced it). `OFL.txt` is included. |
+| `fonts/chakrapetch/ChakraPetch-{Medium,SemiBold}.ttf` | https://github.com/google/fonts/tree/main/ofl/chakrapetch (upstream https://github.com/m4rc1e/Chakra-Petch) | Cadson Demak / The Chakra Petch Project Authors | SIL OFL 1.1 — https://openfontlicense.org | "Chakra Petch, Copyright 2018 The Chakra Petch Project Authors, SIL OFL 1.1" | Body font for labels, buttons, HUD and tooltips (Medium 500; SemiBold 600 for emphasis). Unmodified files. `OFL.txt` is included. Checked 2026-12-07. |
+| `fonts/jetbrainsmono/JetBrainsMono-wght.ttf` | https://github.com/google/fonts/tree/main/ofl/jetbrainsmono (upstream https://github.com/JetBrains/JetBrainsMono) | JetBrains / The JetBrains Mono Project Authors | SIL OFL 1.1 — https://openfontlicense.org | "JetBrains Mono, Copyright 2020 The JetBrains Mono Project Authors, SIL OFL 1.1" | Mono font for credits, thinking panel and logs. A variable font (wght 100–800). The file was renamed from `JetBrainsMono[wght].ttf`; the font data is unmodified. `OFL.txt` is included. Checked 2026-12-07. |
 | `audio/sfx/kenney_scifi_sounds/*.ogg` | https://kenney.nl/assets/sci-fi-sounds | Kenney Vleugels | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | "Sci-fi Sounds by Kenney (kenney.nl), CC0" (optional) | Explosions, engines, metal impacts, thrusters (used as the steam placeholder), computer noise. A subset was kept. |
 | `audio/sfx/kenney_impact_sounds/*.ogg` | https://kenney.nl/assets/impact-sounds | Kenney Vleugels | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | optional | Construction (mining/metal), hits, footsteps. A subset was kept. |
 | `audio/sfx/kenney_interface_sounds/*.ogg` | https://kenney.nl/assets/interface-sounds | Kenney Vleugels | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | optional | UI confirm, error, select and glitch sounds. A subset was kept. |
@@ -124,5 +137,7 @@ The OGA folders hold a `SOURCE.txt` with the URL, author and licence, because si
 | Kenney Roguelike Modern City / RPG Urban Pack (CC0) | Downloaded and inspected. They are 16 px pixel art, a style mismatch with the vector Kenney packs, so not used. |
 | Kenney Top-down Tanks (original, CC0) | Superseded by Top-down Tanks Remastered. |
 | Kenney Tower Defense (top-down) (CC0) | Inspected. The grass/sand tiles don't fit the urban look; not needed. |
+| Quaternius Cyberpunk Game Kit / Sci-Fi Essentials Kit (CC0, https://quaternius.com) | Licence fine, but the downloads are Google Drive folders that refused automated download ("too many users have viewed or downloaded this file recently"). The Kenney kits above cover the same needs with a consistent style. |
+| Kenney Blocky Characters, Car Kit, Tower Defense Kit, Blaster Kit (CC0) | Downloaded and inspected for units/props; not needed once Mini Characters and Space Kit were chosen. |
 | Freesound.org | Not used. Full-quality downloads need an account/API key. Every gap was covered by CC0/CC-BY packs on OGA/Kenney instead. |
 | Kevin MacLeod / incompetech | Not needed (OGA CC0/CC-BY tracks cover menu and battle). Its pages also use "royalty-free" wording, which we avoid per policy even though the licence is CC-BY 4.0. |

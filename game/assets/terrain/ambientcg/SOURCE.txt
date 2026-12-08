@@ -1,0 +1,11 @@
+ambientCG surface textures (1K JPG maps), CC0 1.0 Universal
+https://creativecommons.org/publicdomain/zero/1.0/
+Licence checked on https://ambientcg.com/ and each material page on 2026-12-07.
+
+Asphalt031        https://ambientcg.com/view?id=Asphalt031        (Color, NormalGL, Roughness)
+Concrete034       https://ambientcg.com/view?id=Concrete034       (Color, NormalGL)
+MetalPlates006    https://ambientcg.com/view?id=MetalPlates006    (Color, NormalGL)
+
+Downloaded as <id>_1K-JPG.zip from https://ambientcg.com/get?file=<id>_1K-JPG.zip.
+Files are unmodified; the other maps in each zip (AO, displacement, metalness, .blend/.mtlx/.usdc/.tres)
+were not kept. Author: Lennart Demes (ambientCG). Attribution is not required.

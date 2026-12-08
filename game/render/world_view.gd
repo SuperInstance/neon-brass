@@ -5,7 +5,11 @@ extends Node3D
 
 const GROUND_SHADER := preload("res://render/shaders/ground.gdshader")
 const TOWER_SHADER := preload("res://render/shaders/tower.gdshader")
+const TOWER_FADE_SHADER := preload("res://render/shaders/tower_fade.gdshader")
 const CHUNK := 8
+
+## Every event that passed the fog / off-screen gate and was drawn (IntentOverlay floaters).
+signal event_played(ev: Dictionary, pos: Vector3, owner: int)
 
 var map: Dictionary
 var W := 64
@@ -30,6 +34,22 @@ var _rng := RandomNumberGenerator.new()
 var _vents: Array = []
 var fog_version := 0
 
+## Tower fade (#33): in-map city blocks that stand between the camera and a unit or building
+## turn see-through above their footprint. Each entry: {meshes: [MeshInstance3D], tank: Node3D
+## or null, box: AABB, faded: bool, hold: float}. _tower_at maps a blocked tile to its block.
+const FADE_MAX := 6           # blocks faded at once (overlapping transparent towers sort badly)
+const FADE_EVERY := 0.15      # seconds between occlusion checks
+const FADE_HOLD := 0.6        # a block stays faded this long after its last hit (no flicker)
+var fade_towers := true
+var _blocks: Array = []
+var _tower_at := {}           # Vector2i tile -> block index
+var _fade_mats := {}          # opaque tower material -> faded twin
+var _fade_t := 0.0
+var _max_tower_h := 0.0
+## ids of entities still hidden behind a tower that was not faded (cap) -> for OcclusionMarkers
+var tower_hidden := {}
+var _kit_ready := {}          # kit night materials already wired to this world's fog / fade
+
 func setup(p_map: Dictionary, p_factions: Array, p_local: int, p_fog: bool) -> void:
 	map = p_map
 	W = int(map.get("width", 64))
@@ -47,14 +67,18 @@ func setup(p_map: Dictionary, p_factions: Array, p_local: int, p_fog: bool) -> v
 	_build_city()
 	_build_props()
 	_build_rain()
+	set_rain(bool(Settings.get_value("render", "rain", true)))   # Settings > Rain (#33)
 	vfx = Vfx.new()
 	add_child(vfx)
 	cam = CameraRig.new()
 	cam.bounds = Rect2(0, 0, W, H)
 	add_child(cam)
 	vfx.shake.connect(func(a): cam.add_shake(a))
+	OcclusionMarkers.attach(self)
 	for m in Mats.fog_materials:
 		_register_fog(m)
+	if not OS.get_cmdline_user_args().has("--no-prewarm"):
+		_warm_step = 0
 
 func _register_fog(m: ShaderMaterial) -> void:
 	m.set_shader_parameter("fog_tex", _fog_tex)
@@ -101,12 +125,16 @@ func _build_environment() -> void:
 	env.set_glow_level(3, 0.6)
 	env.set_glow_level(4, 0.3)
 	env.fog_enabled = true
-	env.fog_light_color = Color(0.08, 0.06, 0.16)
-	env.fog_density = 0.0045
+	# compat adds its fog colour un-linearised; on Metal the same look needs the sRGB-encoded
+	# value (fog then lifts the far city into purple instead of crushing it to black, #25)
+	env.fog_light_color = Color(0.313, 0.272, 0.437) if Mats.rd else Color(0.08, 0.06, 0.16)
+	env.fog_density = 0.0026   # camera sits CameraRig.DIST_K further out than the old lens
 	env.fog_sky_affect = 0.0
 	env.adjustment_enabled = true
 	env.adjustment_contrast = 1.08
 	env.adjustment_saturation = 1.0
+	if Mats.rd:
+		env.adjustment_color_correction = compat_curve()
 	_env = WorldEnvironment.new()
 	_env.environment = env
 	add_child(_env)
@@ -115,8 +143,111 @@ func _build_environment() -> void:
 	moon.light_energy = 0.85
 	moon.rotation = Vector3(deg_to_rad(-55), deg_to_rad(30), 0)
 	moon.shadow_enabled = true
-	moon.directional_shadow_max_distance = 60.0
+	moon.directional_shadow_max_distance = 110.0
+	# the steeper, longer-throw camera sees one narrow depth band: two cascades cover it and
+	# save ~200 shadow draws per frame over four (#33)
+	moon.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
 	add_child(moon)
+
+## Renderer look match (#25). The game's look was tuned on gl_compatibility, whose 3D output
+## measures as the mobile/forward renderers' output with an sRGB -> linear curve applied
+## (darker mids, deeper blacks, more saturated neon; per-pixel error 0.23 -> 0.03 once the
+## curve is applied; same on native GL and ANGLE). On Metal/Vulkan this 1D colour-correction
+## LUT puts that curve back, so every light, emission and shader value tuned on compat keeps
+## its meaning. Float texels so the darks don't band.
+static var _curve: ImageTexture
+
+static func compat_curve() -> ImageTexture:
+	if _curve == null:
+		var img := Image.create(256, 1, false, Image.FORMAT_RGBAF)
+		for i in 256:
+			var x := i / 255.0
+			var y := x / 12.92 if x <= 0.04045 else pow((x + 0.055) / 1.055, 2.4)
+			img.set_pixel(i, 0, Color(y, y, y, 1.0))
+		_curve = ImageTexture.create_from_image(img)
+	return _curve
+
+# ------------------------------------------------------------------ pre-warm
+## First-use hitches (#25): a material's shader and pipelines are built the first time it is
+## drawn, which stalled the first fights 60-140 ms (cold shader cache, both renderers). On the
+## first frame after setup every effect and every unit / building look (both factions, built,
+## under construction, remembered) is spawned 8 units under the street below the camera, so
+## it is drawn but depth-hidden; WARM_FRAMES later it is all freed. --no-prewarm skips it (A/B).
+const WARM_FRAMES := 3
+const WARM_DEPTH := -8.0
+var _warm_step := -1
+var _warm_nodes: Array = []
+
+func _prewarm() -> void:
+	if _warm_step == 0:
+		_prewarm_spawn()
+	elif _warm_step >= WARM_FRAMES:
+		for n in _warm_nodes:
+			if is_instance_valid(n):
+				n.queue_free()
+		_warm_nodes.clear()
+		_warm_step = -1
+		return
+	_warm_step += 1
+
+func _prewarm_spawn() -> void:
+	var f := cam.focus_tile()
+	var at := Vector3(f.x, WARM_DEPTH, f.y)
+	var shake := cam._shake
+	var before := {}
+	for c in vfx.get_children():
+		before[c] = true
+	for i in 2:
+		var c := Art.team_color(i)
+		var p := at + Vector3(i * 3.0, 0, 0)
+		vfx.bolt(p, p + Vector3(3, 0, 0), c, "laser")
+		vfx.bolt(p, p + Vector3(3, 0, 0), Art.LIME, "tesla")
+		vfx.bolt(p, p + Vector3(3, 0, 0), Art.AMBER, "shell")
+		vfx.muzzle(p, c, 0.5)
+		vfx.impact(p, c, 0.4)
+		vfx.sparks(p, c, 3, 1.5)
+		vfx.pulse(p, c, 1.0, 0.5)
+		vfx.arc(p, p + Vector3(2, 0, 0), Art.LIME)
+		vfx.click_marker(p, c)
+		for ut in ["infantry", "tank", "hq"]:
+			vfx.death(p, ut, c)
+	vfx.explosion(at, 4.0, Art.team_color(0))
+	vfx.steam_burst(at, 4)
+	vfx.steam_puff(at)
+	vfx.scorch(at, 1.0)
+	vfx.smoke(at, 1.0)
+	for c in vfx.get_children():
+		if not before.has(c):
+			_warm_nodes.append(c)
+	cam._shake = shake
+	# every entity look (ASSETS models included), plus the faded-tower twins
+	var types := {}
+	for kind in ["unit", "building"]:
+		var d = JSON.parse_string(FileAccess.get_file_as_string("res://data/%ss.json" % kind))
+		types[kind] = (d as Dictionary).keys().filter(func(k): return not str(k).begins_with("_")) if d is Dictionary else []
+	var n := 0
+	for owner in factions.size():
+		for kind in types:
+			for t in types[kind]:
+				for progress in ([1.0, 0.5] if kind == "building" else [1.0]):
+					n += 1
+					var e := {"id": -100000 - n, "kind": kind, "type": t, "owner": owner, "x": at.x + (n % 8) * 3.0,
+						"y": at.z + (n / 8) * 3.0, "hp": 100, "progress": progress, "carrying": 5}
+					var v := EntityVisual.new()
+					add_child(v)
+					v.setup(e, str(factions[owner]), float(GameData.footprint(t)) if kind == "building" else 1.0)
+					v.position.y = WARM_DEPTH
+					if kind == "building" and owner == 1 and progress >= 1.0:
+						v.set_last_known(true)
+					_warm_nodes.append(v)
+	var box := BoxMesh.new()
+	for m in _fade_mats.values():
+		var mi := MeshInstance3D.new()
+		mi.mesh = box
+		mi.material_override = m
+		mi.position = at
+		add_child(mi)
+		_warm_nodes.append(mi)
 
 # ------------------------------------------------------------------ ground
 func _tile(x: int, y: int) -> String:
@@ -147,6 +278,7 @@ func _build_ground() -> void:
 	var mat := ShaderMaterial.new()
 	mat.shader = GROUND_SHADER
 	mat.set_shader_parameter("map_tex", mtex)
+	Mats.ground_textures(mat)
 	_register_fog(mat)
 	# chunked so each chunk gets its own nearby lights (gl_compatibility per-object light limit)
 	var pm := PlaneMesh.new()
@@ -167,8 +299,19 @@ func _build_ground() -> void:
 	ap.size = Vector2(W + 80, H + 80)
 	apron.mesh = ap
 	apron.position = Vector3(W * 0.5, -0.02, H * 0.5)
-	apron.material_override = Mats.matte(Color(0.012, 0.013, 0.02), 0.9)
+	apron.material_override = Mats.matte(Color(0.012, 0.013, 0.02), 0.9) if not Mats.rd else _rd_apron()
 	add_child(apron)
+
+## gl_compatibility lights the near-black apron to a flat navy (the moon does it there; the
+## same material is black on Metal). Keep that backdrop on the RD renderers with an unshaded
+## colour picked to match the compat frames (#25).
+func _rd_apron() -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.albedo_color = APRON_RD
+	return m
+
+const APRON_RD := Color(0.19, 0.165, 0.35)
 
 # ------------------------------------------------------------------ city
 func _components() -> Array:
@@ -197,6 +340,7 @@ func _tower_mat(seed: float, fog: bool) -> ShaderMaterial:
 	m.shader = TOWER_SHADER
 	m.set_shader_parameter("seed", seed)
 	m.set_shader_parameter("window_density", 0.3 + _rng.randf() * 0.2)
+	Mats.tower_textures(m)
 	if fog:
 		_register_fog(m)
 	else:
@@ -206,11 +350,14 @@ func _tower_mat(seed: float, fog: bool) -> ShaderMaterial:
 func _build_city() -> void:
 	var box := BoxMesh.new()
 	box.size = Vector3.ONE
+	var kit := _city_kit()   # CC0 City Kit buildings (#16); {} -> procedural box towers
 	var mats := [_tower_mat(1.0, true), _tower_mat(2.0, true), _tower_mat(3.0, true)]
 	var neon_cols := [Art.CYAN, Art.MAGENTA, Art.AMBER, Art.VIOLET, Art.LIME]
 	var light_budget := 14
 	for comp in _components():
-		var h := _rng.randf_range(2.5, 7.5)
+		# render-only height (blocked tiles come from the map); drawn 2.5..4.5 so blocks hide less
+		# of the street behind them. Same _rng call as before, so the layout is unchanged.
+		var h := 2.5 + (_rng.randf_range(2.5, 7.5) - 2.5) * 0.4
 		var mn := Vector2i(9999, 9999)
 		var mx := Vector2i(-1, -1)
 		for p in comp:
@@ -218,11 +365,24 @@ func _build_city() -> void:
 			mx = Vector2i(maxi(mx.x, p.x), maxi(mx.y, p.y))
 		var rect_full: bool = comp.size() == (mx.x - mn.x + 1) * (mx.y - mn.y + 1)
 		var mat: ShaderMaterial = mats[_rng.randi() % mats.size()]
-		if rect_full:
-			_tower(box, mat, Vector3(mn.x, 0, mn.y), Vector3(mx.x - mn.x + 1, h, mx.y - mn.y + 1))
+		var blk := {"meshes": [], "tank": null, "box": AABB(Vector3(mn.x, 0, mn.y), Vector3(mx.x - mn.x + 1, h, mx.y - mn.y + 1)), "faded": false, "hold": 0.0}
+		if not kit.is_empty():
+			# kit buildings: own seeded RNG, so the shared _rng sequence (signs, lights, skyline)
+			# and the block layout stay exactly as before
+			var top := _kit_block(kit, blk, comp, mn, mx, rect_full, h)
+			var bb: AABB = blk.box
+			bb.size.y = top
+			blk.box = bb
+			_max_tower_h = maxf(_max_tower_h, top)
+		elif rect_full:
+			blk.meshes.append(_tower(box, mat, Vector3(mn.x, 0, mn.y), Vector3(mx.x - mn.x + 1, h, mx.y - mn.y + 1)))
 		else:
 			for p in comp:
-				_tower(box, mat, Vector3(p.x, 0, p.y), Vector3(1, h, 1))
+				blk.meshes.append(_tower(box, mat, Vector3(p.x, 0, p.y), Vector3(1, h, 1)))
+		for p in comp:
+			_tower_at[p] = _blocks.size()
+		_blocks.append(blk)
+		_max_tower_h = maxf(_max_tower_h, h)
 		# neon sign on the street-facing side + brass roof tank / pipes
 		var cx := (mn.x + mx.x + 1) * 0.5
 		var cz := (mn.y + mx.y + 1) * 0.5
@@ -260,7 +420,7 @@ func _build_city() -> void:
 			var out := (pos - Vector3(cx, pos.y, cz)).normalized()
 			l.position = pos + out * 0.8 - Vector3(0, sign_h * 0.6, 0)
 			add_child(l)
-		if _rng.randf() < 0.6:
+		if _rng.randf() < 0.6 and kit.is_empty():   # kit roofs carry their own clutter
 			var tank := MeshInstance3D.new()
 			var cm := CylinderMesh.new()
 			cm.top_radius = 0.3
@@ -270,6 +430,7 @@ func _build_city() -> void:
 			tank.material_override = Mats.metal(Art.BRASS_DARK, 0.5, 0.8)
 			tank.position = Vector3(cx, h + 0.35, cz)
 			add_child(tank)
+			blk.tank = tank
 	# skyline ring outside the playable map (no fog, dimmer)
 	var sky_mat := _tower_mat(9.0, false)
 	sky_mat.set_shader_parameter("window_density", 0.22)
@@ -280,13 +441,18 @@ func _build_city() -> void:
 		var w := _rng.randf_range(2.0, 5.0)
 		var d := _rng.randf_range(2.0, 5.0)
 		var h := _rng.randf_range(4.0, 16.0)
+		if side != 0:
+			# only the north (far) ring is backdrop; south/west/east sit in or near the frame,
+			# so keep them low (2..5). Same _rng call as before.
+			h = 2.0 + (h - 4.0) * 0.25
 		var p := Vector3.ZERO
 		match side:
 			0: p = Vector3(t * (W + 16) - 8, 0, -depth - d)
 			1: p = Vector3(t * (W + 16) - 8, 0, H + depth)
 			2: p = Vector3(-depth - w, 0, t * (H + 16) - 8)
 			3: p = Vector3(W + depth, 0, t * (H + 16) - 8)
-		_tower(box, sky_mat, p, Vector3(w, h, d))
+		if kit.is_empty() or not _kit_skyline(kit, i, side, p, Vector3(w, h, d)):
+			_tower(box, sky_mat, p, Vector3(w, h, d))
 		if _rng.randf() < 0.35:
 			var s := MeshInstance3D.new()
 			var sm := BoxMesh.new()
@@ -295,14 +461,195 @@ func _build_city() -> void:
 			s.material_override = Mats.neon(neon_cols[_rng.randi() % neon_cols.size()], 2.0, 0.0, 0.0, false)
 			s.position = p + Vector3(w * 0.5, h * _rng.randf_range(0.5, 1.0), d * 0.5)
 			add_child(s)
+	for m in mats:
+		var f: ShaderMaterial = m.duplicate()
+		f.shader = TOWER_FADE_SHADER
+		_register_fog(f)
+		_fade_mats[m] = f
 
-func _tower(box: BoxMesh, mat: Material, corner: Vector3, size: Vector3) -> void:
+# ------------------------------------------------------------------ city kit (#16)
+## Model pools from art_manifest.json ("model.city.*"); {} when the pack is missing.
+func _city_kit() -> Dictionary:
+	if not Models.enabled:
+		return {}
+	var k := {"mid": Art.paths("model.city.mid"), "ind": Art.paths("model.city.industrial"),
+		"tower": Art.paths("model.city.tower"), "low": Art.paths("model.city.low")}
+	for pool in k.values():
+		if (pool as Array).is_empty():
+			return {}
+	return k
+
+## Lot sizes along one block side: 3s and 2s (a 1-wide block stays 1).
+func _lots(n: int) -> Array:
+	var out: Array = []
+	var left := n
+	while left > 0:
+		var take := 3 if left >= 5 or left == 3 else mini(2, left)
+		out.append(take)
+		left -= take
+	return out
+
+## Fill a map block with kit buildings, one per lot (per tile for irregular blocks), heights
+## near the procedural height `h`. Adds the meshes to the block (tower fade); returns the top.
+func _kit_block(kit: Dictionary, blk: Dictionary, comp: Array, mn: Vector2i, mx: Vector2i, rect_full: bool, h: float) -> float:
+	var lrng := RandomNumberGenerator.new()
+	lrng.seed = hash(mn) ^ 0x6b1d
+	var lots: Array = []
+	if rect_full:
+		var zx := mn.x
+		for wx in _lots(mx.x - mn.x + 1):
+			var zz := mn.y
+			for wz in _lots(mx.y - mn.y + 1):
+				lots.append(Rect2i(zx, zz, wx, wz))
+				zz += wz
+			zx += wx
+	else:
+		for p in comp:
+			lots.append(Rect2i(p, Vector2i.ONE))
+	var top := 0.0
+	for lot in lots:
+		var small: bool = lot.size.x <= 2 and lot.size.y <= 2
+		var pool: Array = kit.mid if small or lrng.randf() < 0.5 else kit.ind
+		var path: String = pool[lrng.randi() % pool.size()]
+		var mi := _kit_mesh(path, Vector3(lot.position.x, 0, lot.position.y), Vector3(lot.size.x, h * lrng.randf_range(0.85, 1.15), lot.size.y), lrng.randi() % 4, float(1 + lrng.randi() % 3), true, 0.97)
+		if mi:
+			blk.meshes.append(mi)
+			top = maxf(top, _kit_top(mi))
+	return maxf(top, 1.0)
+
+func _kit_top(mi: MeshInstance3D) -> float:
+	return (mi.transform * mi.get_aabb()).end.y
+
+## Skyline backdrop: a skyscraper (tall north ring) or low-detail block stretched to the box.
+func _kit_skyline(kit: Dictionary, i: int, side: int, corner: Vector3, size: Vector3) -> bool:
+	var lrng := RandomNumberGenerator.new()
+	lrng.seed = i * 7919 + 17
+	var pool: Array = kit.tower if side == 0 and size.y > 7.0 else kit.low
+	var mi := _kit_mesh(pool[lrng.randi() % pool.size()], corner, size, lrng.randi() % 4, 9.0, false, 1.0, true)
+	return mi != null
+
+## One kit building filling `size` (x, z: footprint; y: target height) at `corner`. In-map
+## lots keep the model's proportions within limits; the skyline stretches to the box.
+func _kit_mesh(path: String, corner: Vector3, size: Vector3, quarter: int, seed: float, fog: bool, fill: float, stretch := false) -> MeshInstance3D:
+	var md := Models.mesh_of(path)
+	if md.is_empty():
+		return null
+	var mesh: Mesh = md[0]
+	var b: AABB = md[2]
+	var odd := quarter % 2 == 1
+	var bx := b.size.z if odd else b.size.x
+	var bz := b.size.x if odd else b.size.z
+	var sx := size.x * fill / maxf(bx, 0.01)
+	var sz := size.z * fill / maxf(bz, 0.01)
+	var sy := size.y / maxf(b.size.y, 0.01)
+	if not stretch:
+		var avg := (sx + sz) * 0.5
+		sy = clampf(sy, avg * 0.7, avg * 1.5)
+	var bc := b.get_center()
+	var mi := MeshInstance3D.new()
+	mi.mesh = mesh
+	var centre := corner + Vector3(size.x * 0.5, 0, size.z * 0.5)
+	mi.transform = Transform3D(Basis.from_scale(Vector3(sx, sy, sz)) * Basis(Vector3.UP, quarter * PI * 0.5), centre) \
+		* Transform3D(Basis.IDENTITY, -Vector3(bc.x, b.position.y, bc.z)) * (md[1] as Transform3D)
+	mi.material_override = _kit_mat(mesh.surface_get_material(0), seed, fog)
+	add_child(mi)
+	return mi
+
+## Night material per (pack colormap, window seed); in-map ones are fog aware and get a
+## see-through twin for the tower fade, the skyline ones are dimmer and fog free.
+func _kit_mat(src: Material, seed: float, fog: bool) -> ShaderMaterial:
+	var m := Models.kit_material(src, seed)
+	if not _kit_ready.has(m):
+		_kit_ready[m] = true
+		if fog:
+			_register_fog(m)
+			var f := Models.kit_material(src, seed, Color(0, 0, 0, 0), true)
+			_register_fog(f)
+			_fade_mats[m] = f
+		else:
+			m.set_shader_parameter("fog_enabled", 0.0)
+			m.set_shader_parameter("window_density", 0.3)
+			m.set_shader_parameter("wall_k", 0.45)
+	return m
+
+func _tower(box: BoxMesh, mat: Material, corner: Vector3, size: Vector3) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
 	mi.mesh = box
 	mi.material_override = mat
 	mi.scale = size
 	mi.position = corner + Vector3(size.x * 0.5, size.y * 0.5, size.z * 0.5)
 	add_child(mi)
+	return mi
+
+## Fade the blocks that hide units/buildings from the camera (#33). For each entity, walk the
+## ground track of its sight line toward the camera until the line is above every tower, and
+## test only the blocks on those tiles. The FADE_MAX blocks hiding the most entities fade;
+## entities still hidden go to `tower_hidden` (drawn as markers by OcclusionMarkers).
+func _update_tower_fade(dt: float) -> void:
+	if cam == null or _blocks.is_empty():
+		return
+	var from := cam.camera.global_position
+	var view := _view_rect(1.0)   # off-screen entities must not use up the fade budget
+	var hits := {}            # block index -> number of entities it hides
+	var hidden_by := {}       # entity id -> [block indices]
+	for id in visuals:
+		var v: EntityVisual = visuals[id]
+		if v.last_known or (v.kind != "unit" and v.kind != "building"):
+			continue
+		if not view.has_point(Vector2(v.global_position.x, v.global_position.z)):
+			continue
+		var to := v.global_position + Vector3(0, minf(0.4, v.height * 0.5), 0)
+		var flat := Vector2(from.x - to.x, from.z - to.z)
+		var run := flat.length()
+		if run < 0.01:
+			continue
+		var rise := (from.y - to.y) / run          # height gained per tile toward the camera
+		var reach := minf(run, (_max_tower_h + 0.2 - to.y) / maxf(rise, 0.05))
+		var dir := flat / run
+		var seen := {}
+		var s := 0.3
+		while s <= reach + 0.5:
+			var q := Vector2(to.x, to.z) + dir * s
+			var bi: Variant = _tower_at.get(Vector2i(floori(q.x), floori(q.y)))
+			if bi != null and not seen.has(bi):
+				seen[bi] = true
+				var b: Dictionary = _blocks[bi]
+				if (b.box as AABB).grow(0.1).intersects_segment(from, to) != null:
+					hits[bi] = int(hits.get(bi, 0)) + 1
+					if not hidden_by.has(id):
+						hidden_by[id] = []
+					hidden_by[id].append(bi)
+			s += 0.5
+	var order := hits.keys()
+	order.sort_custom(func(a, b): return hits[a] > hits[b])
+	var want := {}
+	if fade_towers:
+		for i in mini(order.size(), FADE_MAX):
+			want[order[i]] = true
+	for bi in _blocks.size():
+		var b: Dictionary = _blocks[bi]
+		if want.has(bi):
+			b.hold = FADE_HOLD
+		else:
+			b.hold = maxf(0.0, float(b.hold) - dt)
+		var on: bool = float(b.hold) > 0.0
+		if on != bool(b.faded):
+			b.faded = on
+			for mi in b.meshes:
+				var m: Material = (mi as MeshInstance3D).material_override
+				if on:
+					mi.set_meta("opaque_mat", m)
+					mi.material_override = _fade_mats.get(m, m)
+				else:
+					mi.material_override = mi.get_meta("opaque_mat", m)
+			if b.tank:
+				(b.tank as Node3D).visible = not on
+	tower_hidden.clear()
+	for id in hidden_by:
+		for bi in hidden_by[id]:
+			if not bool(_blocks[bi].faded):
+				tower_hidden[id] = true
+				break
 
 # ------------------------------------------------------------------ props
 func _build_props() -> void:
@@ -407,7 +754,7 @@ func _build_props() -> void:
 
 func _build_rain() -> void:
 	_rain = CPUParticles3D.new()
-	_rain.amount = 900
+	_rain.amount = 250   # 900 streaks read as noise over the units (#33)
 	_rain.lifetime = 0.9
 	_rain.preprocess = 1.0
 	var q := QuadMesh.new()
@@ -417,7 +764,7 @@ func _build_rain() -> void:
 	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	m.albedo_color = Color(0.55, 0.65, 0.9, 0.28)
+	m.albedo_color = Mats.col(Color(0.55, 0.65, 0.9, 0.28))
 	m.billboard_mode = BaseMaterial3D.BILLBOARD_FIXED_Y
 	_rain.material_override = m
 	_rain.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
@@ -442,10 +789,18 @@ func _process(delta: float) -> void:
 	Perf.add("world_interp", pt)
 
 func _process_inner(delta: float) -> void:
+	if _warm_step >= 0:
+		_prewarm()
 	if cam and _rain:
 		_rain.global_position = cam.global_position + Vector3(0, 12, 2)
 	if cam:
 		vfx.focus = cam.global_position
+	_fade_t += delta
+	if _fade_t >= FADE_EVERY:
+		var ft := Perf.t0()
+		_update_tower_fade(_fade_t)
+		_fade_t = 0.0
+		Perf.add("tower_fade", ft)
 	_puff_t += delta
 	if _puff_t > 0.18:
 		_puff_t = 0.0
@@ -565,6 +920,7 @@ func play_events(events: Array, sim_speed: float = 1.0) -> void:
 		var col := Art.team_color(owner)
 		var pe := Perf.t0()
 		_play_event(ev, p, owner, col)
+		event_played.emit(ev, p, owner)
 		if Perf.enabled:
 			Perf.add("vfx." + str(ev.type), pe)
 
@@ -729,7 +1085,7 @@ func show_ghost(type: String, tile: Vector2i, valid: bool, faction: String) -> v
 		_ghost.add_child(pad)
 	_ghost.visible = true
 	_ghost.position = Vector3(tile.x, 0, tile.y)
-	_ghost_mat.albedo_color = Color(0.2, 1.0, 0.45, 0.35) if valid else Color(1.0, 0.15, 0.2, 0.4)
+	_ghost_mat.albedo_color = Mats.col(Color(0.2, 1.0, 0.45, 0.35) if valid else Color(1.0, 0.15, 0.2, 0.4))
 
 func hide_ghost() -> void:
 	if _ghost:

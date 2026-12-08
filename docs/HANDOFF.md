@@ -5,7 +5,7 @@
 - Closed `status:done` issues describe what each lane delivered and how to verify it. Open issues are the backlog. Blockers: label `status:blocked` and say why in a comment.
 - When you start an issue, add `status:in-progress` and comment. When you finish, comment with the commit/branch and the command that proves it, then close it. New findings become new issues.
 
-**Read first:** README.md (brief), docs/spec.md (interfaces, binding), then docs/sim.md, docs/ai.md, docs/harness.md, docs/halo.md, docs/video.md, docs/assets.md.
+**Read first:** README.md (brief), docs/spec.md (interfaces, binding), then docs/sim.md, docs/ai.md, docs/harness.md, docs/halo.md, docs/video.md, docs/assets.md, docs/rendering.md (renderer, look match rules for new 3D content, perf tooling).
 
 **Branches:** work lands on `akshay-rakheja/lead` (integration). Lane branches `akshay-rakheja/nb-*` were merged into it. `main` is not updated until Akshay or the lead opens a PR.
 

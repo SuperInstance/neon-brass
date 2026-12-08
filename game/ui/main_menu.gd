@@ -33,7 +33,7 @@ func _ready() -> void:
 				"credits": _open_credits()
 				"settings": _open_settings()
 	AudioManager.music("menu")
-	AudioManager.ambience(["rain", "city"])
+	AudioManager.ambience(["city"])
 
 func _build_backdrop() -> void:
 	var map := SimFactory.backdrop_map()
@@ -62,14 +62,15 @@ func _clear_page() -> void:
 func _build_main() -> void:
 	_clear_page()
 	var grad := Gradient.new()
-	grad.set_color(0, Color(0.0, 0.0, 0.03, 0.85))
-	grad.set_color(1, Color(0.0, 0.0, 0.03, 0.0))
+	# dark behind the title, tagline and buttons; fades out past them (tagline contrast, #33)
+	grad.offsets = PackedFloat32Array([0.0, 0.6, 1.0])
+	grad.colors = PackedColorArray([Color(0.0, 0.0, 0.03, 0.9), Color(0.0, 0.0, 0.03, 0.72), Color(0.0, 0.0, 0.03, 0.0)])
 	var gt := GradientTexture2D.new()
 	gt.gradient = grad
 	var tr := TextureRect.new()
 	tr.texture = gt
 	tr.set_anchors_preset(Control.PRESET_LEFT_WIDE)
-	tr.offset_right = 760
+	tr.offset_right = 980
 	tr.stretch_mode = TextureRect.STRETCH_SCALE
 	tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_pages.add_child(tr)
@@ -80,9 +81,14 @@ func _build_main() -> void:
 	_pages.add_child(v)
 	var title := UiTheme.neon_label("NEON BRASS", 78, Art.MAGENTA)
 	v.add_child(title)
-	var sub := UiTheme.neon_label("HACKERS  vs  CORPORATE SUITS", 22, Art.CYAN)
+	var sub := UiTheme.neon_label("HACKERS  vs  CORPORATE SUITS", UiTheme.FS_SUBTITLE, Art.CYAN)
 	v.add_child(sub)
-	v.add_child(UiTheme.label("A steam-and-neon real-time strategy duel. Humans and AIs share one action space.", 14, Art.TEXT_DIM))
+	var tag := UiTheme.label("A steam-and-neon real-time strategy duel. Humans and AIs share one action space.", UiTheme.FS_TAGLINE, Art.TEXT)
+	tag.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	tag.custom_minimum_size = Vector2(560, 0)
+	tag.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.85))
+	tag.add_theme_constant_override("outline_size", 4)
+	v.add_child(tag)
 	var spacer := Control.new()
 	spacer.custom_minimum_size = Vector2(0, 24)
 	v.add_child(spacer)
@@ -95,20 +101,22 @@ func _build_main() -> void:
 		["Quit", func(): quit.emit(), ""],
 	]:
 		var b := UiTheme.button(item[0], item[1], item[2])
-		b.custom_minimum_size = Vector2(320, 46)
-		b.add_theme_font_size_override("font_size", 19)
+		b.custom_minimum_size = Vector2(340, 52)
+		b.add_theme_font_size_override("font_size", UiTheme.FS_MENU_BUTTON)
 		b.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 		v.add_child(b)
-	var ver := UiTheme.label("v0.1 · Godot %s" % Engine.get_version_info().string, 11, Art.TEXT_DIM)
+	var ver := UiTheme.label("v0.1 · Godot %s" % Engine.get_version_info().string, UiTheme.FS_SMALL, Art.TEXT_DIM)
 	ver.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
 	ver.offset_left = -360
-	ver.offset_top = -28
+	ver.offset_top = -32
+	ver.offset_right = -16
 	ver.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_pages.add_child(ver)
 
 func _back_button() -> Button:
 	var b := UiTheme.button("‹ Back", func(): _build_main())
-	b.custom_minimum_size = Vector2(120, 38)
+	b.custom_minimum_size = Vector2(130, 42)
+	b.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	return b
 
 func _open_setup(spectate: bool) -> void:
@@ -134,8 +142,8 @@ func _open_credits() -> void:
 	v.add_child(UiTheme.neon_label("CREDITS", 34, Art.CYAN))
 	var txt := RichTextLabel.new()
 	txt.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	txt.add_theme_font_size_override("normal_font_size", 14)
-	var mono := Art.font("font.mono")
+	txt.add_theme_font_size_override("normal_font_size", UiTheme.FS_MONO)
+	var mono := UiTheme.mono_font()
 	if mono:
 		txt.add_theme_font_override("normal_font", mono)
 	txt.text = Credits.text()
@@ -147,27 +155,28 @@ func _open_settings() -> void:
 	_clear_page()
 	var p := PanelContainer.new()
 	p.add_theme_stylebox_override("panel", UiTheme.panel(Art.CYAN.darkened(0.4)))
+	# sized by its content (grows both ways from the centre)
+	p.custom_minimum_size = Vector2(580, 0)
 	p.set_anchors_preset(Control.PRESET_CENTER)
-	p.offset_left = -260
-	p.offset_right = 260
-	p.offset_top = -200
-	p.offset_bottom = 200
+	p.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	p.grow_vertical = Control.GROW_DIRECTION_BOTH
 	_pages.add_child(p)
 	var v := VBoxContainer.new()
-	v.add_theme_constant_override("separation", 10)
+	v.add_theme_constant_override("separation", 12)
 	p.add_child(v)
 	v.add_child(UiTheme.neon_label("SETTINGS", 30, Art.CYAN))
 	for bus in ["Master", "Music", "SFX", "Ambience"]:
 		var h := HBoxContainer.new()
-		var l := UiTheme.label(bus, 15)
-		l.custom_minimum_size = Vector2(120, 0)
+		var l := UiTheme.label(bus, UiTheme.FS_BODY)
+		l.custom_minimum_size = Vector2(130, 0)
 		h.add_child(l)
 		var sl := HSlider.new()
 		sl.min_value = 0.0
 		sl.max_value = 1.0
 		sl.step = 0.05
 		sl.value = AudioManager.get_volume(bus)
-		sl.custom_minimum_size = Vector2(300, 24)
+		sl.custom_minimum_size = Vector2(320, 28)
+		sl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		sl.value_changed.connect(func(val): AudioManager.set_volume(bus, val); Settings.save_value("audio", bus, val))
 		h.add_child(sl)
 		v.add_child(h)
@@ -181,4 +190,5 @@ func _open_settings() -> void:
 	rain.button_pressed = Settings.get_value("render", "rain", true)
 	rain.toggled.connect(func(on): Settings.save_value("render", "rain", on); (_backdrop as WorldView).set_rain(on))
 	v.add_child(rain)
+	v.add_child(Settings.render_scale_row())
 	v.add_child(_back_button())

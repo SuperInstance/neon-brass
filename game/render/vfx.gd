@@ -23,6 +23,8 @@ const MAX_SCORCH := 24
 var _scorches: Array = []
 var _spark_mat: StandardMaterial3D
 var _ramps := {}   # Color -> Gradient (spark colour ramps are shared)
+var _pulse_mesh: TorusMesh
+var _pulse_mats := {}   # colour html -> material (pulse)
 
 func _ready() -> void:
 	_quad = QuadMesh.new()
@@ -37,10 +39,12 @@ func _ready() -> void:
 	_spark_mat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
 	_spark_mat.albedo_texture = Mats.soft_dot_texture()
 	# Load effect art up front: the first unit death used to stall ~80 ms loading flipbooks (#18).
+	# (Mats.tex: compat-equivalent colour copies on Metal, built here too, #25)
 	for id in ["vfx.fireball", "vfx.flash", "vfx.explosion", "vfx.debris", "vfx.steam"]:
-		Art.frame_textures(id)
+		Mats.texs(Art.frame_textures(id))
 	for id in ["vfx.debris", "vfx.fire", "vfx.muzzle_flash_soft", "vfx.smoke_soft", "vfx.scorch"]:
-		Art.textures(id)
+		Mats.texs(Art.textures(id))
+		Mats.tex(Art.texture(id))
 
 ## 1.0 when few effects are alive, falling to 0.25 at FX_HARD.
 func load_scale() -> float:
@@ -80,7 +84,7 @@ func _billboard(parent: Node3D, color: Color, size: float) -> MeshInstance3D:
 	m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	m.albedo_texture = Mats.soft_dot_texture()
-	m.albedo_color = color
+	m.albedo_color = Mats.col(color)
 	m.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
 	m.billboard_keep_scale = true
 	m.disable_receive_shadows = true
@@ -145,7 +149,7 @@ func bolt(a: Vector3, b: Vector3, color: Color, style: String = "laser") -> void
 func muzzle(pos: Vector3, color: Color, size: float = 0.5) -> void:
 	var f := _fx(pos, 0.1)
 	var b := _billboard(f, color.lerp(Color.WHITE, 0.2), size * 1.3)
-	var tex := Art.texture("vfx.muzzle_flash_soft")
+	var tex := Mats.tex(Art.texture("vfx.muzzle_flash_soft"))
 	var sp: Sprite3D = null
 	if tex:
 		sp = Sprite3D.new()
@@ -209,7 +213,7 @@ func sparks(pos: Vector3, color: Color, amount: int, vel: float) -> void:
 
 ## Billboard flipbook from ASSETS frames (e.g. vfx.fireball); no-op if absent.
 func flipbook(id: String, pos: Vector3, size: float, life: float, additive := true, tint := Color.WHITE) -> void:
-	var frames := Art.frame_textures(id)
+	var frames := Mats.texs(Art.frame_textures(id))
 	if frames.is_empty() or saturated():
 		return
 	var f := _fx(pos, life)
@@ -230,9 +234,9 @@ func flipbook(id: String, pos: Vector3, size: float, life: float, additive := tr
 func ground_flipbook(id: String, pos: Vector3, size: float, life: float) -> void:
 	if saturated():
 		return
-	var frames := Art.frame_textures(id)
+	var frames := Mats.texs(Art.frame_textures(id))
 	if frames.is_empty():
-		var t := Art.texture(id)
+		var t := Mats.tex(Art.texture(id))
 		if t == null:
 			return
 		frames = [t]
@@ -268,7 +272,7 @@ func death(pos: Vector3, unit_type: String, team: Color) -> void:
 
 ## Flickering fire billboard (vfx.fire) with a light, then smoke.
 func burn(pos: Vector3, size: float, life: float) -> void:
-	var tex := Art.texture("vfx.fire")
+	var tex := Mats.tex(Art.texture("vfx.fire"))
 	var f := _fx(pos + Vector3(0, 0.35 * size, 0), life)
 	var sp: Sprite3D = null
 	if tex:
@@ -294,7 +298,7 @@ func burn(pos: Vector3, size: float, life: float) -> void:
 func steam_puff(pos: Vector3, size: float = 0.9) -> void:
 	if get_child_count() >= FX_SOFT:
 		return
-	var frames := Art.frame_textures("vfx.steam")
+	var frames := Mats.texs(Art.frame_textures("vfx.steam"))
 	var f := _fx(pos, 1.6)
 	var sp := Sprite3D.new()
 	sp.texture = frames[0] if not frames.is_empty() else Mats.soft_dot_texture()
@@ -314,7 +318,7 @@ func steam_puff(pos: Vector3, size: float = 0.9) -> void:
 
 ## Burn mark left on the street; fades slowly.
 func scorch(pos: Vector3, size: float) -> void:
-	var texs := Art.textures("vfx.scorch")
+	var texs := Mats.texs(Art.textures("vfx.scorch"))
 	if texs.is_empty():
 		return
 	_scorches = _scorches.filter(func(n): return is_instance_valid(n))
@@ -353,7 +357,7 @@ func explosion(pos: Vector3, size: float = 1.0, tint: Color = Color(1.0, 0.55, 0
 	rm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	rm.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 	rm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	rm.albedo_color = Color(tint.r, tint.g, tint.b, 1.0)
+	rm.albedo_color = Mats.col(Color(tint.r, tint.g, tint.b, 1.0))
 	ring.material_override = rm
 	ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	f.add_child(ring)
@@ -363,7 +367,7 @@ func explosion(pos: Vector3, size: float = 1.0, tint: Color = Color(1.0, 0.55, 0
 		fire.scale = Vector3.ONE * size * (0.8 + e * 2.0)
 		core.scale = Vector3.ONE * size * (0.5 + e) * (1.0 - k)
 		neon.scale = Vector3.ONE * size * (1.0 + e * 2.6)
-		(fire.material_override as StandardMaterial3D).albedo_color = Color(1.0, lerpf(0.75, 0.25, k), lerpf(0.35, 0.05, k), 1.0 - k)
+		(fire.material_override as StandardMaterial3D).albedo_color = Mats.col(Color(1.0, lerpf(0.75, 0.25, k), lerpf(0.35, 0.05, k), 1.0 - k))
 		(core.material_override as StandardMaterial3D).albedo_color.a = 1.0 - k
 		(neon.material_override as StandardMaterial3D).albedo_color.a = 0.6 * (1.0 - k)
 		var rs := 0.2 + e * 1.8 * size
@@ -398,7 +402,7 @@ func smoke(pos: Vector3, size: float = 1.0) -> void:
 	m.vertex_color_use_as_albedo = true
 	m.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
 	m.albedo_texture = Mats.soft_dot_texture()
-	var smoke_tex := Art.texture("vfx.smoke_soft")
+	var smoke_tex := Mats.tex(Art.texture("vfx.smoke_soft"))
 	if smoke_tex:
 		m.albedo_texture = smoke_tex
 	p.material_override = m
@@ -426,25 +430,32 @@ func smoke(pos: Vector3, size: float = 1.0) -> void:
 
 # ------------------------------------------------------------------ feedback
 func pulse(pos: Vector3, color: Color, radius: float = 1.0, life: float = 0.5) -> void:
+	# Shared torus + one material per colour; fade via GeometryInstance3D.transparency.
+	# Building a new mesh + material per call caused 80 ms frame spikes once every HQ
+	# delivery pulsed (#33 item 5).
+	if _pulse_mesh == null:
+		_pulse_mesh = TorusMesh.new()
+		_pulse_mesh.inner_radius = 0.92
+		_pulse_mesh.outer_radius = 1.0
+		_pulse_mesh.rings = 32
+		_pulse_mesh.ring_segments = 4
+	var key := color.to_html()
+	if not _pulse_mats.has(key):
+		var rm := StandardMaterial3D.new()
+		rm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		rm.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		rm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		rm.albedo_color = Mats.col(color)
+		_pulse_mats[key] = rm
 	var f := _fx(pos + Vector3(0, 0.06, 0), life)
 	var ring := MeshInstance3D.new()
-	var tm := TorusMesh.new()
-	tm.inner_radius = 0.92
-	tm.outer_radius = 1.0
-	tm.rings = 32
-	tm.ring_segments = 4
-	ring.mesh = tm
-	var rm := StandardMaterial3D.new()
-	rm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	rm.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	rm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	rm.albedo_color = color
-	ring.material_override = rm
+	ring.mesh = _pulse_mesh
+	ring.material_override = _pulse_mats[key]
 	ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	f.add_child(ring)
 	f.on_update = func(_n: Fx, k: float, _d: float) -> void:
 		ring.scale = Vector3(1, 0.3, 1) * radius * (0.3 + k * 0.9)
-		rm.albedo_color.a = 1.0 - k
+		ring.transparency = k
 
 ## Command acknowledgement marker on the ground (move/attack/rally)
 func click_marker(pos: Vector3, color: Color) -> void:
