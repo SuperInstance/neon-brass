@@ -223,8 +223,10 @@ func handle(req: Dictionary) -> Dictionary:
 		if k == 0:
 			first = {"score": sc, "info": r.branch_info, "forced": forced, "end_tick": int(r.sim.tick)}
 	var d_h := {}
+	var d_hk := {}
 	for hz in hs:
 		d_h[str(hz)] = _mean(dh[hz])
+		d_hk[str(hz)] = dh[hz]
 	var info: Dictionary = first.info
 	var parse: Dictionary = info.get("parse", {})
 	var rec: Dictionary = info.get("rec", {})
@@ -249,7 +251,7 @@ func handle(req: Dictionary) -> Dictionary:
 	for d in ds:
 		var_sum += (d - mean) * (d - mean)
 	out.merge({
-		"D": mean, "D_k": ds, "D_h": d_h, "horizon": h, "D_std": sqrt(var_sum / ds.size()) if ds.size() > 1 else 0.0,
+		"D": mean, "D_k": ds, "D_h": d_h, "D_hk": d_hk, "horizon": h, "D_std": sqrt(var_sum / ds.size()) if ds.size() > 1 else 0.0,
 		"D_parts": first.score.parts, "winner": first.score.winner, "end_tick": first.end_tick,
 		"parsed": bool(parse.get("parsed", false)), "n_calls": n_calls,
 		"accepted": accepted, "rejected": rejected, "dropped": int(parse.get("dropped", 0)),
