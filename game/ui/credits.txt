@@ -9,6 +9,8 @@ Graphics
 Fonts
   Orbitron — Matt McInerney & The Orbitron Project Authors — SIL Open Font License 1.1
   Audiowide — Brian J. Bonislawsky (Astigmatic) — SIL Open Font License 1.1
+  Chakra Petch — Cadson Demak & The Chakra Petch Project Authors — SIL Open Font License 1.1
+  JetBrains Mono — JetBrains & The JetBrains Mono Project Authors — SIL Open Font License 1.1
   Share Tech Mono — Carrois Type Design, Ralph du Carrois — SIL Open Font License 1.1
   Kenney Future — Kenney (www.kenney.nl) — CC0 1.0
 

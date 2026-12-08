@@ -224,9 +224,12 @@
     "ui.icon.unit.infantry": {"path": "res://assets/units/kenney_scifi_rts/scifiUnit_38.png", "tint_hint": "faction"},
     "ui.icon.unit.tank": {"path": "res://assets/units/kenney_scifi_rts/scifiUnit_44.png", "tint_hint": "faction"},
     "ui.icon.resource.brass": {"path": "res://assets/props/kenney_scifi_rts/scifiEnvironment_02.png", "tint_hint": "none"},
-    "font.display": {"path": "res://assets/fonts/orbitron/Orbitron-wght.ttf", "note": "Variable font (weight 400-900); use FontVariation with variation_opentype {wght: 700} for titles."},
+    "font.display": {"path": "res://assets/fonts/orbitron/Orbitron-wght.ttf", "variable": true, "default_weight": 700, "note": "Variable font (weight 400-900); use FontVariation with variation_opentype {wght: 700} for titles."},
     "font.display_alt": {"path": "res://assets/fonts/audiowide/Audiowide-Regular.ttf", "note": "Rounder neon-sign look; logo/title alternative."},
-    "font.mono": {"path": "res://assets/fonts/sharetechmono/ShareTechMono-Regular.ttf", "note": "Thinking panel, logs, numbers."},
+    "font.body": {"path": "res://assets/fonts/chakrapetch/ChakraPetch-Medium.ttf", "note": "Body text: labels, buttons, HUD, tooltips (#33). Squared techy look with an unambiguous A/Q/0/."},
+    "font.body_bold": {"path": "res://assets/fonts/chakrapetch/ChakraPetch-SemiBold.ttf", "note": "Emphasis: hotkeys, resource numbers, small neon labels."},
+    "font.mono": {"path": "res://assets/fonts/jetbrainsmono/JetBrainsMono-wght.ttf", "variable": true, "default_weight": 500, "note": "Variable font (wght 100-800). Thinking panel, logs, credits, numbers."},
+    "font.mono_alt": {"path": "res://assets/fonts/sharetechmono/ShareTechMono-Regular.ttf", "note": "Former mono face; kept for optional retro use."},
     "font.ui": {"path": "res://assets/fonts/kenney_fonts/Kenney Future.ttf", "note": "Matches the Kenney UI pack."},
     "font.ui_narrow": {"path": "res://assets/fonts/kenney_fonts/Kenney Future Narrow.ttf"}
   }
