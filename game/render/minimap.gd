@@ -83,6 +83,11 @@ func _draw_inner() -> void:
 			var half := s * v.footprint * 0.5
 			draw_rect(Rect2(p - half, half * 2.0), col.darkened(0.5) if v.last_known else col)
 			draw_rect(Rect2(p - half, half * 2.0), Color(1, 1, 1, 0.5), false, 1.0)
+		elif v.type == "worker":
+			# workers: small faded squares, so army movements stand out from the mining shuffle
+			var c2 := col.lightened(0.5) if v.selected else col
+			c2.a = 1.0 if v.selected else 0.6
+			draw_rect(Rect2(p - Vector2(1.5, 1.5), Vector2(3, 3)), c2)
 		else:
 			var rad := maxf(2.0, s.x * (1.0 if v.type == "tank" else 0.7))
 			draw_circle(p, rad + 0.8, Color(0, 0, 0, 0.7))
