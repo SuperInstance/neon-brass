@@ -98,7 +98,7 @@ func setup(p_map: Dictionary, p_factions: Array, p_local: int, p_fog: bool) -> v
 		# compositor effect: one compute pass after the scene pass (cheap on mobile)
 		_ink_fx = LookInkEffect.new()
 		_ink_fx.ink = 0.9 if Look.on("ink") else 0.0
-		_ink_fx.mist = 0.5 if Look.on("mist") else 0.0
+		_ink_fx.mist = 0.4 if Look.on("mist") else 0.0
 		_ink_fx.map_size = Vector2(W, H)
 		_ink_fx.fog_enabled = fog_enabled
 		_ink_fx.light_tex = lightmap.texture
@@ -132,7 +132,10 @@ func _apply_look() -> void:
 			hs[p.y * W + p.x] = (_blocks[_tower_at[p]].box as AABB).size.y
 		lightmap.heights = hs
 		_moon.shadow_enabled = false
+		var t0 := Time.get_ticks_msec()
 		lightmap.bake()
+		if OS.get_cmdline_user_args().has("--look-timing"):
+			print("lightmap bake ms: ", Time.get_ticks_msec() - t0)
 	else:
 		# neutral texture: no light, fully open
 		var img := Image.create(1, 1, false, Image.FORMAT_RGBAH)
@@ -155,22 +158,25 @@ func _update_lightmap() -> void:
 		if v.kind == "building" and float(v.data.get("progress", 1.0)) >= 1.0 and not v.last_known:
 			var half := v.footprint * 0.5
 			var c := Art.team_color(v.owner_id)
-			rects.append([Rect2(v.position.x - half, v.position.z - half, v.footprint, v.footprint), c, 0.55 if v.type == "hq" else 0.4, v.height * 0.8])
+			rects.append([Rect2(v.position.x - half, v.position.z - half, v.footprint, v.footprint), c, 0.75 if v.type == "hq" else 0.55, v.height * 0.8])
 			key.append("b%d" % id)
 		elif v.kind == "building":
 			var half := v.footprint * 0.5
 			rects.append([Rect2(v.position.x - half, v.position.z - half, v.footprint, v.footprint), Color.BLACK, 0.0])
 			key.append("c%d" % id)
 		elif v.kind == "resource":
-			points.append([Vector2(v.position.x, v.position.z), Art.AMBER, 2.2, 0.7])
+			points.append([Vector2(v.position.x, v.position.z), Art.AMBER, 1.5, 0.9])
 			key.append("r%d" % id)
 	var ks := ",".join(key)
 	if ks == _lm_key:
 		return
 	_lm_key = ks
 	var pt := Perf.t0()
+	var t_us := Time.get_ticks_usec()
 	lightmap.compose(rects, points)
 	Perf.add("lightmap", pt)
+	if OS.get_cmdline_user_args().has("--look-timing"):
+		print("lightmap compose us: ", Time.get_ticks_usec() - t_us, " rects ", rects.size(), " points ", points.size())
 
 func _register_fog(m: ShaderMaterial) -> void:
 	_look_mats.append(m)
@@ -234,7 +240,7 @@ func _build_environment() -> void:
 		# value structure (#49): near-black, neutral street; light only where there is a source.
 		# Ambient and moon drop and lose their violet, haze goes deep teal, glow only on neon.
 		env.ambient_light_color = Color(0.40, 0.43, 0.455)
-		env.ambient_light_energy = 0.62
+		env.ambient_light_energy = 0.46
 		sky_mat.sky_top_color = Color(0.07, 0.09, 0.13)
 		sky_mat.sky_horizon_color = Color(0.20, 0.22, 0.27)
 		sky_mat.ground_horizon_color = Color(0.16, 0.18, 0.22)
@@ -526,7 +532,7 @@ func _build_city() -> void:
 		sign.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(sign)
 		var sign_out := (pos - Vector3(cx, pos.y, cz)).normalized()
-		lightmap.add_light(Vector2(pos.x + sign_out.x * 0.9, pos.z + sign_out.z * 0.9), col, 5.0, 1.0)
+		lightmap.add_light(Vector2(pos.x + sign_out.x * 0.9, pos.z + sign_out.z * 0.9), col, 3.4, 1.5)
 		if light_budget > 0 and _rng.randf() < 0.75:
 			light_budget -= 1
 			var l := OmniLight3D.new()
@@ -800,7 +806,7 @@ func _build_props() -> void:
 			elbow.position = base + Vector3(0.35, 0.25, 0)
 			add_child(elbow)
 			_vents.append(base + Vector3(0, 0.95, 0))
-			lightmap.add_light(Vector2(base.x, base.z), Color(1.0, 0.6, 0.3), 1.8, 0.35)
+			lightmap.add_light(Vector2(base.x, base.z), Color(1.0, 0.6, 0.3), 1.3, 0.5)
 			var p := CPUParticles3D.new()
 			p.amount = 10
 			p.lifetime = 2.5
@@ -864,7 +870,7 @@ func _build_props() -> void:
 			bulb.position = Vector3(x + 0.15, 1.85, y + 0.15)
 			bulb.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			add_child(bulb)
-			lightmap.add_light(Vector2(x + 0.15, y + 0.15), Color(1.0, 0.80, 0.58), 4.2, 0.8)
+			lightmap.add_light(Vector2(x + 0.15, y + 0.15), Color(1.0, 0.80, 0.58), 2.9, 1.5)
 			if count % 2 == 0 and count <= 24:
 				var l := OmniLight3D.new()
 				l.visible = not Look.on("lightmap")

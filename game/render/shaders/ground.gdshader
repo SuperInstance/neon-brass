@@ -198,10 +198,10 @@ void fragment() {
 		}
 	}
 	// look: contact darkening from the light map's openness, light pools as emission
-	col *= mix(1.0, 0.25 + 0.75 * lm.a, look);
+	col *= mix(1.0, (0.25 + 0.75 * lm.a) * 0.8, look);
 	vec3 pool = lm.rgb * light_k;
 	// puddles mirror the light above them: stronger, slightly whiter
-	emit += (col * pool * 1.9 + pool * puddle * look_detail * 0.16 * (0.6 + 0.4 * lm.a)) * look;
+	emit += (col * pool * 2.6 + pool * puddle * look_detail * 0.16 * (0.6 + 0.4 * lm.a)) * look;
 
 	// fog of war
 	float fog = mix(1.0, texture(fog_tex, uv).r, fog_enabled);

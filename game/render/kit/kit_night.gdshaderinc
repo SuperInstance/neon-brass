@@ -74,7 +74,7 @@ void fragment() {
 		float side_k = 1.0 - step(0.6, abs(wnorm.y));
 		vec3 pool = texture(light_tex, (wpos.xz + wnorm.xz * 0.75) / map_size).rgb;
 		col *= mix(0.75, mix(0.5, 1.0, smoothstep(0.0, 1.8, wpos.y)), side_k);
-		pool_emit = col * pool * side_k * exp(-wpos.y * 0.8) * 2.6;
+		pool_emit = col * pool * side_k * exp(-wpos.y * 0.9) * 3.4;
 	}
 	ALBEDO = col * k;
 	ROUGHNESS = mix(0.75, 0.15, glass);
