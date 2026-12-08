@@ -217,12 +217,17 @@ static func tower_textures(m: ShaderMaterial) -> void:
 	m.set_shader_parameter("roof_albedo", surface("MetalPlates006_1K-JPG_Color"))
 	m.set_shader_parameter("roof_normal", surface("MetalPlates006_1K-JPG_NormalGL"))
 
+const CONCEPT_GROUND := "res://assets/terrain/neon_brass_concept/"
+
 static func ground_textures(m: ShaderMaterial) -> void:
 	m.set_shader_parameter("asphalt_albedo", surface("Asphalt031_1K-JPG_Color"))
 	m.set_shader_parameter("asphalt_normal", surface("Asphalt031_1K-JPG_NormalGL"))
 	m.set_shader_parameter("asphalt_rough", surface("Asphalt031_1K-JPG_Roughness"))
 	m.set_shader_parameter("sidewalk_albedo", surface("Concrete034_1K-JPG_Color"))
 	m.set_shader_parameter("sidewalk_normal", surface("Concrete034_1K-JPG_NormalGL"))
+	# look-dev (#49): tiling ground paintings made from the concept art, see ASSETS.md
+	m.set_shader_parameter("cobble_albedo", load(CONCEPT_GROUND + "ground_cobble.jpg"))
+	m.set_shader_parameter("road_albedo", load(CONCEPT_GROUND + "ground_road.jpg"))
 
 const TOWER_SHADER := preload("res://render/shaders/tower.gdshader")
 

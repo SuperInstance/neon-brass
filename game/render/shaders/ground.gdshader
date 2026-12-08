@@ -19,6 +19,9 @@ uniform sampler2D asphalt_normal : hint_normal, filter_linear_mipmap_anisotropic
 uniform sampler2D asphalt_rough : hint_roughness_r, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D sidewalk_albedo : source_color, filter_linear_mipmap_anisotropic, repeat_enable, hint_default_white;
 uniform sampler2D sidewalk_normal : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
+// tiling paintings cut from the concept art (assets/terrain/neon_brass_concept, #49)
+uniform sampler2D cobble_albedo : source_color, filter_linear_mipmap_anisotropic, repeat_enable, hint_default_white;
+uniform sampler2D road_albedo : source_color, filter_linear_mipmap_anisotropic, repeat_enable, hint_default_white;
 uniform float detail = 1.0;          // 0 = the old flat procedural look
 uniform float d_albedo = 1.0;
 uniform float d_normal = 1.0;
@@ -83,6 +86,13 @@ void fragment() {
 		base *= (0.8 + 0.4 * macro) * (1.0 - 0.3 * oil);
 	}
 	vec3 col = base * (0.8 + 0.4 * grit);
+	if (look_detail > 0.5) {
+		// painted wet asphalt: streaks and cracks. Two orientations, swapped by the macro
+		// noise, so the 5-tile repeat never lines up across a street.
+		vec3 ra = detail_mul(road_albedo, t * 0.2);
+		vec3 rb = detail_mul(road_albedo, t.yx * vec2(0.2, -0.2) + vec2(0.37, 0.61));
+		col *= mix(vec3(1.0), mix(ra, rb, smoothstep(0.42, 0.58, macro)) * 0.92, 0.85);
+	}
 	float rough = 0.55 + 0.25 * grit;
 	float spec = 0.5;
 	vec2 auv = t * 0.3;
@@ -97,17 +107,14 @@ void fragment() {
 		vec2 e6 = abs(fract((t + 3.0) / 6.0) - 0.5) * 6.0;
 		cob *= 1.0 - smoothstep(2.75, 2.95, max(e6.x, e6.y) + (grit - 0.5) * 0.3);
 		if (cob > 0.0) {
-			float row = floor(t.y * 5.5);
-			vec2 bc = vec2(t.x * 3.2 + 0.5 * mod(row, 2.0), t.y * 5.5);
-			vec2 bf = abs(fract(bc) - 0.5);
-			vec2 bw = fwidth(bc);
-			float mortar = max(aastep(0.44, bf.x, bw.x), aastep(0.40, bf.y, bw.y));
-			float stone = hash(floor(bc) + 7.0);
-			vec3 sett = base * (0.95 + 0.4 * stone) * vec3(1.05, 1.0, 0.95);
-			sett = mix(sett, base * 0.55, mortar);
-			col = mix(col, sett * (0.85 + 0.3 * grit), cob);
-			rough = mix(rough, mix(0.42, 0.9, mortar), cob);
-			nmap = mix(nmap, vec3(0.5 + (fract(bc.x) - 0.5) * 0.25 * (1.0 - mortar), 0.5 + (fract(bc.y) - 0.5) * 0.25 * (1.0 - mortar), 1.0), cob * 0.8);
+			// painted setts, about 3 to a tile; the texture's own value drives gloss
+			vec3 cb = detail_mul(cobble_albedo, t / 2.4);
+			float cl = clamp(dot(cb, vec3(0.333)), 0.0, 2.0);
+			cb = mix(vec3(cl), cb, 0.6);
+			vec3 sett = base * cb * 0.9 * (0.9 + 0.2 * macro) * vec3(1.04, 1.0, 0.95);
+			col = mix(col, sett, cob);
+			rough = mix(rough, mix(0.9, 0.3, smoothstep(0.5, 1.5, cl)), cob);
+			nmap = mix(nmap, vec3(0.5, 0.5, 1.0), cob * 0.7);
 		}
 	}
 	// puddles: big smooth patches, very glossy and darker
