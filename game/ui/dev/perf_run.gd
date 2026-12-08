@@ -14,7 +14,8 @@ extends Node
 ## Renderer A/B: put --rendering-method mobile|forward_plus before --path.
 ## --perf-exp toggles (comma-separated): noshadow (moon), unitnoshadow, norim, noomni, noglow,
 ##   fxhide (effects invisible), nofx (effects off), nocull (no off-screen effect culling),
-##   nounits, nohud, noworld, lowres / lowres75 (3D render scale 0.5 / 0.75).
+##   nounits, nohud, noworld, lowres / lowres75 (3D render scale 0.5 / 0.75),
+##   fullres (3D scale 1.0), nomsaa, msaa2x, shadow2 / shadow1 (2 PSSM splits / orthogonal moon shadow), nodetail (no ambientCG textures), nofade (#33).
 
 var secs := 20.0
 var warmup := 2.0
@@ -93,6 +94,22 @@ func _apply_exp() -> void:
 				(v as Node3D).visible = false
 	if "lowres" in exp:
 		get_viewport().scaling_3d_scale = 0.75 if "lowres75" in exp else 0.5
+	for n in _g.world.find_children("*", "DirectionalLight3D", true, false):
+		if "shadow2" in exp:
+			(n as DirectionalLight3D).directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+		elif "shadow1" in exp:
+			(n as DirectionalLight3D).directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
+	if "nomsaa" in exp:
+		get_viewport().msaa_3d = Viewport.MSAA_DISABLED
+	if "msaa2x" in exp:
+		get_viewport().msaa_3d = Viewport.MSAA_2X
+	if "fullres" in exp:
+		get_viewport().scaling_3d_scale = 1.0
+	if "nodetail" in exp:
+		for m in _g.world._fog_mats:
+			m.set_shader_parameter("detail", 0.0)
+	if "nofade" in exp:
+		_g.world.fade_towers = false
 	if "nohud" in exp:
 		for c in _g.find_children("*", "CanvasLayer", true, false):
 			(c as CanvasLayer).visible = false
