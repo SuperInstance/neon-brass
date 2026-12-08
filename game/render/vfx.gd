@@ -23,6 +23,8 @@ const MAX_SCORCH := 24
 var _scorches: Array = []
 var _spark_mat: StandardMaterial3D
 var _ramps := {}   # Color -> Gradient (spark colour ramps are shared)
+var _pulse_mesh: TorusMesh
+var _pulse_mats := {}   # colour html -> material (pulse)
 
 func _ready() -> void:
 	_quad = QuadMesh.new()
@@ -426,25 +428,32 @@ func smoke(pos: Vector3, size: float = 1.0) -> void:
 
 # ------------------------------------------------------------------ feedback
 func pulse(pos: Vector3, color: Color, radius: float = 1.0, life: float = 0.5) -> void:
+	# Shared torus + one material per colour; fade via GeometryInstance3D.transparency.
+	# Building a new mesh + material per call caused 80 ms frame spikes once every HQ
+	# delivery pulsed (#33 item 5).
+	if _pulse_mesh == null:
+		_pulse_mesh = TorusMesh.new()
+		_pulse_mesh.inner_radius = 0.92
+		_pulse_mesh.outer_radius = 1.0
+		_pulse_mesh.rings = 32
+		_pulse_mesh.ring_segments = 4
+	var key := color.to_html()
+	if not _pulse_mats.has(key):
+		var rm := StandardMaterial3D.new()
+		rm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		rm.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		rm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		rm.albedo_color = color
+		_pulse_mats[key] = rm
 	var f := _fx(pos + Vector3(0, 0.06, 0), life)
 	var ring := MeshInstance3D.new()
-	var tm := TorusMesh.new()
-	tm.inner_radius = 0.92
-	tm.outer_radius = 1.0
-	tm.rings = 32
-	tm.ring_segments = 4
-	ring.mesh = tm
-	var rm := StandardMaterial3D.new()
-	rm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	rm.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	rm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	rm.albedo_color = color
-	ring.material_override = rm
+	ring.mesh = _pulse_mesh
+	ring.material_override = _pulse_mats[key]
 	ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	f.add_child(ring)
 	f.on_update = func(_n: Fx, k: float, _d: float) -> void:
 		ring.scale = Vector3(1, 0.3, 1) * radius * (0.3 + k * 0.9)
-		rm.albedo_color.a = 1.0 - k
+		ring.transparency = k
 
 ## Command acknowledgement marker on the ground (move/attack/rally)
 func click_marker(pos: Vector3, color: Color) -> void:
