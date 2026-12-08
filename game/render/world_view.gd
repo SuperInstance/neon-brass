@@ -76,6 +76,8 @@ func setup(p_map: Dictionary, p_factions: Array, p_local: int, p_fog: bool) -> v
 	OcclusionMarkers.attach(self)
 	for m in Mats.fog_materials:
 		_register_fog(m)
+	if not OS.get_cmdline_user_args().has("--no-prewarm"):
+		_warm_step = 0
 
 func _register_fog(m: ShaderMaterial) -> void:
 	m.set_shader_parameter("fog_tex", _fog_tex)
@@ -163,6 +165,88 @@ static func compat_curve() -> ImageTexture:
 			img.set_pixel(i, 0, Color(y, y, y, 1.0))
 		_curve = ImageTexture.create_from_image(img)
 	return _curve
+
+# ------------------------------------------------------------------ pre-warm
+## First-use hitches (#25): a material's shader and pipelines are built the first time it is
+## drawn, which stalled the first fights 60-140 ms (cold shader cache, both renderers). On the
+## first frame after setup every effect and every unit / building look (both factions, built,
+## under construction, remembered) is spawned 8 units under the street below the camera, so
+## it is drawn but depth-hidden; WARM_FRAMES later it is all freed. --no-prewarm skips it (A/B).
+const WARM_FRAMES := 3
+const WARM_DEPTH := -8.0
+var _warm_step := -1
+var _warm_nodes: Array = []
+
+func _prewarm() -> void:
+	if _warm_step == 0:
+		_prewarm_spawn()
+	elif _warm_step >= WARM_FRAMES:
+		for n in _warm_nodes:
+			if is_instance_valid(n):
+				n.queue_free()
+		_warm_nodes.clear()
+		_warm_step = -1
+		return
+	_warm_step += 1
+
+func _prewarm_spawn() -> void:
+	var f := cam.focus_tile()
+	var at := Vector3(f.x, WARM_DEPTH, f.y)
+	var shake := cam._shake
+	var before := {}
+	for c in vfx.get_children():
+		before[c] = true
+	for i in 2:
+		var c := Art.team_color(i)
+		var p := at + Vector3(i * 3.0, 0, 0)
+		vfx.bolt(p, p + Vector3(3, 0, 0), c, "laser")
+		vfx.bolt(p, p + Vector3(3, 0, 0), Art.LIME, "tesla")
+		vfx.bolt(p, p + Vector3(3, 0, 0), Art.AMBER, "shell")
+		vfx.muzzle(p, c, 0.5)
+		vfx.impact(p, c, 0.4)
+		vfx.sparks(p, c, 3, 1.5)
+		vfx.pulse(p, c, 1.0, 0.5)
+		vfx.arc(p, p + Vector3(2, 0, 0), Art.LIME)
+		vfx.click_marker(p, c)
+		for ut in ["infantry", "tank", "hq"]:
+			vfx.death(p, ut, c)
+	vfx.explosion(at, 4.0, Art.team_color(0))
+	vfx.steam_burst(at, 4)
+	vfx.steam_puff(at)
+	vfx.scorch(at, 1.0)
+	vfx.smoke(at, 1.0)
+	for c in vfx.get_children():
+		if not before.has(c):
+			_warm_nodes.append(c)
+	cam._shake = shake
+	# every entity look (ASSETS models included), plus the faded-tower twins
+	var types := {}
+	for kind in ["unit", "building"]:
+		var d = JSON.parse_string(FileAccess.get_file_as_string("res://data/%ss.json" % kind))
+		types[kind] = (d as Dictionary).keys().filter(func(k): return not str(k).begins_with("_")) if d is Dictionary else []
+	var n := 0
+	for owner in factions.size():
+		for kind in types:
+			for t in types[kind]:
+				for progress in ([1.0, 0.5] if kind == "building" else [1.0]):
+					n += 1
+					var e := {"id": -100000 - n, "kind": kind, "type": t, "owner": owner, "x": at.x + (n % 8) * 3.0,
+						"y": at.z + (n / 8) * 3.0, "hp": 100, "progress": progress, "carrying": 5}
+					var v := EntityVisual.new()
+					add_child(v)
+					v.setup(e, str(factions[owner]), float(GameData.footprint(t)) if kind == "building" else 1.0)
+					v.position.y = WARM_DEPTH
+					if kind == "building" and owner == 1 and progress >= 1.0:
+						v.set_last_known(true)
+					_warm_nodes.append(v)
+	var box := BoxMesh.new()
+	for m in _fade_mats.values():
+		var mi := MeshInstance3D.new()
+		mi.mesh = box
+		mi.material_override = m
+		mi.position = at
+		add_child(mi)
+		_warm_nodes.append(mi)
 
 # ------------------------------------------------------------------ ground
 func _tile(x: int, y: int) -> String:
@@ -589,6 +673,8 @@ func _process(delta: float) -> void:
 	Perf.add("world_interp", pt)
 
 func _process_inner(delta: float) -> void:
+	if _warm_step >= 0:
+		_prewarm()
 	if cam and _rain:
 		_rain.global_position = cam.global_position + Vector3(0, 12, 2)
 	if cam:
