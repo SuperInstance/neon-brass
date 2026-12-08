@@ -40,9 +40,9 @@ DEFAULT_GAME_DIR = HERE.parent.parent / "game"
 SERVER_SCRIPT = "res://runner/branch_server.gd"
 
 # Defaults from the noise study (docs/grpo_env.md).
-DEFAULT_HORIZON = 1200
+DEFAULT_HORIZON = 600
 DEFAULT_SIGMA = 150.0
-DEFAULT_TAKEOVER = 10
+DEFAULT_TAKEOVER = 100
 W_PARSED, W_ACCEPTED, W_D = 0.2, 0.1, 0.7
 
 

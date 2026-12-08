@@ -33,7 +33,24 @@ def ref_calls(item: dict) -> list[dict]:
     return [{"name": c["tool"], "arguments": {k: v for k, v in c.items() if k != "tool"}} for c in item["reference"]]
 
 
-def run_state(pool: BranchPool, item: dict, pool_dir: Path, k: int, takeovers: list[int], replay_timing: bool) -> dict:
+def bad_moves(item: dict) -> dict:
+    """Deliberately poor moves to check the reward separates them from the teacher's:
+    suicide = every own unit (workers too) attack-moves onto the enemy start; stop_workers = all
+    workers stop mining."""
+    st_ = item["state"]
+    units = sorted(int(u) for u in st_["units"])
+    workers = sorted(int(u) for u, t in st_["units"].items() if t == "worker")
+    ex, ey = (st_.get("enemy_start") or [56, 56])[:2]
+    out = {}
+    if units:
+        out["suicide"] = [{"name": "attack_move", "arguments": {"units": units, "x": float(ex), "y": float(ey)}}]
+    if workers:
+        out["stop_workers"] = [{"name": "stop", "arguments": {"units": workers}}]
+    return out
+
+
+def run_state(pool: BranchPool, item: dict, pool_dir: Path, k: int, takeovers: list[int], replay_timing: bool,
+              with_bad: bool = False) -> dict:
     base = {"match": resolve_match(item, pool_dir), "tick": item["tick"], "player": item["player"],
             "horizons": HORIZONS, "latency_ticks": 0}
     out = {"id": item["id"], "phase": item["phase"], "faction": item["faction"], "tick": item["tick"],
@@ -51,6 +68,10 @@ def run_state(pool: BranchPool, item: dict, pool_dir: Path, k: int, takeovers: l
         out["runs"][str(to)] = {"teacher": t["D_hk"], "wait": w["D_hk"], "ms_teacher": t["ms"], "ms_wait": w["ms"],
                                 "restore_teacher": t["restore"], "ms_restore_teacher": t["ms_restore"],
                                 "win_teacher": t["winner"], "win_wait": w["winner"]}
+        if with_bad:
+            for name, calls in bad_moves(item).items():
+                b = req(native_calls=calls, reply=f"PLAN: {name}.", k=k, takeover_ticks=to)
+                out["runs"][str(to)][name] = b["D_hk"]
     to0 = takeovers[0]
     rep = req(baseline=True, k=1, takeover_ticks=to0)
     out["repeat_equal"] = rep["D_hk"][str(HORIZONS[-1])][0] == out["runs"][str(to0)]["teacher"][str(HORIZONS[-1])][0]
@@ -75,8 +96,38 @@ def pct(xs, q):
     return xs[i]
 
 
+def contrast(rows: list[dict], to: int, h: int, other: str) -> dict:
+    """teacher vs `other` move over states that have both: how often and how consistently the
+    reward ranks the teacher higher."""
+    deltas, consistent, nz, better, stds = [], 0, 0, 0, []
+    for r in rows:
+        run = r["runs"][str(to)]
+        if other not in run:
+            continue
+        t, o = run["teacher"][str(h)], run[other][str(h)]
+        per = [a - b for a, b in zip(t, o)]
+        m = st.mean(t) - st.mean(o)
+        deltas.append(m)
+        stds += [st.stdev(t), st.stdev(o)] if len(t) > 1 else []
+        if abs(m) > 1e-9:
+            nz += 1
+            better += m > 0
+            consistent += all(x > 0 for x in per) or all(x < 0 for x in per)
+    if not deltas:
+        return {}
+    sigma = math.sqrt(st.mean([x * x for x in stds])) if stds else 0.0
+    return {"states": len(deltas), "mean_delta": round(st.mean(deltas), 1), "median_delta": round(st.median(deltas), 1),
+            "share_teacher_better": round(sum(1 for x in deltas if x > 0) / len(deltas), 3),
+            "share_equal": round(sum(1 for x in deltas if abs(x) < 1e-9) / len(deltas), 3),
+            "teacher_better_among_nonequal": round(better / nz, 3) if nz else None,
+            "sign_consistent_over_k_among_nonequal": round(consistent / nz, 3) if nz else None,
+            "snr_k1": round(st.mean(abs(x) for x in deltas) / (math.sqrt(2) * sigma), 2) if sigma > 0 else None}
+
+
 def summarize(rows: list[dict], takeovers: list[int], k: int) -> dict:
     summ = {}
+    others = sorted({m for r in rows for run in r["runs"].values() for m in run
+                     if isinstance(run[m], dict) and m not in ("teacher", "wait")})
     for to in takeovers:
         for h in HORIZONS:
             hk = str(h)
@@ -102,8 +153,10 @@ def summarize(rows: list[dict], takeovers: list[int], k: int) -> dict:
                 # one K=1 evaluation of a difference has noise sqrt(2)*sigma
                 "snr_k1": round(st.mean(absd) / (math.sqrt(2) * sigma_noise), 2) if sigma_noise > 0 else None,
                 "snr_k4": round(st.mean(absd) / (math.sqrt(2) * sigma_noise / 2), 2) if sigma_noise > 0 else None,
-                "states_with_decisive_win": wins,
+                "states_with_abs_D_ge_2000": wins,
             }
+            for o in ["wait"] + others:
+                summ[f"to{to}_h{h}"][f"teacher_vs_{o}"] = contrast(rows, to, h, o)
     ms = {}
     for to in takeovers:
         ms[f"to{to}_ms_per_request_k{k}"] = round(st.mean([r["runs"][str(to)]["ms_teacher"] for r in rows]
@@ -133,6 +186,7 @@ def main(argv=None) -> int:
     ap.add_argument("--takeovers", default="10,100")
     ap.add_argument("--procs", type=int, default=8)
     ap.add_argument("--replay-timing", type=int, default=24, help="states that also time a full replay restore")
+    ap.add_argument("--bad-moves", action="store_true", help="also score deliberately poor moves (suicide, stop_workers)")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", required=True)
     a = ap.parse_args(argv)
@@ -144,7 +198,7 @@ def main(argv=None) -> int:
     results = []
     with BranchPool(a.procs, log_path=str(Path(a.out).with_suffix(".godot.log"))) as pool:
         with ThreadPoolExecutor(a.procs) as ex:
-            futs = [ex.submit(run_state, pool, it, pool_dir, a.k, takeovers, i < a.replay_timing) for i, it in enumerate(items)]
+            futs = [ex.submit(run_state, pool, it, pool_dir, a.k, takeovers, i < a.replay_timing, a.bad_moves) for i, it in enumerate(items)]
             for i, f in enumerate(futs):
                 results.append(f.result())
                 if (i + 1) % 20 == 0:
