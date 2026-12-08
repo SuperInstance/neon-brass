@@ -5,6 +5,7 @@ extends Node3D
 
 const GROUND_SHADER := preload("res://render/shaders/ground.gdshader")
 const TOWER_SHADER := preload("res://render/shaders/tower.gdshader")
+const TOWER_FADE_SHADER := preload("res://render/shaders/tower_fade.gdshader")
 const CHUNK := 8
 
 var map: Dictionary
@@ -30,6 +31,21 @@ var _rng := RandomNumberGenerator.new()
 var _vents: Array = []
 var fog_version := 0
 
+## Tower fade (#33): in-map city blocks that stand between the camera and a unit or building
+## turn see-through above their footprint. Each entry: {meshes: [MeshInstance3D], tank: Node3D
+## or null, box: AABB, faded: bool, hold: float}. _tower_at maps a blocked tile to its block.
+const FADE_MAX := 6           # blocks faded at once (overlapping transparent towers sort badly)
+const FADE_EVERY := 0.15      # seconds between occlusion checks
+const FADE_HOLD := 0.6        # a block stays faded this long after its last hit (no flicker)
+var fade_towers := true
+var _blocks: Array = []
+var _tower_at := {}           # Vector2i tile -> block index
+var _fade_mats := {}          # opaque tower material -> faded twin
+var _fade_t := 0.0
+var _max_tower_h := 0.0
+## ids of entities still hidden behind a tower that was not faded (cap) -> for OcclusionMarkers
+var tower_hidden := {}
+
 func setup(p_map: Dictionary, p_factions: Array, p_local: int, p_fog: bool) -> void:
 	map = p_map
 	W = int(map.get("width", 64))
@@ -53,6 +69,7 @@ func setup(p_map: Dictionary, p_factions: Array, p_local: int, p_fog: bool) -> v
 	cam.bounds = Rect2(0, 0, W, H)
 	add_child(cam)
 	vfx.shake.connect(func(a): cam.add_shake(a))
+	OcclusionMarkers.attach(self)
 	for m in Mats.fog_materials:
 		_register_fog(m)
 
@@ -213,7 +230,9 @@ func _build_city() -> void:
 	var neon_cols := [Art.CYAN, Art.MAGENTA, Art.AMBER, Art.VIOLET, Art.LIME]
 	var light_budget := 14
 	for comp in _components():
-		var h := _rng.randf_range(2.5, 7.5)
+		# render-only height (blocked tiles come from the map); drawn 2.5..4.5 so blocks hide less
+		# of the street behind them. Same _rng call as before, so the layout is unchanged.
+		var h := 2.5 + (_rng.randf_range(2.5, 7.5) - 2.5) * 0.4
 		var mn := Vector2i(9999, 9999)
 		var mx := Vector2i(-1, -1)
 		for p in comp:
@@ -221,11 +240,16 @@ func _build_city() -> void:
 			mx = Vector2i(maxi(mx.x, p.x), maxi(mx.y, p.y))
 		var rect_full: bool = comp.size() == (mx.x - mn.x + 1) * (mx.y - mn.y + 1)
 		var mat: ShaderMaterial = mats[_rng.randi() % mats.size()]
+		var blk := {"meshes": [], "tank": null, "box": AABB(Vector3(mn.x, 0, mn.y), Vector3(mx.x - mn.x + 1, h, mx.y - mn.y + 1)), "faded": false, "hold": 0.0}
 		if rect_full:
-			_tower(box, mat, Vector3(mn.x, 0, mn.y), Vector3(mx.x - mn.x + 1, h, mx.y - mn.y + 1))
+			blk.meshes.append(_tower(box, mat, Vector3(mn.x, 0, mn.y), Vector3(mx.x - mn.x + 1, h, mx.y - mn.y + 1)))
 		else:
 			for p in comp:
-				_tower(box, mat, Vector3(p.x, 0, p.y), Vector3(1, h, 1))
+				blk.meshes.append(_tower(box, mat, Vector3(p.x, 0, p.y), Vector3(1, h, 1)))
+		for p in comp:
+			_tower_at[p] = _blocks.size()
+		_blocks.append(blk)
+		_max_tower_h = maxf(_max_tower_h, h)
 		# neon sign on the street-facing side + brass roof tank / pipes
 		var cx := (mn.x + mx.x + 1) * 0.5
 		var cz := (mn.y + mx.y + 1) * 0.5
@@ -273,6 +297,7 @@ func _build_city() -> void:
 			tank.material_override = Mats.metal(Art.BRASS_DARK, 0.5, 0.8)
 			tank.position = Vector3(cx, h + 0.35, cz)
 			add_child(tank)
+			blk.tank = tank
 	# skyline ring outside the playable map (no fog, dimmer)
 	var sky_mat := _tower_mat(9.0, false)
 	sky_mat.set_shader_parameter("window_density", 0.22)
@@ -283,6 +308,10 @@ func _build_city() -> void:
 		var w := _rng.randf_range(2.0, 5.0)
 		var d := _rng.randf_range(2.0, 5.0)
 		var h := _rng.randf_range(4.0, 16.0)
+		if side != 0:
+			# only the north (far) ring is backdrop; south/west/east sit in or near the frame,
+			# so keep them low (2..5). Same _rng call as before.
+			h = 2.0 + (h - 4.0) * 0.25
 		var p := Vector3.ZERO
 		match side:
 			0: p = Vector3(t * (W + 16) - 8, 0, -depth - d)
@@ -298,14 +327,87 @@ func _build_city() -> void:
 			s.material_override = Mats.neon(neon_cols[_rng.randi() % neon_cols.size()], 2.0, 0.0, 0.0, false)
 			s.position = p + Vector3(w * 0.5, h * _rng.randf_range(0.5, 1.0), d * 0.5)
 			add_child(s)
+	for m in mats:
+		var f: ShaderMaterial = m.duplicate()
+		f.shader = TOWER_FADE_SHADER
+		_register_fog(f)
+		_fade_mats[m] = f
 
-func _tower(box: BoxMesh, mat: Material, corner: Vector3, size: Vector3) -> void:
+func _tower(box: BoxMesh, mat: Material, corner: Vector3, size: Vector3) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
 	mi.mesh = box
 	mi.material_override = mat
 	mi.scale = size
 	mi.position = corner + Vector3(size.x * 0.5, size.y * 0.5, size.z * 0.5)
 	add_child(mi)
+	return mi
+
+## Fade the blocks that hide units/buildings from the camera (#33). For each entity, walk the
+## ground track of its sight line toward the camera until the line is above every tower, and
+## test only the blocks on those tiles. The FADE_MAX blocks hiding the most entities fade;
+## entities still hidden go to `tower_hidden` (drawn as markers by OcclusionMarkers).
+func _update_tower_fade(dt: float) -> void:
+	if cam == null or _blocks.is_empty():
+		return
+	var from := cam.camera.global_position
+	var hits := {}            # block index -> number of entities it hides
+	var hidden_by := {}       # entity id -> [block indices]
+	for id in visuals:
+		var v: EntityVisual = visuals[id]
+		if v.last_known or (v.kind != "unit" and v.kind != "building"):
+			continue
+		var to := v.global_position + Vector3(0, minf(0.4, v.height * 0.5), 0)
+		var flat := Vector2(from.x - to.x, from.z - to.z)
+		var run := flat.length()
+		if run < 0.01:
+			continue
+		var rise := (from.y - to.y) / run          # height gained per tile toward the camera
+		var reach := minf(run, (_max_tower_h + 0.2 - to.y) / maxf(rise, 0.05))
+		var dir := flat / run
+		var seen := {}
+		var s := 0.3
+		while s <= reach + 0.5:
+			var q := Vector2(to.x, to.z) + dir * s
+			var bi: Variant = _tower_at.get(Vector2i(floori(q.x), floori(q.y)))
+			if bi != null and not seen.has(bi):
+				seen[bi] = true
+				var b: Dictionary = _blocks[bi]
+				if (b.box as AABB).grow(0.1).intersects_segment(from, to) != null:
+					hits[bi] = int(hits.get(bi, 0)) + 1
+					if not hidden_by.has(id):
+						hidden_by[id] = []
+					hidden_by[id].append(bi)
+			s += 0.5
+	var order := hits.keys()
+	order.sort_custom(func(a, b): return hits[a] > hits[b])
+	var want := {}
+	if fade_towers:
+		for i in mini(order.size(), FADE_MAX):
+			want[order[i]] = true
+	for bi in _blocks.size():
+		var b: Dictionary = _blocks[bi]
+		if want.has(bi):
+			b.hold = FADE_HOLD
+		else:
+			b.hold = maxf(0.0, float(b.hold) - dt)
+		var on: bool = float(b.hold) > 0.0
+		if on != bool(b.faded):
+			b.faded = on
+			for mi in b.meshes:
+				var m: Material = (mi as MeshInstance3D).material_override
+				if on:
+					mi.set_meta("opaque_mat", m)
+					mi.material_override = _fade_mats.get(m, m)
+				else:
+					mi.material_override = mi.get_meta("opaque_mat", m)
+			if b.tank:
+				(b.tank as Node3D).visible = not on
+	tower_hidden.clear()
+	for id in hidden_by:
+		for bi in hidden_by[id]:
+			if not bool(_blocks[bi].faded):
+				tower_hidden[id] = true
+				break
 
 # ------------------------------------------------------------------ props
 func _build_props() -> void:
@@ -449,6 +551,12 @@ func _process_inner(delta: float) -> void:
 		_rain.global_position = cam.global_position + Vector3(0, 12, 2)
 	if cam:
 		vfx.focus = cam.global_position
+	_fade_t += delta
+	if _fade_t >= FADE_EVERY:
+		var ft := Perf.t0()
+		_update_tower_fade(_fade_t)
+		_fade_t = 0.0
+		Perf.add("tower_fade", ft)
 	_puff_t += delta
 	if _puff_t > 0.18:
 		_puff_t = 0.0
