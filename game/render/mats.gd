@@ -154,6 +154,35 @@ static func neon(c: Color, intensity: float = 2.5, flicker: float = 0.0, seed: f
 		_cache[key] = m
 	return _cache[key]
 
+const SIGN_SHADER := preload("res://render/shaders/sign.gdshader")
+const SIGN_DIR := "res://assets/props/neon_brass_concept/"
+## Painted street signs cut from the concept art (#49, ASSETS.md "AI-generated"):
+## [file, light colour, light energy scale, neon?]. Plates get a dim warm pool.
+const SIGNS := [
+	["sign_gearworks", Color(0.15, 0.95, 1.0), 1.0, true],
+	["sign_steam_baths", Color(1.0, 0.2, 0.75), 1.0, true],
+	["sign_brass_and_sons", Color(1.0, 0.8, 0.55), 0.45, false],
+	["sign_noodles", Color(1.0, 0.5, 0.18), 1.0, true],
+	["sign_telegraph", Color(0.15, 0.95, 1.0), 1.0, true],
+	["sign_boilers", Color(1.0, 0.8, 0.55), 0.45, false],
+	["sign_oil_24h", Color(1.0, 0.7, 0.2), 1.0, true],
+]
+
+## Material for SIGNS[i]; one per sign (they share nothing but the shader). Returns null if
+## the texture is missing, so callers can fall back to a neon box.
+static func sign_mat(i: int, flicker: float, seed: float) -> ShaderMaterial:
+	var path: String = SIGN_DIR + SIGNS[i][0] + ".png"
+	if not ResourceLoader.exists(path):
+		return null
+	var m := ShaderMaterial.new()
+	m.shader = SIGN_SHADER
+	m.set_shader_parameter("tex", load(path))
+	m.set_shader_parameter("plate", 0.5 if SIGNS[i][3] else 0.85)
+	m.set_shader_parameter("glow", 3.0 if SIGNS[i][3] else 0.0)
+	m.set_shader_parameter("flicker", flicker)
+	m.set_shader_parameter("seed", seed)
+	return m
+
 const RIM_SHADER := preload("res://render/shaders/rim.gdshader")
 
 ## Team-coloured fresnel outline, used as GeometryInstance3D.material_overlay on units.
@@ -164,6 +193,24 @@ static func rim(c: Color, intensity: float = 2.2) -> ShaderMaterial:
 		m.shader = RIM_SHADER
 		m.set_shader_parameter("color", col(c))
 		m.set_shader_parameter("intensity", intensity)
+		# look (#49): a little flat team light on the whole part, so units read against
+		# the dark street now that the glowing disc under them is gone
+		m.set_shader_parameter("base", 0.16 if Look.on("discs") else 0.0)
+		_cache[key] = m
+	return _cache[key]
+
+const UNIT_BASE_SHADER := preload("res://render/shaders/unit_base.gdshader")
+
+## Contact shadow + thin team ring under a unit (#49, Look "discs"). ring 0 = shadow only.
+static func unit_base(c: Color, ring: float = 0.85, shadow: float = 0.6) -> ShaderMaterial:
+	var key := "ubase%s%.2f%.2f" % [c.to_html(), ring, shadow]
+	if not _cache.has(key):
+		var m := ShaderMaterial.new()
+		m.shader = UNIT_BASE_SHADER
+		m.render_priority = -110   # under the ink / mist pass
+		m.set_shader_parameter("color", col(c))
+		m.set_shader_parameter("ring", ring)
+		m.set_shader_parameter("shadow", shadow)
 		_cache[key] = m
 	return _cache[key]
 
@@ -199,12 +246,17 @@ static func tower_textures(m: ShaderMaterial) -> void:
 	m.set_shader_parameter("roof_albedo", surface("MetalPlates006_1K-JPG_Color"))
 	m.set_shader_parameter("roof_normal", surface("MetalPlates006_1K-JPG_NormalGL"))
 
+const CONCEPT_GROUND := "res://assets/terrain/neon_brass_concept/"
+
 static func ground_textures(m: ShaderMaterial) -> void:
 	m.set_shader_parameter("asphalt_albedo", surface("Asphalt031_1K-JPG_Color"))
 	m.set_shader_parameter("asphalt_normal", surface("Asphalt031_1K-JPG_NormalGL"))
 	m.set_shader_parameter("asphalt_rough", surface("Asphalt031_1K-JPG_Roughness"))
 	m.set_shader_parameter("sidewalk_albedo", surface("Concrete034_1K-JPG_Color"))
 	m.set_shader_parameter("sidewalk_normal", surface("Concrete034_1K-JPG_NormalGL"))
+	# look-dev (#49): tiling ground paintings made from the concept art, see ASSETS.md
+	m.set_shader_parameter("cobble_albedo", load(CONCEPT_GROUND + "ground_cobble.jpg"))
+	m.set_shader_parameter("road_albedo", load(CONCEPT_GROUND + "ground_road.jpg"))
 
 const TOWER_SHADER := preload("res://render/shaders/tower.gdshader")
 

@@ -49,6 +49,14 @@ var _max_tower_h := 0.0
 ## ids of entities still hidden behind a tower that was not faded (cap) -> for OcclusionMarkers
 var tower_hidden := {}
 var _kit_ready := {}          # kit night materials already wired to this world's fog / fade
+## Look-dev pass (#49, render/look.gd): baked light + occlusion texture and its consumers
+var lightmap: LightMap
+var _look_mats: Array[ShaderMaterial] = []
+var _lm_key := ""
+var _ink_mat: ShaderMaterial
+var _ink_fx: LookInkEffect
+var marks: BattleMarks
+var _moon: DirectionalLight3D
 
 func setup(p_map: Dictionary, p_factions: Array, p_local: int, p_fog: bool) -> void:
 	map = p_map
@@ -62,25 +70,116 @@ func setup(p_map: Dictionary, p_factions: Array, p_local: int, p_fog: bool) -> v
 	_fog_img = Image.create(W, H, false, Image.FORMAT_L8)
 	_fog_img.fill(Color(1, 1, 1) if not fog_enabled else Color(0, 0, 0))
 	_fog_tex = ImageTexture.create_from_image(_fog_img)
+	lightmap = LightMap.new()
+	var blocked := PackedByteArray()
+	blocked.resize(W * H)
+	for y in H:
+		for x in W:
+			blocked[y * W + x] = 1 if _tile(x, y) == "#" else 0
+	lightmap.setup(W, H, blocked)
 	_build_environment()
 	_build_ground()
 	_build_city()
 	_build_props()
+	_apply_look()
 	_build_rain()
 	set_rain(bool(Settings.get_value("render", "rain", true)))   # Settings > Rain (#33)
 	vfx = Vfx.new()
 	add_child(vfx)
+	if Look.on("marks") or Look.on("debris"):
+		marks = BattleMarks.new()
+		add_child(marks)
+		vfx.ground_scorch = not Look.on("marks")   # the decals replace the fading sprite
 	cam = CameraRig.new()
 	cam.bounds = Rect2(0, 0, W, H)
 	add_child(cam)
 	vfx.shake.connect(func(a): cam.add_shake(a))
+	if (Look.on("ink") or Look.on("mist")) and Look.on("inkfx"):
+		# compositor effect: one compute pass after the scene pass (cheap on mobile)
+		_ink_fx = LookInkEffect.new()
+		_ink_fx.ink = 0.9 if Look.on("ink") else 0.0
+		_ink_fx.mist = 0.4 if Look.on("mist") else 0.0
+		_ink_fx.map_size = Vector2(W, H)
+		_ink_fx.fog_enabled = fog_enabled
+		_ink_fx.light_tex = lightmap.texture
+		_ink_fx.fog_tex = _fog_tex
+		_ink_fx.noise_tex = LookPost.noise()
+		_ink_fx.camera = cam.camera
+		var comp := Compositor.new()
+		comp.compositor_effects = [_ink_fx]
+		_env.compositor = comp
+	elif Look.on("ink") or Look.on("mist"):
+		_ink_mat = LookPost.ink_pass(cam.camera)
+		_ink_mat.set_shader_parameter("light_tex", lightmap.texture)
+		_register_fog(_ink_mat)
+	if Look.on("vignette") or Look.on("grain"):
+		LookPost.film_overlay(self)
 	OcclusionMarkers.attach(self)
 	for m in Mats.fog_materials:
 		_register_fog(m)
 	if not OS.get_cmdline_user_args().has("--no-prewarm"):
 		_warm_step = 0
 
+## Bake the light map and hand it (and the look switches) to every world shader.
+func _apply_look() -> void:
+	if Look.on("lightmap"):
+		# moon shadows are baked into the light map; the real shadow pass is switched off
+		var to_light := _moon.global_transform.basis.z if _moon.is_inside_tree() else _moon.transform.basis.z
+		lightmap.sun_offset = Vector2(to_light.x, to_light.z) / maxf(to_light.y, 0.2)
+		var hs := PackedFloat32Array()
+		hs.resize(W * H)
+		for p in _tower_at:
+			hs[p.y * W + p.x] = (_blocks[_tower_at[p]].box as AABB).size.y
+		lightmap.heights = hs
+		_moon.shadow_enabled = false
+		var t0 := Time.get_ticks_msec()
+		lightmap.bake()
+		if OS.get_cmdline_user_args().has("--look-timing"):
+			print("lightmap bake ms: ", Time.get_ticks_msec() - t0)
+	else:
+		# neutral texture: no light, fully open
+		var img := Image.create(1, 1, false, Image.FORMAT_RGBAH)
+		img.set_pixel(0, 0, Color(0, 0, 0, 1))
+		lightmap.texture = ImageTexture.create_from_image(img)
+	for m in _look_mats:
+		m.set_shader_parameter("light_tex", lightmap.texture)
+		m.set_shader_parameter("look", Look.k("value"))
+		m.set_shader_parameter("look_detail", Look.k("detail"))
+
+## Buildings and brass nodes change during a match: restamp them when that set changes.
+func _update_lightmap() -> void:
+	if not Look.on("lightmap"):
+		return
+	var rects: Array = []
+	var points: Array = []
+	var key := PackedStringArray()
+	for id in visuals:
+		var v: EntityVisual = visuals[id]
+		if v.kind == "building" and float(v.data.get("progress", 1.0)) >= 1.0 and not v.last_known:
+			var half := v.footprint * 0.5
+			var c := Art.team_color(v.owner_id)
+			rects.append([Rect2(v.position.x - half, v.position.z - half, v.footprint, v.footprint), c, 0.75 if v.type == "hq" else 0.55, v.height * 0.8])
+			key.append("b%d" % id)
+		elif v.kind == "building":
+			var half := v.footprint * 0.5
+			rects.append([Rect2(v.position.x - half, v.position.z - half, v.footprint, v.footprint), Color.BLACK, 0.0])
+			key.append("c%d" % id)
+		elif v.kind == "resource":
+			points.append([Vector2(v.position.x, v.position.z), Art.AMBER, 1.5, 0.9])
+			key.append("r%d" % id)
+	var ks := ",".join(key)
+	if ks == _lm_key:
+		return
+	_lm_key = ks
+	var pt := Perf.t0()
+	var t_us := Time.get_ticks_usec()
+	lightmap.compose(rects, points)
+	Perf.add("lightmap", pt)
+	if OS.get_cmdline_user_args().has("--look-timing"):
+		print("lightmap compose us: ", Time.get_ticks_usec() - t_us, " rects ", rects.size(), " points ", points.size())
+
 func _register_fog(m: ShaderMaterial) -> void:
+	_look_mats.append(m)
 	m.set_shader_parameter("fog_tex", _fog_tex)
 	m.set_shader_parameter("map_size", Vector2(W, H))
 	m.set_shader_parameter("fog_enabled", 1.0 if fog_enabled else 0.0)
@@ -88,6 +187,8 @@ func _register_fog(m: ShaderMaterial) -> void:
 
 func set_fog_enabled(on: bool) -> void:
 	fog_enabled = on
+	if _ink_fx:
+		_ink_fx.fog_enabled = on
 	for m in _fog_mats:
 		m.set_shader_parameter("fog_enabled", 1.0 if on else 0.0)
 
@@ -134,13 +235,31 @@ func _build_environment() -> void:
 	env.adjustment_contrast = 1.08
 	env.adjustment_saturation = 1.0
 	if Mats.rd:
-		env.adjustment_color_correction = compat_curve()
+		env.adjustment_color_correction = LookPost.grade_lut() if Look.on("grade") else compat_curve()
+	if Look.on("value"):
+		# value structure (#49): near-black, neutral street; light only where there is a source.
+		# Ambient and moon drop and lose their violet, haze goes deep teal, glow only on neon.
+		env.ambient_light_color = Color(0.40, 0.43, 0.455)
+		env.ambient_light_energy = 0.46
+		sky_mat.sky_top_color = Color(0.07, 0.09, 0.13)
+		sky_mat.sky_horizon_color = Color(0.20, 0.22, 0.27)
+		sky_mat.ground_horizon_color = Color(0.16, 0.18, 0.22)
+		sky_mat.sky_energy_multiplier = 0.9
+		env.fog_light_color = Color(0.10, 0.14, 0.19)
+		env.fog_density = 0.0016
+		env.glow_bloom = 0.0
+		env.glow_hdr_threshold = 1.15
+		env.glow_intensity = 0.85
+		env.tonemap_exposure = 1.2
 	_env = WorldEnvironment.new()
 	_env.environment = env
 	add_child(_env)
 	var moon := DirectionalLight3D.new()
 	moon.light_color = Color(0.62, 0.68, 1.0)
 	moon.light_energy = 0.85
+	if Look.on("value"):
+		moon.light_color = Color(0.66, 0.76, 0.92)
+		moon.light_energy = 0.62
 	moon.rotation = Vector3(deg_to_rad(-55), deg_to_rad(30), 0)
 	moon.shadow_enabled = true
 	moon.directional_shadow_max_distance = 110.0
@@ -148,6 +267,7 @@ func _build_environment() -> void:
 	# save ~200 shadow draws per frame over four (#33)
 	moon.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
 	add_child(moon)
+	_moon = moon
 
 ## Renderer look match (#25). The game's look was tuned on gl_compatibility, whose 3D output
 ## measures as the mobile/forward renderers' output with an sRGB -> linear curve applied
@@ -308,7 +428,7 @@ func _build_ground() -> void:
 func _rd_apron() -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
 	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	m.albedo_color = APRON_RD
+	m.albedo_color = APRON_RD if not Look.on("value") else Color(0.045, 0.05, 0.07)
 	return m
 
 const APRON_RD := Color(0.19, 0.165, 0.35)
@@ -345,6 +465,7 @@ func _tower_mat(seed: float, fog: bool) -> ShaderMaterial:
 		_register_fog(m)
 	else:
 		m.set_shader_parameter("fog_enabled", 0.0)
+		_look_mats.append(m)
 	return m
 
 func _build_city() -> void:
@@ -402,17 +523,60 @@ func _build_city() -> void:
 			3:
 				pos.z -= ext.y
 				size = Vector3(size.z, size.y, size.x)
+		var flick := 0.3 if _rng.randf() < 0.3 else 0.0
+		var fseed := _rng.randf() * 10.0
 		var sign := MeshInstance3D.new()
-		var sm := BoxMesh.new()
-		sm.size = size
-		sign.mesh = sm
-		sign.material_override = Mats.neon(col, 2.6, 0.3 if _rng.randf() < 0.3 else 0.0, _rng.randf() * 10.0, true)
+		var smat: ShaderMaterial = null
+		var si := (mn.x * 7 + mn.y * 13 + _blocks.size()) % Mats.SIGNS.size()
+		if Look.on("signs"):
+			smat = Mats.sign_mat(si, flick, fseed)
+		if smat != null:
+			# painted sign: a quad that always faces the camera side (south) and leans back
+			# toward it. East / west walls carry it as a blade sign; a north wall is hidden
+			# from the camera, so that sign moves to the south wall.
+			var tex: Texture2D = smat.get_shader_parameter("tex")
+			var sw := 2.1
+			var sh := sw * tex.get_height() / float(tex.get_width())
+			if sh > 1.2:
+				sw *= 1.2 / sh
+				sh = 1.2
+			pos = Vector3(cx, clampf(sign_h, 1.1, 2.2), cz)
+			match face:
+				0: pos.x += ext.x + sw * 0.5
+				1: pos.x -= ext.x + sw * 0.5
+				_: pos.z += ext.y + 0.3
+			if face < 2:
+				# bracket arm from the wall along the top of a blade sign
+				var arm := MeshInstance3D.new()
+				var am := BoxMesh.new()
+				am.size = Vector3(sw + 0.25, 0.05, 0.05)
+				arm.mesh = am
+				arm.material_override = Mats.metal(Art.BRASS_DARK, 0.5, 0.8)
+				arm.position = pos + Vector3(0.1 if face == 1 else -0.1, sh * 0.5 * cos(0.45) + 0.03, -sh * 0.5 * sin(0.45))
+				arm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				add_child(arm)
+			var qm := QuadMesh.new()
+			qm.size = Vector2(sw, sh)
+			sign.mesh = qm
+			sign.rotation.x = -0.45
+			_register_fog(smat)
+			sign.material_override = smat
+			col = Mats.SIGNS[si][1]
+		else:
+			var sm := BoxMesh.new()
+			sm.size = size
+			sign.mesh = sm
+			sign.material_override = Mats.neon(col, 2.6, flick, fseed, true)
 		sign.position = pos
 		sign.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(sign)
+		var sign_out := (pos - Vector3(cx, pos.y, cz)).normalized()
+		var sign_e: float = 1.5 * (Mats.SIGNS[si][2] if smat != null else 1.0)
+		lightmap.add_light(Vector2(pos.x + sign_out.x * 0.9, pos.z + sign_out.z * 0.9), col, 3.4, sign_e)
 		if light_budget > 0 and _rng.randf() < 0.75:
 			light_budget -= 1
 			var l := OmniLight3D.new()
+			l.visible = not Look.on("lightmap")   # the baked pool replaces the real light
 			l.light_color = col
 			l.light_energy = 1.6
 			l.omni_range = 5.5
@@ -567,6 +731,7 @@ func _kit_mat(src: Material, seed: float, fog: bool) -> ShaderMaterial:
 			_register_fog(f)
 			_fade_mats[m] = f
 		else:
+			_look_mats.append(m)
 			m.set_shader_parameter("fog_enabled", 0.0)
 			m.set_shader_parameter("window_density", 0.3)
 			m.set_shader_parameter("wall_k", 0.45)
@@ -681,6 +846,7 @@ func _build_props() -> void:
 			elbow.position = base + Vector3(0.35, 0.25, 0)
 			add_child(elbow)
 			_vents.append(base + Vector3(0, 0.95, 0))
+			lightmap.add_light(Vector2(base.x, base.z), Color(1.0, 0.6, 0.3), 1.3, 0.5)
 			var p := CPUParticles3D.new()
 			p.amount = 10
 			p.lifetime = 2.5
@@ -744,8 +910,10 @@ func _build_props() -> void:
 			bulb.position = Vector3(x + 0.15, 1.85, y + 0.15)
 			bulb.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			add_child(bulb)
+			lightmap.add_light(Vector2(x + 0.15, y + 0.15), Color(1.0, 0.80, 0.58), 2.9, 1.5)
 			if count % 2 == 0 and count <= 24:
 				var l := OmniLight3D.new()
+				l.visible = not Look.on("lightmap")
 				l.light_color = Color(1.0, 0.72, 0.42)
 				l.light_energy = 1.3
 				l.omni_range = 4.5
@@ -861,6 +1029,7 @@ func sync(view: Dictionary) -> void:
 		if not seen.has(id):
 			visuals[id].queue_free()
 			visuals.erase(id)
+	_update_lightmap()
 	if fog_enabled:
 		var pt := Perf.t0()
 		_update_fog(view.get("visible", PackedByteArray()), view.get("explored", PackedByteArray()))
@@ -961,6 +1130,12 @@ func _play_event(ev: Dictionary, p: Vector3, owner: int, col: Color) -> void:
 			elif ut in ["hq", "barracks", "factory"]:
 				size = 2.6
 			vfx.death(p, ut, col)
+			if marks:
+				# what the fight leaves behind (#49): scorch (cracked paving under big blasts)
+				# and a few chunks of the thing that died
+				var big := size > 2.0
+				marks.scorch(p, size * (1.9 if big else 1.7), 1.0 if big else (0.6 if ut == "tank" else 0.0))
+				marks.debris(p, 14 if big else (7 if ut == "tank" else 3), size * 0.8, col)
 		"build_start":
 			vfx.pulse(p, Art.AMBER, 2.0, 0.6)
 		"build_done":
@@ -979,6 +1154,9 @@ func _play_event(ev: Dictionary, p: Vector3, owner: int, col: Color) -> void:
 		"hq_destroyed":
 			vfx.explosion(p, 4.0, col)
 			cam.add_shake(1.0)
+			if marks:
+				marks.scorch(p, 8.0, 1.0)
+				marks.debris(p, 30, 3.2, col)
 
 # ------------------------------------------------------------------ picking
 ## Picking: units / brass by a screen radius around their body, buildings by their projected

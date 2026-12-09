@@ -16,6 +16,7 @@ extends Node
 ##   fxhide (effects invisible), nofx (effects off), nocull (no off-screen effect culling),
 ##   nounits, nohud, noworld, lowres / lowres75 (3D render scale 0.5 / 0.75),
 ##   fullres (3D scale 1.0), nomsaa, msaa2x, shadow2 / shadow1 (2 PSSM splits / orthogonal moon shadow), nodetail (no ambientCG textures), nofade (#33).
+## Look-dev pass (#49) A/B: add --look-off=<feature,...|all> (features: render/look.gd).
 
 var secs := 20.0
 var warmup := 2.0

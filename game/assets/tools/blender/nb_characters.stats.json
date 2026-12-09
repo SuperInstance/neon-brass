@@ -1,0 +1,114 @@
+{
+ "infantry_hackers": {
+  "clips": [
+   "idle",
+   "shoot",
+   "walk"
+  ],
+  "height": 1.153,
+  "markers": [],
+  "materials": [
+   "paint",
+   "team"
+  ],
+  "max": [
+   0.865,
+   1.153,
+   0.3
+  ],
+  "min": [
+   -0.31,
+   0.0,
+   -0.3
+  ],
+  "parts": {
+   "infantry_hackers": 346
+  },
+  "stride": 1.124,
+  "tris": 346
+ },
+ "infantry_suits": {
+  "clips": [
+   "idle",
+   "shoot",
+   "walk"
+  ],
+  "height": 1.11,
+  "markers": [],
+  "materials": [
+   "paint",
+   "team"
+  ],
+  "max": [
+   0.86,
+   1.11,
+   0.35
+  ],
+  "min": [
+   -0.32,
+   0.0,
+   -0.35
+  ],
+  "parts": {
+   "infantry_suits": 396
+  },
+  "stride": 1.124,
+  "tris": 396
+ },
+ "worker_hackers": {
+  "clips": [
+   "idle",
+   "walk",
+   "work"
+  ],
+  "height": 1.02,
+  "markers": [],
+  "materials": [
+   "paint",
+   "team"
+  ],
+  "max": [
+   0.38,
+   1.02,
+   0.28
+  ],
+  "min": [
+   -0.315,
+   0.0,
+   -0.275
+  ],
+  "parts": {
+   "worker_hackers": 408
+  },
+  "stride": 0.91,
+  "tris": 408
+ },
+ "worker_suits": {
+  "clips": [
+   "idle",
+   "walk",
+   "work"
+  ],
+  "height": 0.97,
+  "markers": [],
+  "materials": [
+   "paint",
+   "team"
+  ],
+  "max": [
+   0.175,
+   0.97,
+   0.255
+  ],
+  "min": [
+   -0.15,
+   0.0,
+   -0.252
+  ],
+  "parts": {
+   "worker_suits": 694
+  },
+  "stride": 0.91,
+  "tris": 694
+ }
+}

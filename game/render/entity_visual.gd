@@ -34,8 +34,16 @@ var _anim: AnimationPlayer      # skinned model (units): idle / move / work / at
 var _clips := {}                # role -> animation name
 ## GL Compatibility re-skins every animated character each frame (transform feedback, ~0.4 ms
 ## per character on Apple GL): there the rigid Mini Characters become per-bone static parts.
+static var _rim_cache := {}     # manifest `rim` variants of the team rim material
 static var _rigid_anim := RenderingServer.get_current_rendering_method() == "gl_compatibility"
 var _glow_surfs: Array = []     # [[MeshInstance3D, surface, glow material]] team/emit model surfaces
+var _stride := 0.0              # tiles covered by one walk-clip cycle (manifest), 0 = fixed rate
+var _shot_clip := false         # the attack clip is one shot's recoil, restarted by on_fire
+var _legs: Array = []           # walker leg nodes (manifest `legs`), swung in code while moving
+var _leg_spec := {}
+var _leg_phase := 0.0
+var _leg_amp := 0.0
+var _muzzle: Variant = null     # Vector3 in _turret space (model "Muzzle" marker), else null
 
 ## Carried brass: an orange crate on top of the pack, energy ~1 so it reads as orange, not white.
 const CARRY_COL := Color(1.0, 0.45, 0.1)
@@ -64,7 +72,14 @@ func setup(e: Dictionary, fac: String, fp: float) -> void:
 			if not _build_resource_model():
 				if not _build_resource_sprite():
 					_build_resource()
+	if kind == "unit" and Look.on("discs"):
+		# look (#49): the contact-shadow quad grounds the unit, so its parts skip the moon
+		# shadow pass (about 450 draws in the stress replay)
+		for gi in find_children("*", "GeometryInstance3D", true, false):
+			(gi as GeometryInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_build_ring()
+	if _ring:
+		_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_cur = _to_world(e)
 	_prev = _cur
 	position = _cur
@@ -128,6 +143,8 @@ func interpolate(alpha: float, delta: float, target_pos: Variant) -> void:
 				elif st == "gathering" and not moving and int(data.get("carrying", 0)) == 0:
 					nod = sin(_t * 6.0) * 0.12            # mining
 				_body.rotation.z = nod
+		if not _legs.is_empty():
+			_walk_legs(delta)
 		if _turret and target_pos is Vector3:
 			var d: Vector3 = target_pos - global_position
 			if d.length() > 0.1:
@@ -147,12 +164,34 @@ func _process(delta: float) -> void:
 	if _spin and not last_known:
 		_spin.rotation.y += delta * 0.8
 
+## Code-driven walk of a rigid-legged unit: the legs swing in opposite phase about their hips
+## at a rate set by the real speed (capped), and settle when it stops.
+func _walk_legs(delta: float) -> void:
+	var speed := _prev.distance_to(_cur) * Sim.TICKS_PER_SEC
+	var moving := speed > 0.05
+	var rate := minf(speed / maxf(float(_leg_spec.get("stride", 1.0)), 0.01), float(_leg_spec.get("max_rate", 2.4)))
+	_leg_amp = move_toward(_leg_amp, 1.0 if moving else 0.0, delta * 6.0)
+	if moving:
+		_leg_phase = fmod(_leg_phase + rate * TAU * delta, TAU)
+	var a := deg_to_rad(float(_leg_spec.get("swing", 25.0))) * _leg_amp
+	for i in _legs.size():
+		var leg: Node3D = _legs[i]
+		leg.rotation.z = sin(_leg_phase + PI * i) * a
+	if _body:
+		_body.position.y = absf(cos(_leg_phase)) * 0.035 * _leg_amp
+
 func on_fire() -> void:
 	_recoil = 1.0
+	if _anim and _shot_clip and _clips.has("attack"):
+		_anim.stop()
+		_anim.speed_scale = 1.0
+		_anim.play(_clips.attack)
 
 func muzzle_world() -> Vector3:
 	match type:
 		"tank":
+			if _turret and _muzzle is Vector3:
+				return _turret.to_global(_muzzle)
 			if _turret:
 				var fwd := _turret.global_transform.basis.x.normalized()
 				return _turret.global_position + Vector3(0, 0.17 * _body.scale.y, 0) + fwd * footprint * 0.85
@@ -316,6 +355,11 @@ func _build_resource_sprite() -> bool:
 	sp.modulate = Color(1.25, 0.95, 0.55)
 	set_meta("stages", Art.paths(id) if not e.has("stages") else e.stages)
 	set_meta("sprite", sp)
+	if Look.on("discs"):
+		var pm := PlaneMesh.new()
+		pm.size = Vector2(1.75, 1.75)
+		_mesh(_model_root, pm, Mats.unit_base(Art.AMBER, 0.55, 0.5), Vector3(0, 0.03, 0), Vector3.ZERO, true)
+		return true
 	_cyl(_model_root, 0.5, 0.55, 0.02, Mats.additive(Color(1.0, 0.6, 0.2, 0.08)), Vector3(0, 0.02, 0), Vector3.ZERO, 16, true)
 	_torus(_model_root, 0.5, 0.55, Mats.glow(Art.AMBER, 1.6), Vector3(0, 0.03, 0))
 	return true
@@ -330,7 +374,7 @@ func _build_unit_model() -> bool:
 	if e.is_empty():
 		return false
 	var h := float(e.get("height", 1.0))
-	var m := Models.placed(str(e.path), h, 0.0, float(e.get("yaw", 0.0)))
+	var m := Models.placed(str(e.path), h, 0.0, float(e.get("yaw", 0.0)), bool(e.get("center", true)))
 	if m == null:
 		return false
 	if _rigid_anim:
@@ -341,7 +385,22 @@ func _build_unit_model() -> bool:
 	_glow_surfs = Models.paint(m, e, _team)
 	height = h
 	footprint = float(e.get("footprint", MODEL_FOOTPRINT.get(type, 1.0)))
-	if e.get("turret") is Dictionary:
+	if e.get("turret") is Dictionary and e.turret.has("node"):
+		# turret = a named node of the unit's own scene: it moves under a pivot at its origin,
+		# so the code-driven yaw / recoil / bob act on it like on a separate turret model
+		var tn := m.find_child(str(e.turret.node), true, false) as Node3D
+		if tn:
+			var txf := m.transform * Models._rel(tn, m)
+			_turret = Node3D.new()
+			_turret.position = txf.origin
+			_body.add_child(_turret)
+			var mz := m.find_child("Muzzle", true, false) as Node3D
+			if mz:
+				_muzzle = (m.transform * Models._rel(mz, m)).origin - txf.origin
+			tn.get_parent().remove_child(tn)
+			_turret.add_child(tn)
+			tn.transform = Transform3D(txf.basis, Vector3.ZERO)
+	elif e.get("turret") is Dictionary:
 		var t: Dictionary = e.turret
 		_turret = Node3D.new()
 		_turret.position = Models.v3(t.get("pos"), Vector3(0, 0.5, 0)) * h
@@ -351,6 +410,12 @@ func _build_unit_model() -> bool:
 			_turret.add_child(tm)
 			_glow_surfs.append_array(Models.paint(tm, e, _team))
 		height = maxf(height, _turret.position.y + float(t.get("height", 0.3)) * h)
+	if e.get("legs") is Dictionary:
+		_leg_spec = e.legs
+		for ln in _leg_spec.get("nodes", []):
+			var leg := m.find_child(str(ln), true, false) as Node3D
+			if leg:
+				_legs.append(leg)
 	if e.get("hand") is Dictionary:
 		_hold(m, e.hand)
 	var aps := m.find_children("*", "AnimationPlayer", true, false)
@@ -360,14 +425,17 @@ func _build_unit_model() -> bool:
 			var nm := str(e.anims[role])
 			if _anim.has_animation(nm):
 				_clips[role] = nm
-				_anim.get_animation(nm).loop_mode = Animation.LOOP_LINEAR
+				var once: bool = str(role) == "attack" and bool(e.get("shot_clip", false))
+				_anim.get_animation(nm).loop_mode = Animation.LOOP_NONE if once else Animation.LOOP_LINEAR
+		_stride = float(e.get("stride", 0.0))
+		_shot_clip = bool(e.get("shot_clip", false))
 		if _clips.has("idle"):
 			_anim.play(_clips.idle)
 			_anim.seek(fmod(id * 0.37, _anim.current_animation_length))   # not in lockstep
 	if type == "worker":
 		var cp := Models.v3(e.get("carry"), Vector3(-0.25, 0.8, 0)) * h
 		_carry = _box(_body, Vector3(0.26, 0.2, 0.26), Mats.glow(CARRY_COL, CARRY_ENERGY), cp, true)
-	_model_shading(true)
+	_model_shading(true, e.get("rim", {}))
 	_team_base(footprint)
 	return true
 
@@ -390,9 +458,22 @@ func _hold(m: Node3D, hd: Dictionary) -> void:
 		ba.add_child(prop)
 
 ## Team rim + shadow budget (#18) on model meshes: only the larger parts cast shadows.
-func _model_shading(rim: bool) -> void:
+## `spec` (manifest `rim`: {intensity, power, base}) narrows or weakens the rim for models
+## that carry their own colours and team trim.
+func _model_shading(rim: bool, spec: Variant = null) -> void:
 	# lighter than the primitives' 0.7: big character heads read as solid team blobs otherwise
-	var rim_mat := Mats.rim(Color(0.0, 0.55, 1.0) if _team.b > _team.r else _team, 0.4)
+	var rim_col := Color(0.0, 0.55, 1.0) if _team.b > _team.r else _team
+	var rim_mat := Mats.rim(rim_col, 0.4)
+	if spec is Dictionary and not spec.is_empty():
+		var key := "%s%s" % [rim_col.to_html(), JSON.stringify(spec)]
+		if not _rim_cache.has(key):
+			var rm: ShaderMaterial = Mats.rim(rim_col, float(spec.get("intensity", 0.4))).duplicate()
+			if spec.has("power"):
+				rm.set_shader_parameter("power", float(spec.power))
+			if spec.has("base"):
+				rm.set_shader_parameter("base", float(spec.base))
+			_rim_cache[key] = rm
+		rim_mat = _rim_cache[key]
 	var parts: Array = []
 	var biggest := 0.0
 	for c in _body.find_children("*", "MeshInstance3D", true, false):
@@ -405,10 +486,18 @@ func _model_shading(rim: bool) -> void:
 		biggest = maxf(biggest, vol)
 	for pv in parts:
 		var mi: MeshInstance3D = pv[0]
-		if rim:
+		if rim and not _glow_only(mi):
 			mi.material_overlay = rim_mat
 		if float(pv[1]) / maxf(biggest, 1e-6) < 0.2:
 			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+## True when every surface of the mesh is a team / emissive one (it glows by itself: no rim).
+func _glow_only(mi: MeshInstance3D) -> bool:
+	var n := 0
+	for g in _glow_surfs:
+		if g[0] == mi:
+			n += 1
+	return mi.mesh != null and n > 0 and n >= mi.mesh.get_surface_count()
 
 ## Pick the clip for the sim state: walk while moving, work while mining / building,
 ## shoot while attacking, else idle.
@@ -422,8 +511,16 @@ func _animate(st: String) -> void:
 	elif st == "attacking" and _clips.has("attack"):
 		role = "attack"
 	var clip: String = _clips.get(role, _clips.get("idle", ""))
-	if clip != "" and _anim.current_animation != clip:
+	# a one-shot clip that has ended keeps its last pose: compare with the assigned clip
+	var now := _anim.assigned_animation if role == "attack" and _shot_clip else _anim.current_animation
+	if clip != "" and now != clip:
 		_anim.play(clip, 0.15)
+	if role == "move" and _stride > 0.0:
+		# step rate follows the real speed (tiles/s over tiles per cycle), so feet do not slide
+		var speed := _prev.distance_to(_cur) * Sim.TICKS_PER_SEC
+		_anim.speed_scale = clampf(speed / _stride * _anim.current_animation_length, 0.5, 2.2)
+	elif not (role == "attack" and _shot_clip):
+		_anim.speed_scale = 1.0
 
 ## Building from a manifest model + optional parts, on the procedural plinth with team trim.
 func _build_building_model() -> bool:
@@ -431,13 +528,13 @@ func _build_building_model() -> bool:
 	if e.is_empty():
 		return false
 	var s := footprint
-	var m := Models.placed(str(e.path), 0.0, float(e.get("fit", 0.8)) * s, float(e.get("yaw", 0.0)))
+	var m := Models.placed(str(e.path), 0.0, float(e.get("fit", 0.8)) * s, float(e.get("yaw", 0.0)), bool(e.get("center", true)))
 	if m == null:
 		return false
 	_body = _model_root
 	var concrete := Mats.matte(Color(0.3, 0.29, 0.32), 0.85)
 	_box(_model_root, Vector3(s * 0.98, 0.16, s * 0.98), concrete, Vector3(0, 0.08, 0))
-	_trim(0.17, s * 0.98, s * 0.98, Mats.glow(_team, 2.6), 0.06)
+	_trim(0.17, s * 0.98, s * 0.98, Mats.glow(_team, 1.5 if Look.on("discs") else 2.6), 0.045 if Look.on("discs") else 0.06)
 	m.position = Models.v3(e.get("pos")) * s + Vector3(0, 0.16, 0)
 	_model_root.add_child(m)
 	_glow_surfs = Models.paint(m, e, _team)
@@ -450,9 +547,11 @@ func _build_building_model() -> bool:
 			_model_root.add_child(pm)
 			_glow_surfs.append_array(Models.paint(pm, e, _team))
 	var b := Models.bounds(_model_root)
-	height = b.end.y
+	height = float(e.height) + 0.16 if e.has("height") else b.end.y
 	for v in e.get("vents", []):
 		vents.append(Models.v3(v) * s)
+	for vn in m.find_children("Vent*", "Node3D", true, false):   # marker nodes baked into the model
+		vents.append(Models._rel(vn, _model_root).origin)
 	if type == "hq":
 		var l := OmniLight3D.new()
 		l.light_color = _team
@@ -460,6 +559,16 @@ func _build_building_model() -> bool:
 		l.omni_range = 7.0
 		l.position = Vector3(0, minf(height * 0.6, 2.5), 0)
 		_model_root.add_child(l)
+		if Look.on("signs"):
+			# painted name plate over the street-side door (look-dev #49): the Hackers squat
+			# a telegraph exchange, the Suits trade as Brass & Sons
+			var sm := Mats.sign_mat(4 if faction == "hackers" else 2, 0.0, 0.0)
+			if sm != null:
+				var tex: Texture2D = sm.get_shader_parameter("tex")
+				var q := QuadMesh.new()
+				q.size = Vector2(s * 0.62, s * 0.62 * tex.get_height() / float(tex.get_width()))
+				var smi := _mesh(_model_root, q, sm, Vector3(0, 0.75, s * 0.5 + 0.12), Vector3(-0.45, 0, 0), true)
+				smi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	# shadow budget: small parts don't cast
 	var biggest := 0.0
 	var vols := {}
@@ -492,7 +601,7 @@ func _build_resource_model() -> bool:
 	var e := Models.entry("model.resource." + type)
 	if e.is_empty():
 		return false
-	var m := Models.placed(str(e.path), 0.0, float(e.get("fit", 1.1)), float((id * 137) % 360))
+	var m := Models.placed(str(e.path), 0.0, float(e.get("fit", 1.1)), float((id * 137) % 360), bool(e.get("center", true)))
 	if m == null:
 		return false
 	height = 0.9
@@ -503,6 +612,11 @@ func _build_resource_model() -> bool:
 	height = maxf(0.5, Models.bounds(_model_root).end.y)
 	for c in m.find_children("*", "MeshInstance3D", true, false):
 		(c as MeshInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	if Look.on("discs"):
+		var pm := PlaneMesh.new()
+		pm.size = Vector2(1.75, 1.75)
+		_mesh(_model_root, pm, Mats.unit_base(Art.AMBER, 0.55, 0.5), Vector3(0, 0.03, 0), Vector3.ZERO, true)
+		return true
 	_cyl(_model_root, 0.5, 0.55, 0.02, Mats.additive(Color(1.0, 0.6, 0.2, 0.08)), Vector3(0, 0.02, 0), Vector3.ZERO, 16, true)
 	_torus(_model_root, 0.5, 0.55, Mats.glow(Art.AMBER, 1.6), Vector3(0, 0.03, 0))
 	return true
@@ -641,6 +755,13 @@ func _build_unit() -> void:
 
 ## Neon ring + soft team-coloured pool under a unit.
 func _team_base(fp: float) -> void:
+	if Look.on("discs"):
+		# one quad: contact shadow + thin team ring (#49); the glowing disc hid the unit
+		var pm := PlaneMesh.new()
+		pm.size = Vector2(fp * 1.36, fp * 1.36)
+		var base := _mesh(_model_root, pm, Mats.unit_base(_team), Vector3(0, 0.03, 0), Vector3.ZERO, true)
+		base.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		return
 	var ring := _torus(_model_root, fp * 0.42, fp * 0.42 + 0.06, Mats.glow(_team, 2.2), Vector3(0, 0.03, 0))
 	ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var under := _cyl(_model_root, fp * 0.52, fp * 0.52, 0.01, Mats.additive(Color(_team.r, _team.g, _team.b, 0.16)), Vector3(0, 0.015, 0), Vector3.ZERO, 20, true)
@@ -686,7 +807,7 @@ func _build_building() -> void:
 	var acc := Mats.glow(Art.faction_accent(faction), 2.2)
 	# plinth / footprint pad with neon edge
 	_box(_model_root, Vector3(s * 0.98, 0.16, s * 0.98), concrete, Vector3(0, 0.08, 0))
-	_trim(0.17, s * 0.98, s * 0.98, team_glow, 0.06)
+	_trim(0.17, s * 0.98, s * 0.98, Mats.glow(_team, 1.5) if Look.on("discs") else team_glow, 0.045 if Look.on("discs") else 0.06)
 	match type:
 		"hq":
 			if hack:

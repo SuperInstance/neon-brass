@@ -27,8 +27,10 @@ A 1v1 real-time strategy game built in Godot 4. The setting is a steampunk city 
 - **Both factions field infantry and tanks.** Combat must look good: projectiles, muzzle flashes, explosions, neon glow, screen shake.
 - **The setting is an original steampunk + neon urban world.** Brass, gears and steam pipes sit under neon signs at night. It is our own game and does not copy any existing RTS's names, units, art or maps.
 
-## Assets come from others, never made by us
-Only these licences are allowed:
+## Assets: open-licensed, or generated / made by us
+Assets either come from others under one of these licences, or are generated or made by us.
+
+Licences allowed for third-party assets:
 - **CC0**
 - **CC-BY / CC-BY-SA:** attribution is fine.
 - **MIT / Apache-2.0**
@@ -36,9 +38,10 @@ Only these licences are allowed:
 Not allowed:
 - "royalty-free" or custom-licence packs
 - NC (non-commercial) or ND (no-derivatives) licences
-- AI-generated assets of unclear origin
 
-Every asset is logged in `ASSETS.md` with its file path, source URL, author, licence, and any attribution text.
+Every third-party asset is logged in `ASSETS.md` with its file path, source URL, author, licence, and any attribution text.
+
+Every generated asset (AI-generated included) must be logged in `ASSETS.md` with its file path, the tool/provider and model, the date, the prompt (or a pointer to a prompt file), and who generated it. A generated asset without that row does not go in.
 
 Places to start looking (always check the licence on each item's own page):
 - Kenney.nl (CC0)

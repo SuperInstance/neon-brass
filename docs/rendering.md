@@ -40,6 +40,33 @@ instanced model (glTF) before showing it. 2D/UI is not affected (the LUT is 3D-o
 UI textures as they are. Custom shaders: vec3/vec4 uniforms *without* `source_color` and
 values computed in the shader already match.
 
+## Look-dev pass (#49)
+
+An illustrated night look on the Metal/Vulkan renderers, learned from Hollowcore (MIT; credits in `ASSETS.md` "Third-party code"). gl_compatibility keeps the old look: every switch is false when `Mats.rd` is false. Palette and value rules: [art-direction.md](art-direction.md). Before/after frames: `docs/screens/lookdev/`.
+
+Switches live in `render/look.gd` (`Look.on("<feature>")`). All are on by default. Turn features off with `-- --look-off=<a,b|all>`, or the whole pass with Settings > "Illustrated night look" (`render/lookdev`).
+
+| Feature | What it does | Where |
+|---|---|---|
+| `value` | Neutral dark street, dimmer and less violet ambient / moon / sky, deep teal haze, glow threshold raised so only neon and emissive bloom, amber city windows, darker grounded walls | `WorldView._build_environment`, `ground.gdshader`, `kit_night.gdshaderinc`, `tower.gdshaderinc` (`look` uniform) |
+| `lightmap` | `LightMap`: a 4-texel-per-tile half-float texture (pools are small with a defined rim; openness is baked at 2 texels per tile and upsampled; bake about 70 ms, a restamp 2 to 4 ms), RGB = coloured light at street level, A = openness. Baked once from neon signs, street lamps, vents and city blocks (contact darkening plus moon shadows); buildings (team pool, base darkening, shadow) and brass nodes are restamped when that set changes. Ground, city walls and mist sample it. With it on, the 26 static omni lights are hidden and the moon casts no real shadows | `render/lightmap.gd`, `WorldView._apply_look` / `_update_lightmap` |
+| `ink`, `mist`, `inkfx` | Ink where the second difference of view depth is large (silhouettes) or small but non-zero (creases), and a low mist layer that only shows where the light map is lit. `LookInkEffect` is a CompositorEffect: one blended full-screen triangle drawn into the resolved colour buffer after the transparent pass, reading sample 0 of the MSAA depth buffer, so the scene pass is not split. `--look-off=inkfx` (or a failed pipeline) falls back to the older depth-reading quad on the camera | `render/look_ink_effect.gd`; fallback `shaders/post_ink.gdshader`, `LookPost.ink_pass` |
+| `grade` | Lift / gain and luminance-dependent saturation (darks lose their colour cast, brights keep it) in a 32x32x32 colour-correction LUT that also contains the compat curve | `LookPost.grade_lut` |
+| `vignette`, `grain` | Alpha-blended canvas layer between the 3D view and the HUD (no screen copy) | `shaders/post_film.gdshader`, `LookPost.film_overlay` |
+| `discs` | Units stand on one quad with a contact shadow and a thin team ring instead of a glowing disc and torus; rims add a little flat team light; unit parts skip the shadow pass; thinner, dimmer building base trims | `shaders/unit_base.gdshader`, `Mats.unit_base`, `EntityVisual` |
+| `detail` | Street macro variation and oil patches (from the asphalt roughness map at low frequency), painted wet asphalt and cobbled 6x6 sections (two tiling detail maps made from the concept art, `assets/terrain/neon_brass_concept/`; the road map is read in two orientations swapped by the macro noise so its repeat does not show), brass manholes, framed brass grates, puddles that mirror the light map | `ground.gdshader` (`look_detail`) |
+| `signs` | Painted street signs (seven RGBA cutouts from the concept art, `assets/props/neon_brass_concept/`) on quads that face the camera side and lean back toward it, instead of plain neon boxes: flat on a south wall, as a blade sign with a bracket on east / west walls; a north-wall sign moves to the south wall. Each sign sets its own light-map pool colour. The Hackers HQ carries TELEGRAPH, the Suits HQ BRASS & SONS | `shaders/sign.gdshader`, `Mats.SIGNS` / `Mats.sign_mat`, `WorldView._build_city`, `EntityVisual._build_building_model` |
+| `marks`, `debris` | Persistent scorch / voronoi-crack decals with cooling embers (160-mark ring buffer) and a 480-chunk debris pool where things die; one MultiMesh each | `render/battle_marks.gd`, `shaders/marks.gdshader` |
+
+Rules for new content under the look:
+
+- World shaders that should take the look register through `WorldView._register_fog` (or append to `_look_mats`); they then receive `light_tex`, `look` and `look_detail`.
+- Light a place by adding a source to the light map (`lightmap.add_light` before the bake, or a stamp in `_update_lightmap`), not with a new OmniLight3D. Short-lived effect lights (muzzle, explosion) stay real lights.
+- Transparent ground overlays that must sit under the ink / mist pass use `render_priority` below -100 (marks -120, unit bases -110).
+- Keep emissive below about 1.15 (pre-LUT) unless it should bloom.
+
+Cost (M4, mobile renderer, 3200x1800, MSAA 4x, stress replay, same session, two runs each): lead tip 107 / 106 fps (1335 draws), pass fully off 103, pass on 104 / 104 (806 draws). History: with ink as a depth-reading quad the pass ran at 94, because on the mobile renderer a depth read from a material ends the opaque render pass and resolves the 4x depth buffer; as a compositor effect it costs about 10 fps less. Hiding the static omni lights, baking the moon shadows and dropping unit shadow casters (about 530 fewer draws) pays for the rest. `fight_gl_compatibility.jpg` in `docs/screens/lookdev/` shows the unchanged fallback.
+
 ## 3D resolution and AA
 
 `Settings` "3D resolution" Auto renders 3D at up to 3200 px wide on Metal/Vulkan (a 2x
@@ -64,3 +91,37 @@ during load. `--no-prewarm` turns it off for A/B.
 - Cold shader cache: put `[rendering]\nshader_compiler/shader_cache/enabled=false` in a
   temporary `game/override.cfg` (do not commit it).
 - Hitch run: `godot --resolution 3200x1800 --path game -- --spectate --speed=8 --perf=30`.
+
+## Models (#49)
+
+The six faction buildings, the brass node, the two tanks and the four infantry / worker characters are bespoke low-poly models generated by Blender scripts, in place of the Kenney kit stand-ins. Frames: `docs/screens/models/` (before = `--look-off=models`).
+
+| What | Where |
+|---|---|
+| Generator | `game/assets/tools/blender/nb_models.py` (one function per model) on the small kit in `nb_kit.py`. `blender -b --python game/assets/tools/blender/nb_models.py -- [--only=a,b] [--sheet=<dir>]` writes `game/assets/models/neon_brass/<name>.glb` and `nb_models.stats.json` (triangles, bounds, `fit`). Deterministic: a re-run gives byte-identical GLBs |
+| Manifest | `python3 game/assets/tools/blender/nb_manifest.py` rewrites the `model.*` lines from the stats file and keeps the previous (Kenney) entry in `legacy` |
+| Kill switch | `Look.on("models")`, a content switch: on with every renderer (gl_compatibility too) and when the look pass is off. `-- --look-off=models` (or `all`) makes `Models.entry()` return the `legacy` entry |
+| Viewer | `godot --resolution 1600x900 --path game -s res://assets/tools/blender/nb_showcase.gd -- --out=<png> [--focus=8,8|24,25] [--dist=13] [--fight]`: both bases on the open test map through the real `WorldView` |
+
+Authoring rules (what the game code relies on):
+
+- Godot coordinates, 1 unit = 1 tile, base at y = 0, street side = +z (toward the camera), vehicles face +x. Models are authored about their footprint centre and the entries set `"center": false`, so the origin is kept; `fit` is still "largest footprint side / sim footprint" and comes from the stats file. Nothing may reach past the footprint (`reach` in the stats, at most 0.96 now).
+- The top is the hero: the game camera looks down steeply, so roofs carry the silhouette, the neon and the colour; fronts get doors and windows only.
+- Flat named materials, no textures, at most 6 per model. The names are the contract with `Models.paint`: `team` = team-colour neon (`team`), `glass` = dark glass lit in the team colour (`team_glow`), `glow` / `crystal` = fixed warm light (`emit`). All other names keep the colour set in the script's `PALETTE` (through `Mats.adapt_model`). Brass and copper are bright and only slightly metallic: at night a strongly metallic yellow reflects the dark sky and reads olive.
+- Marker empties: `Vent*` on a building become steam vents (no `vents` list needed).
+- `height` on a building entry overrides the bounds for the health bar and the baked shadow (the Hackers HQ mast would otherwise count).
+
+Tanks (`tank_hackers.glb`, `tank_suits.glb`) are two rigid meshes in one scene, `Hull` and `Turret`, with the turret node's origin at its pivot. The entry says `"turret": {"node": "Turret"}`: `EntityVisual._build_unit_model` moves that node under the same `_turret` pivot the Kenney turret used, so the code-driven yaw, recoil and bob are unchanged. A `Muzzle` marker sets where shots leave (`muzzle_world`). `height` on a unit entry is the whole model's height from the stats file, so the scale is 1. Rattletrap (Hackers) is a boiler walker with two more nodes, `LegL` and `LegR`, whose origins are the hips: the entry's `"legs": {nodes, swing, stride, max_rate}` makes `EntityVisual._walk_legs` swing them in opposite phase while it moves (rate = speed / stride, capped at `max_rate` cycles a second, so at full speed the feet still slide a little). Brassback (Suits) is a tracked twin-gun tank. 810 / 5 and 524 / 4 triangles / materials. Both carry panels in the material `teampaint` (boiler band, dome crown, knee pads and toe caps; turret roof, glacis and fender tops): the entries list it under `team_glow` at 0.5, a dim team light on a dark base that reads as paint, next to the brighter `team` neon trim.
+
+Budget (triangles / materials): Hackers HQ 1522 / 6, barracks 592 / 5, factory 1054 / 5; Suits HQ 1244 / 4, barracks 1000 / 5, factory 1048 / 4; brass node 484 / 3. Each building is one mesh, so one draw per material, where a Kenney building was a hangar plus two to three parts.
+
+Characters (`worker_hackers`, `worker_suits`, `infantry_hackers`, `infantry_suits`) come from `game/assets/tools/blender/nb_characters.py` (same arguments; stats in `nb_characters.stats.json`; `--sheet` also renders one frame of every clip). Each is a 7-bone rig (`root`, `torso`, `head`, `arm.L`, `arm.R`, `leg.L`, `leg.R`) with two skinned meshes: `Body`, one material `paint` whose colours are vertex colours, and `Team`, material `team`. So a character is two draws plus the rim on the body, where a Kenney character with its blaster was more.
+
+- Clips are Blender actions exported from NLA tracks: `idle`, `walk`, and `work` (workers) or `shoot` (infantry). The manifest `anims` maps the roles `idle` / `move` / `work` / `attack` to them, so `EntityVisual._animate` is unchanged. The infantry rest pose is the aiming pose and the rifle is part of the torso: no `hand` prop.
+- Every vertex is weighted to exactly one bone. GL Compatibility therefore still splits the mesh into rigid parts (`Models.rigidify`, which now carries vertex colours).
+- `"vertex_color": ["paint"]` in the entry makes `Models.paint` use a matte vertex-colour material. The vertex colours hold the palette's sRGB values unconverted, which matches how `Mats.col` shows material colours on Metal; on GL the material decodes them (`vertex_color_is_srgb`).
+- A mesh whose surfaces are all team / emissive gets no rim overlay (it already glows), which saves a draw per character.
+- Triangles: Tinker 408, Clerk-Unit 694, Cutout 346, Enforcer 396.
+- `"rim": {intensity, power, base}` on a unit entry replaces the default team rim (0.4, 3.4, look base). The Hackers characters use a thin weak one with no flat team light (0.2, 5, 0), and a warm palette with no blue or near-black, so the hood, coat and pack keep their own colours under the blue night light; team colour stays on the `Team` mesh and the ground ring. The Suits characters keep the default rim.
+- `stride` (tiles per walk cycle, from the stats file) makes the walk clip's speed follow the unit's real speed, so feet do not slide; `"shot_clip": true` makes the `shoot` clip a one-shot recoil that `on_fire` restarts for every shot instead of a loop.
+- Motion test: `godot --resolution 960x540 --path game --write-movie <abs>.avi --fixed-fps 30 -s res://assets/tools/blender/nb_motion.gd -- --scene=duel|workers|cutouts|tanks [--player=0|1] [--follow=<i>] [--dist=5] [--seconds=8]`. Capture: `docs/screens/models/motion_characters_walker.mp4`, frame sheets `motion_sheet_*.jpg`.
