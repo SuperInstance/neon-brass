@@ -27,6 +27,7 @@ the student's pace comes from its own latency, not from waits copied from a bot.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import random
@@ -493,6 +494,9 @@ def select(a) -> dict:
     stats = defaultdict(int)
 
     def league_seat(md):
+        if md.get("variant") and md.get("opponent"):   # a row select() already kept: it names both seats
+            p = int(md.get("player", 0))
+            return [md["variant"], md["opponent"]] if p == 0 else [md["opponent"], md["variant"]]
         mid = str(md.get("match_id", ""))
         tag = str(md.get("batch_id", "")) or a.batch_tag
         v = by_pairing.get((tag, mid.split("__")[0]))
@@ -501,6 +505,7 @@ def select(a) -> dict:
         return v
 
     eligible = []                       # (row index, variant, faction)
+    seen_rows: set[str] = set()
     for i, row in enumerate(read_jsonl(Path(a.inp))):
         md = row.get("metadata") or {}
         v = league_seat(md)
@@ -513,9 +518,14 @@ def select(a) -> dict:
             stats["not_won"] += 1
         elif elo.get(v[1 - p], 0.0) < a.min_opp_elo:
             stats["weak_opponent"] += 1
-        elif _strip_wait(row) is None:
+        elif (sr := _strip_wait(row)) is None:
             stats["wait_only"] += 1
         else:
+            key = hashlib.sha1(json.dumps(sr["prompt"][1:], sort_keys=True).encode()).hexdigest()
+            if key in seen_rows:            # same state text and same answer (e.g. an opening two games share)
+                stats["duplicate"] += 1
+                continue
+            seen_rows.add(key)
             eligible.append((i, v[p], str(md.get("faction", "?"))))
     rng = random.Random(a.seed)
     rng.shuffle(eligible)

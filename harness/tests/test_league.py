@@ -168,12 +168,19 @@ class LeagueRateTest(unittest.TestCase):
             self.assertEqual(st.get("kept", 0), 0)
             self.assertEqual(st["weak_opponent"], 2)   # both won rows of the recorded seat
             many = [row("g00000__hs__s1", 0, True, ["train"]) for _ in range(5)] + [row("g00001__sh__s2", 1, True, ["build"]) for _ in range(2)]
+            for i, r in enumerate(many):
+                r["prompt"][1]["content"] = f"u{i}"          # distinct states (identical rows are dropped as duplicates)
+            many.append(json.loads(json.dumps(many[0])))
             (td / "m.jsonl").write_text("".join(json.dumps(r) + "\n" for r in many))
             ns = dict(batch=str(td / "b.json"), ratings=str(td / "r.json"), inp=str(td / "m.jsonl"), min_opp_elo=0.0,
                       out=str(td / "o.jsonl"), batch_tag="", seed=0)
-            self.assertEqual(vl.select(argparse.Namespace(**ns, cap_per_variant=3, balance_factions=False))["kept"], 3)
+            st = vl.select(argparse.Namespace(**ns, cap_per_variant=3, balance_factions=False))
+            self.assertEqual((st["kept"], st["duplicate"]), (3, 1))
             st = vl.select(argparse.Namespace(**ns, cap_per_variant=0, balance_factions=True))
             self.assertEqual((st["kept"], st["faction_balance_dropped"]), (4, 3))   # 2 hackers + 2 suits
+            # selected rows carry their seats, so a second select (another league's batch, new ratings) still reads them
+            ns2 = dict(ns, inp=str(td / "o.jsonl"), out=str(td / "o2.jsonl"))
+            self.assertEqual(vl.select(argparse.Namespace(**ns2, cap_per_variant=0, balance_factions=False))["kept"], 4)
 
 
 if __name__ == "__main__":
