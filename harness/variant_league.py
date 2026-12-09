@@ -479,41 +479,80 @@ def _strip_wait(row: dict) -> dict | None:
 
 
 def select(a) -> dict:
-    batch = json.loads(Path(a.batch).read_text())
+    """Winning turns of recording seats against opponents rated >= --min-opp-elo, wait() stripped. Then, so no
+    style or side dominates: at most --cap-per-variant rows per variant and, with --balance-factions, as many
+    Hackers rows as Suits rows (random, seeded). Two passes over the export; rows are never all held in memory."""
     elo = {r["variant"]: r["elo"] for r in json.loads(Path(a.ratings).read_text())["ratings"]}
-    paced = {v["name"] for v in batch.get("variants", []) if v.get("paced")}
-    every = {v["name"]: v.get("tune", {}).get("every") for v in batch.get("variants", [])}
-    by_pairing = {p["name"]: p["v"] for p in batch["pairings"]}
+    paced, every, by_pairing = set(), {}, {}
+    for bp in a.batch.split(","):
+        batch = json.loads(Path(bp).read_text())
+        paced |= {v["name"] for v in batch.get("variants", []) if v.get("paced")}
+        every.update({v["name"]: v.get("tune", {}).get("every") for v in batch.get("variants", [])})
+        tag = batch.get("batch_id", "")
+        by_pairing.update({(tag, p["name"]): p["v"] for p in batch["pairings"]})
     stats = defaultdict(int)
-    kept_games = set()
+
+    def league_seat(md):
+        mid = str(md.get("match_id", ""))
+        tag = str(md.get("batch_id", "")) or a.batch_tag
+        v = by_pairing.get((tag, mid.split("__")[0]))
+        if v is None and len({t for t, _ in by_pairing}) == 1:   # one league: match ids alone are unique
+            v = by_pairing.get((next(iter(by_pairing))[0], mid.split("__")[0]))
+        return v
+
+    eligible = []                       # (row index, variant, faction)
+    for i, row in enumerate(read_jsonl(Path(a.inp))):
+        md = row.get("metadata") or {}
+        v = league_seat(md)
+        p = int(md.get("player", -1))
+        if v is None or p not in (0, 1):
+            stats["not_league"] += 1
+        elif v[p] not in paced:
+            stats["not_recorded_seat"] += 1
+        elif not md.get("won", False):
+            stats["not_won"] += 1
+        elif elo.get(v[1 - p], 0.0) < a.min_opp_elo:
+            stats["weak_opponent"] += 1
+        elif _strip_wait(row) is None:
+            stats["wait_only"] += 1
+        else:
+            eligible.append((i, v[p], str(md.get("faction", "?"))))
+    rng = random.Random(a.seed)
+    rng.shuffle(eligible)
+    if a.cap_per_variant:
+        seen = defaultdict(int)
+        capped = []
+        for e in eligible:
+            seen[e[1]] += 1
+            if seen[e[1]] <= a.cap_per_variant:
+                capped.append(e)
+        stats["over_variant_cap"] = len(eligible) - len(capped)
+        eligible = capped
+    if a.balance_factions:
+        by_f = defaultdict(list)
+        for e in eligible:
+            by_f[e[2]].append(e)
+        n = min(len(by_f.get("hackers", [])), len(by_f.get("suits", [])))
+        eligible = by_f.get("hackers", [])[:n] + by_f.get("suits", [])[:n]
+        stats["faction_balance_dropped"] = sum(len(x) for x in by_f.values()) - len(eligible)
+    keep = {e[0] for e in eligible}
+    kept_games, kept_variants = set(), set()
     with open(a.out, "w") as fo:
-        for row in read_jsonl(Path(a.inp)):
+        for i, row in enumerate(read_jsonl(Path(a.inp))):
+            if i not in keep:
+                continue
             md = row.get("metadata") or {}
-            v = by_pairing.get(str(md.get("match_id", "")).split("__")[0])
-            p = int(md.get("player", -1))
-            if v is None or p not in (0, 1):
-                stats["not_league"] += 1
-                continue
-            if v[p] not in paced:
-                stats["not_recorded_seat"] += 1
-                continue
-            if not md.get("won", False):
-                stats["not_won"] += 1
-                continue
-            opp = elo.get(v[1 - p], 0.0)
-            if opp < a.min_opp_elo:
-                stats["weak_opponent"] += 1
-                continue
+            v = league_seat(md)
+            p = int(md["player"])
             r = _strip_wait(row)
-            if r is None:
-                stats["wait_only"] += 1
-                continue
-            r["metadata"] = dict(md, source="league", variant=v[p], opponent=v[1 - p], opponent_elo=opp,
-                                 every=every.get(v[p]))
+            r["metadata"] = dict(md, source="league", variant=v[p], opponent=v[1 - p],
+                                 opponent_elo=elo.get(v[1 - p], 0.0), every=every.get(v[p]))
             fo.write(json.dumps(r, ensure_ascii=False, separators=(",", ":")) + "\n")
             stats["kept"] += 1
             kept_games.add(md.get("match_id"))
+            kept_variants.add(v[p])
     stats["games"] = len(kept_games)
+    stats["variants"] = len(kept_variants)
     return dict(stats)
 
 
@@ -555,6 +594,10 @@ def main(argv=None) -> int:
     s.add_argument("ratings")
     s.add_argument("inp")
     s.add_argument("--min-opp-elo", type=float, default=0.0)
+    s.add_argument("--cap-per-variant", type=int, default=0, help="max rows per variant (0 = no cap)")
+    s.add_argument("--balance-factions", action="store_true", help="as many Hackers rows as Suits rows")
+    s.add_argument("--batch-tag", default="", help="batch_id of the export when several batches are passed")
+    s.add_argument("--seed", type=int, default=0)
     s.add_argument("--out", required=True)
     a = ap.parse_args(argv)
     if a.cmd == "gen":

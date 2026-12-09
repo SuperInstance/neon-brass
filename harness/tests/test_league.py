@@ -146,7 +146,7 @@ class LeagueRateTest(unittest.TestCase):
                                    {"role": "assistant", "content": "", "tool_calls": [
                                        {"id": f"call_{i}", "type": "function", "function": {"name": n, "arguments": {}}}
                                        for i, n in enumerate(calls)]}],
-                        "metadata": {"match_id": mid, "player": player, "won": won}}
+                        "metadata": {"match_id": mid, "player": player, "won": won, "faction": "suits" if player else "hackers"}}
             rows = [row("g00000__hs__s1", 0, True, ["train", "wait"]),   # kept, wait stripped
                     row("g00000__hs__s1", 0, True, ["wait"]),            # wait only
                     row("g00000__hs__s1", 1, False, ["train"]),          # anchor seat
@@ -154,7 +154,8 @@ class LeagueRateTest(unittest.TestCase):
                     row("other__hs__s3", 0, True, ["train"])]            # not a league game
             (td / "x.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
             st = vl.select(argparse.Namespace(batch=str(td / "b.json"), ratings=str(td / "r.json"),
-                                              inp=str(td / "x.jsonl"), min_opp_elo=0.0, out=str(td / "o.jsonl")))
+                                              inp=str(td / "x.jsonl"), min_opp_elo=0.0, out=str(td / "o.jsonl"),
+                                              cap_per_variant=0, balance_factions=False, batch_tag="", seed=0))
             self.assertEqual(st["kept"], 1)
             self.assertEqual((st["wait_only"], st["not_recorded_seat"], st["not_won"], st["not_league"]), (1, 1, 1, 1))
             out = [json.loads(x) for x in (td / "o.jsonl").read_text().splitlines()]
@@ -162,9 +163,17 @@ class LeagueRateTest(unittest.TestCase):
             self.assertEqual(names, ["train"])
             self.assertEqual(out[0]["metadata"]["opponent"], "normal")
             st = vl.select(argparse.Namespace(batch=str(td / "b.json"), ratings=str(td / "r.json"),
-                                              inp=str(td / "x.jsonl"), min_opp_elo=5000.0, out=str(td / "o.jsonl")))
+                                              inp=str(td / "x.jsonl"), min_opp_elo=5000.0, out=str(td / "o.jsonl"),
+                                              cap_per_variant=0, balance_factions=False, batch_tag="", seed=0))
             self.assertEqual(st.get("kept", 0), 0)
             self.assertEqual(st["weak_opponent"], 2)   # both won rows of the recorded seat
+            many = [row("g00000__hs__s1", 0, True, ["train"]) for _ in range(5)] + [row("g00001__sh__s2", 1, True, ["build"]) for _ in range(2)]
+            (td / "m.jsonl").write_text("".join(json.dumps(r) + "\n" for r in many))
+            ns = dict(batch=str(td / "b.json"), ratings=str(td / "r.json"), inp=str(td / "m.jsonl"), min_opp_elo=0.0,
+                      out=str(td / "o.jsonl"), batch_tag="", seed=0)
+            self.assertEqual(vl.select(argparse.Namespace(**ns, cap_per_variant=3, balance_factions=False))["kept"], 3)
+            st = vl.select(argparse.Namespace(**ns, cap_per_variant=0, balance_factions=True))
+            self.assertEqual((st["kept"], st["faction_balance_dropped"]), (4, 3))   # 2 hackers + 2 suits
 
 
 if __name__ == "__main__":
