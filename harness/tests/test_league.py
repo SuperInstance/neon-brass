@@ -12,7 +12,8 @@ from common import is_eval_seed
 
 def gen_args(**kw):
     a = dict(variants=20, games=50, paced_frac=0.5, seed=3, seed_start=899990, max_ticks=36000, batch_id="lg", out="lg.json",
-             anchor_frac=0.0, parent_batch="", parent_ratings="", keep=15, opp_top=15, prefix="w", fresh=0, paced_every="")
+             anchor_frac=0.0, parent_batch="", parent_ratings="", keep=15, opp_top=15, prefix="w", fresh=0, paced_every="", diverse=False, candidates=50,
+             rematch=False, rematch_up=50.0, rematch_width=200.0)
     a.update(kw)
     return argparse.Namespace(**a)
 
@@ -71,6 +72,36 @@ class LeagueGenTest(unittest.TestCase):
         self.assertGreater(vs_anchor, 70)                                     # ~half the games
         k = kids[0]
         self.assertEqual(set(k["tune"]), set(next(v for v in paced if v["name"] == k["parent"])["tune"]))
+
+    def test_diverse_and_rematch(self):
+        b = vl.gen(gen_args(diverse=True, variants=40, paced_every="20,60,100", games=120))
+        rec = [v for v in b["variants"] if v["paced"]]
+        self.assertEqual(len(rec), 40)
+        self.assertEqual(len({v["archetype"] for v in rec}), len(vl.ARCHETYPES))      # every style present
+        self.assertEqual({v["tune"]["every"] for v in rec}, {20, 60, 100})
+        self.assertEqual(len({json.dumps(v["tune"], sort_keys=True) for v in rec}), 40)
+        for v in rec:
+            self.assertIn(v["tune"]["target"], ("hq", "economy", "army"))
+        ratings = {"ratings": [{"variant": v["name"], "elo": 900 + 10 * i} for i, v in enumerate(b["variants"])]}
+        with tempfile.TemporaryDirectory() as td:
+            (Path(td) / "b.json").write_text(json.dumps(b))
+            (Path(td) / "r.json").write_text(json.dumps(ratings))
+            r = vl.gen(gen_args(rematch=True, parent_batch=str(Path(td) / "b.json"), parent_ratings=str(Path(td) / "r.json"),
+                                games=200, seed_start=60000, anchor_frac=0.25))
+        self.assertEqual(r["variants"], b["variants"])                                  # same variants, no mutation
+        self.assertEqual(len(r["pairings"]), 200)
+        self.assertTrue(40 < sum(1 for p in r["pairings"] if {"normal", "hard"} & set(p["v"])) < 80)
+
+    def test_fingerprint(self):
+        ds = [{"tick": 100, "commands": [{"tool": "build", "building": "barracks"}, {"tool": "train", "unit": "worker", "count": 2}],
+               "results": [{"ok": True}, {"ok": True}], "thinking": "harass: 3 units -> (50,50)"},
+              {"tick": 4000, "commands": [{"tool": "attack_move", "units": [1, 2, 3, 4]}, {"tool": "train", "unit": "tank"}],
+               "results": [{"ok": True}, {"ok": True}], "thinking": "wave 1: x; raid economy at (50,50)"},
+              {"tick": 4100, "commands": [{"tool": "build", "building": "factory"}], "results": [{"ok": False}]}]
+        fp = vl.fingerprint(ds)
+        self.assertEqual((fp["first_barracks"], fp["first_factory"], fp["workers_by_3min"]), (100, 36000, 2))
+        self.assertEqual((fp["first_attack"], fp["first_wave"], fp["tank_share"]), (4000, 4, 1.0))
+        self.assertEqual((fp["harass_orders"], fp["eco_raids"], fp["waves"]), (1, 1, 1))
 
     def test_anchor_seat_is_plain_level(self):
         self.assertEqual(vl.seat({"name": "hard", "archetype": "anchor", "paced": False, "tune": {}}),
