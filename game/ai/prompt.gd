@@ -248,7 +248,7 @@ static func user_message_rules(obs: Dictionary, ctx: Dictionary, notes: Array, f
 	var mt: int = int(ctx.get("max_ticks", 0))
 	if mt > 0:
 		head += " Tick limit %d." % mt
-	return head + "\n" + user_message_lite(obs, ctx, notes, {}, false, plan)
+	return head + "\n" + user_message_lite(obs, ctx, notes, {}, false, plan, true)
 
 
 static func _call_text(c: Dictionary, text_protocol: bool) -> String:
@@ -297,7 +297,9 @@ static func _pos(e: Dictionary) -> String:
 	return "(%d,%d)" % [int(float(e.get("x", 0))), int(float(e.get("y", 0)))]
 
 
-static func state_text(obs: Dictionary) -> String:
+## all_worker_ids (rules prompt): list every worker id, not only idle ones, so a model without the
+## advisor can pick a worker to build or move.
+static func state_text(obs: Dictionary, all_worker_ids: bool = false) -> String:
 	var L := PackedStringArray()
 	var res: Dictionary = obs.get("resources", {})
 	var own: Dictionary = obs.get("own", {})
@@ -314,7 +316,10 @@ static func state_text(obs: Dictionary) -> String:
 	var units: Array = own_units(obs)
 	var workers: Array = units.filter(func(u): return String(u.get("type", "")) == "worker")
 	var idle: Array = workers.filter(func(u): return String(u.get("state", "")) == "idle")
-	L.append("Your workers: %d (%d idle%s)." % [workers.size(), idle.size(), (": " + _ids_text(idle)) if not idle.is_empty() else ""])
+	if all_worker_ids and not workers.is_empty():
+		L.append("Your workers: %d [ids %s] (%d idle%s)." % [workers.size(), _ids_text(workers, 40), idle.size(), (": " + _ids_text(idle)) if not idle.is_empty() else ""])
+	else:
+		L.append("Your workers: %d (%d idle%s)." % [workers.size(), idle.size(), (": " + _ids_text(idle)) if not idle.is_empty() else ""])
 	for t in ["infantry", "tank"]:
 		var g: Array = units.filter(func(u): return String(u.get("type", "")) == t)
 		if not g.is_empty():
@@ -377,7 +382,7 @@ static func state_text(obs: Dictionary) -> String:
 	return "\n".join(L)
 
 
-static func user_message_lite(obs: Dictionary, ctx: Dictionary, notes: Array, advice: Dictionary, text_protocol: bool, plan: bool = false) -> String:
+static func user_message_lite(obs: Dictionary, ctx: Dictionary, notes: Array, advice: Dictionary, text_protocol: bool, plan: bool = false, all_worker_ids: bool = false) -> String:
 	var lines := PackedStringArray()
 	var tick: int = int(obs.get("tick", ctx.get("tick", 0)))
 	lines.append("Tick %d (%s)." % [tick, String(obs.get("clock", _clock(tick)))])
@@ -393,7 +398,7 @@ static func user_message_lite(obs: Dictionary, ctx: Dictionary, notes: Array, ad
 	if not notes.is_empty():
 		lines.append("Your recent notes: " + " | ".join(PackedStringArray(notes)))
 	lines.append("STATE")
-	lines.append(state_text(obs))
+	lines.append(state_text(obs, all_worker_ids))
 	var pick: bool = bool(advice.get("pick", false))
 	if not advice.is_empty() and not advice.get("calls", []).is_empty():
 		lines.append("ADVISOR (valid now; reasons: %s):" % "; ".join(PackedStringArray(advice.get("why", []))))

@@ -24,6 +24,12 @@ func run(t) -> bool:
 	var ru := Prompt.user_message_rules(ro, {"tick": 3000, "max_ticks": 36000}, [], "suits", true)
 	t.check(ru.begins_with("You play the CORPORATE SUITS. Tick limit 36000."), "rules user message names the side and limit")
 	t.check(not ru.contains("ADVISOR"), "rules user message has no advisor block")
+	t.check(ru.contains("Your workers: ") and ru.contains("[ids "), "rules state lists every worker id")
+	var wl := ""
+	for ln in Prompt.state_text(ro).split("\n"):
+		if ln.begins_with("Your workers"):
+			wl = ln
+	t.check(wl != "" and not wl.contains("[ids"), "lite state lists only idle worker ids (unchanged): %s" % wl)
 	var Ctl = load("res://ai/llm_controller.gd")
 	var lm: Dictionary = Ctl.lite_messages(ro, {"tick": 3000}, "hackers", [], {"rules": true, "max_commands": 12})
 	t.check(lm.system == Prompt.system_prompt_rules(true, false, 12, true) and lm.advice.is_empty(), "lite_messages rules opt")
