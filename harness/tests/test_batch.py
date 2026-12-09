@@ -36,6 +36,17 @@ class ExpandTest(unittest.TestCase):
         self.assertTrue(j["config"]["trace_path"].endswith(j["match_id"] + ".jsonl"))
         self.assertEqual(j["config"]["players"][1]["controller"]["model"], "q")
 
+    def test_pairing_seeds_and_factions_override(self):
+        batch = {"seeds": [1, 2, 3], "pairings": [
+            {"name": "g0", "p0": {"type": "scripted"}, "p1": {"type": "scripted"}, "seeds": [77], "factions": [["suits", "hackers"]]},
+            {"name": "g1", "p0": {"type": "scripted"}, "p1": {"type": "scripted"}, "seeds": [900001, 78]}]}
+        jobs = run_batch.expand_jobs(batch, Path("/tmp/x"))
+        g0 = [j for j in jobs if j["pairing"] == "g0"]
+        self.assertEqual([(j["seed"], j["factions"]) for j in g0], [(77, ["suits", "hackers"])])
+        g1 = [j for j in jobs if j["pairing"] == "g1"]
+        self.assertEqual({j["seed"] for j in g1}, {78})   # the reserved eval seed is dropped
+        self.assertEqual(len(g1), 4)                      # batch default: all four faction orders
+
     def test_default_factions_and_seeds(self):
         jobs = run_batch.expand_jobs({}, Path("/tmp/x"))
         self.assertEqual(len(jobs), 4)

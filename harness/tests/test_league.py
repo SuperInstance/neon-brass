@@ -1,0 +1,106 @@
+import argparse
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+import helpers  # noqa: F401  (sets sys.path)
+import run_batch
+import variant_league as vl
+from common import is_eval_seed
+
+
+def gen_args(**kw):
+    a = dict(variants=20, games=50, paced_frac=0.5, seed=3, seed_start=899990, max_ticks=36000, batch_id="lg", out="lg.json")
+    a.update(kw)
+    return argparse.Namespace(**a)
+
+
+class LeagueGenTest(unittest.TestCase):
+    def test_gen_batch(self):
+        b = vl.gen(gen_args())
+        self.assertEqual(len(b["variants"]), 23)                     # 20 sampled + 3 anchors
+        self.assertEqual(sum(v["paced"] for v in b["variants"]), 10)
+        self.assertTrue(b["base_config"]["trace_lean"])
+        paced = {v["name"] for v in b["variants"] if v["paced"]}
+        seeds = [p["seeds"][0] for p in b["pairings"]]
+        self.assertEqual(len(seeds), 50)
+        self.assertEqual(len(set(seeds)), 50)
+        self.assertFalse(any(is_eval_seed(s) for s in seeds))       # the range crosses 900000; reserved seeds skipped
+        for p in b["pairings"]:
+            self.assertTrue(set(p["v"]) & paced)                     # someone records in every game
+            self.assertNotEqual(p["v"][0], p["v"][1])
+            for side, name in zip(("p0", "p1"), p["v"]):
+                c = p[side]
+                self.assertEqual(c["variant"], name)
+                self.assertEqual("record_prompt" in c, name in paced)
+                if name in paced:
+                    self.assertTrue(c["record_prompt"]["rules"])
+                    self.assertFalse(c["record_prompt"]["advisor"])
+                    self.assertGreaterEqual(c["tune"]["every"], 60)
+        jobs = run_batch.expand_jobs(b, Path("/tmp/x"))
+        self.assertEqual(len(jobs), 50)                               # one seed and one side per pairing
+        self.assertTrue(jobs[0]["labels"][0].startswith("scripted:"))
+        self.assertEqual(vl.gen(gen_args())["pairings"], b["pairings"])   # deterministic for a seed
+
+    def test_anchor_seat_is_plain_level(self):
+        self.assertEqual(vl.seat({"name": "hard", "archetype": "anchor", "paced": False, "tune": {}}),
+                         {"type": "scripted", "level": "hard", "variant": "hard"})
+
+
+class LeagueRateTest(unittest.TestCase):
+    def test_bradley_terry_orders_and_anchors(self):
+        games = [("strong", "normal", 1.0)] * 8 + [("strong", "normal", 0.0)] * 2 \
+            + [("normal", "weak", 1.0)] * 8 + [("normal", "weak", 0.0)] * 2 + [("strong", "weak", 0.5)]
+        elo = vl.bradley_terry(games)
+        self.assertEqual(elo["normal"], 1000.0)
+        self.assertGreater(elo["strong"], elo["normal"] + 100)
+        self.assertLess(elo["weak"], elo["normal"] - 100)
+        unbeaten = vl.bradley_terry([("a", "b", 1.0)] * 5)
+        self.assertTrue(all(abs(v) < 5000 for v in unbeaten.values()))   # finite with the prior
+
+    def test_rate_and_select(self):
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            batch = {"variants": [{"name": "p", "paced": True, "archetype": "rush", "tune": {"every": 100}},
+                                  {"name": "normal", "paced": False, "archetype": "anchor", "tune": {}}],
+                     "pairings": [{"name": "g00000", "v": ["p", "normal"]}, {"name": "g00001", "v": ["normal", "p"]}]}
+            (td / "b.json").write_text(json.dumps(batch))
+            (td / "manifest.json").write_text(json.dumps({"matches": [
+                {"pairing": "g00000", "status": "ok", "summary": {"winner": 0}},
+                {"pairing": "g00001", "status": "ok", "summary": {"winner": -1}}]}))
+            res = vl.rate(argparse.Namespace(batch=str(td / "b.json"), trace_dir=str(td)))
+            self.assertEqual(res["games"], 2)
+            rec = {r["variant"]: r for r in res["ratings"]}
+            self.assertEqual((rec["p"]["wins"], rec["p"]["draws"]), (1, 1))
+            (td / "r.json").write_text(json.dumps(res))
+
+            def row(mid, player, won, calls):
+                return {"prompt": [{"role": "system", "content": "s"}, {"role": "user", "content": "u"},
+                                   {"role": "assistant", "content": "PLAN: x"},
+                                   {"role": "assistant", "content": "", "tool_calls": [
+                                       {"id": f"call_{i}", "type": "function", "function": {"name": n, "arguments": {}}}
+                                       for i, n in enumerate(calls)]}],
+                        "metadata": {"match_id": mid, "player": player, "won": won}}
+            rows = [row("g00000__hs__s1", 0, True, ["train", "wait"]),   # kept, wait stripped
+                    row("g00000__hs__s1", 0, True, ["wait"]),            # wait only
+                    row("g00000__hs__s1", 1, False, ["train"]),          # anchor seat
+                    row("g00001__sh__s2", 1, False, ["train"]),          # draw: not won
+                    row("other__hs__s3", 0, True, ["train"])]            # not a league game
+            (td / "x.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+            st = vl.select(argparse.Namespace(batch=str(td / "b.json"), ratings=str(td / "r.json"),
+                                              inp=str(td / "x.jsonl"), min_opp_elo=0.0, out=str(td / "o.jsonl")))
+            self.assertEqual(st["kept"], 1)
+            self.assertEqual((st["wait_only"], st["not_recorded_seat"], st["not_won"], st["not_league"]), (1, 1, 1, 1))
+            out = [json.loads(x) for x in (td / "o.jsonl").read_text().splitlines()]
+            names = [c["function"]["name"] for m in out[0]["prompt"] for c in m.get("tool_calls", [])]
+            self.assertEqual(names, ["train"])
+            self.assertEqual(out[0]["metadata"]["opponent"], "normal")
+            st = vl.select(argparse.Namespace(batch=str(td / "b.json"), ratings=str(td / "r.json"),
+                                              inp=str(td / "x.jsonl"), min_opp_elo=5000.0, out=str(td / "o.jsonl")))
+            self.assertEqual(st.get("kept", 0), 0)
+            self.assertEqual(st["weak_opponent"], 2)   # both won rows of the recorded seat
+
+
+if __name__ == "__main__":
+    unittest.main()
