@@ -12,7 +12,7 @@ from common import is_eval_seed
 
 def gen_args(**kw):
     a = dict(variants=20, games=50, paced_frac=0.5, seed=3, seed_start=899990, max_ticks=36000, batch_id="lg", out="lg.json",
-             anchor_frac=0.0, parent_batch="", parent_ratings="", keep=15, opp_top=15, prefix="w")
+             anchor_frac=0.0, parent_batch="", parent_ratings="", keep=15, opp_top=15, prefix="w", fresh=0, paced_every="")
     a.update(kw)
     return argparse.Namespace(**a)
 
@@ -54,13 +54,17 @@ class LeagueGenTest(unittest.TestCase):
             (Path(td) / "b.json").write_text(json.dumps(parent))
             (Path(td) / "r.json").write_text(json.dumps(ratings))
             b = vl.gen(gen_args(parent_batch=str(Path(td) / "b.json"), parent_ratings=str(Path(td) / "r.json"),
-                                keep=4, opp_top=3, anchor_frac=0.5, games=200, seed_start=50000))
+                                keep=4, opp_top=3, anchor_frac=0.5, games=200, seed_start=50000, fresh=2,
+                                paced_every="20,40"))
         names = [v["name"] for v in b["variants"]]
         self.assertEqual(len(names), len(set(names)))
         self.assertEqual(names[:4], [v["name"] for v in paced[:4]])          # survivors keep their names
         kids = [v for v in b["variants"] if v.get("parent")]
-        self.assertEqual(len(kids), 10 - 4)
-        self.assertTrue(all(k["paced"] and k["name"].startswith("w") and k["tune"]["every"] >= 60 for k in kids))
+        self.assertEqual(len(kids), 10 - 4 - 2)
+        self.assertTrue(all(k["paced"] and k["name"].startswith("w") for k in kids))
+        fresh = [v for v in b["variants"] if v["paced"] and not v.get("parent") and v["name"].startswith("w")]
+        self.assertEqual(len(fresh), 2)
+        self.assertTrue(all(f["tune"]["every"] in (20, 40) for f in fresh))
         self.assertEqual({v["name"] for v in b["variants"] if not v["paced"]},
                          {v["name"] for v in fast[:3]} | {"easy", "normal", "hard"})
         vs_anchor = sum(1 for p in b["pairings"] if {"normal", "hard"} & set(p["v"]))
@@ -74,6 +78,11 @@ class LeagueGenTest(unittest.TestCase):
 
 
 class LeagueRateTest(unittest.TestCase):
+    def test_probe_seat_names(self):
+        self.assertEqual(vl.seat_names({"pairing": "sonnet_rules_vs_hard", "labels": ["remote_api:anthropic/x", "scripted:hard"]}),
+                         ["sonnet_rules", "hard"])
+        self.assertIsNone(vl.seat_names({"pairing": "x", "labels": []}))
+
     def test_bradley_terry_orders_and_anchors(self):
         games = [("strong", "normal", 1.0)] * 8 + [("strong", "normal", 0.0)] * 2 \
             + [("normal", "weak", 1.0)] * 8 + [("normal", "weak", 0.0)] * 2 + [("strong", "weak", 0.5)]
