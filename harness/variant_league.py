@@ -556,6 +556,38 @@ def select(a) -> dict:
     return dict(stats)
 
 
+def harvest(a) -> dict:
+    """Export a league's winning turns in chunks of trace files (the exporter holds a whole export in memory) and
+    keep only the rows select() would take before its caps: recorded seat, won, opponent >= --min-opp-elo, more
+    than a wait. Run select (with --cap-per-variant / --balance-factions) on the result."""
+    import contextlib
+    import io
+    import halo_export
+    files = [str(f) for f in iter_trace_files([a.trace_dir])]
+    out = Path(a.out)
+    tmp = out.with_name(out.stem + ".chunk.jsonl")
+    sel = out.with_name(out.stem + ".chunk.sel.jsonl")
+    total = defaultdict(int)
+    with open(out, "w") as fo:
+        for i in range(0, len(files), a.chunk):
+            with contextlib.redirect_stdout(io.StringIO()):
+                halo_export.main([*files[i:i + a.chunk], "--winner-only", "--controller-type", "scripted",
+                                  "--plan-placement", "split", "--thinking-style", "none", "--out", str(tmp)])
+            st = select(argparse.Namespace(batch=a.batch, ratings=a.ratings, inp=str(tmp), min_opp_elo=a.min_opp_elo,
+                                           out=str(sel), cap_per_variant=0, balance_factions=False, batch_tag="", seed=0))
+            for k, v in st.items():
+                if k not in ("games", "variants"):
+                    total[k] += v
+            total["games"] += st.get("games", 0)
+            with open(sel) as fs:
+                for line in fs:
+                    fo.write(line)
+            for f in (tmp, sel, Path(str(tmp) + ".halo.yaml")):
+                f.unlink(missing_ok=True)
+            print(json.dumps({"files": min(i + a.chunk, len(files)), "of": len(files), "kept": total["kept"]}), flush=True)
+    return dict(total)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -589,6 +621,13 @@ def main(argv=None) -> int:
     dv.add_argument("--radius", type=float, default=1.0, help="z-space distance under which two variants count as one style")
     dv.add_argument("--min-games", type=int, default=3)
     dv.add_argument("--out", required=True)
+    hv = sub.add_parser("harvest", help="chunked export + select filters: batch ratings trace_dir --out")
+    hv.add_argument("batch")
+    hv.add_argument("ratings")
+    hv.add_argument("trace_dir")
+    hv.add_argument("--min-opp-elo", type=float, default=0.0)
+    hv.add_argument("--chunk", type=int, default=200, help="trace files per export chunk")
+    hv.add_argument("--out", required=True)
     s = sub.add_parser("select")
     s.add_argument("batch")
     s.add_argument("ratings")
@@ -610,6 +649,8 @@ def main(argv=None) -> int:
         Path(a.out).write_text(json.dumps(res, indent=1))
         print(json.dumps({"games": res["games"], "top": res["ratings"][:5],
                           "anchors": [x for x in res["ratings"] if x["archetype"] == "anchor"]}, indent=1))
+    elif a.cmd == "harvest":
+        print(json.dumps(harvest(a)))
     elif a.cmd == "diversity":
         res = diversity(a)
         Path(a.out).write_text(json.dumps(res, indent=1))
