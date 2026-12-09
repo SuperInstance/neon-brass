@@ -200,6 +200,57 @@ static func system_prompt_lite(faction: String, native_tools: bool, text_protoco
 	return "\n".join(lines)
 
 
+# ---------------------------------------------------------------------------
+# Rules-only prompt (prompt: "rules"): the same system prompt for every model and both factions.
+# The rules of the game and every unit's stats, generated from game/data; no strategy, no build
+# order, no advisor. The user message says which side the model plays.
+# ---------------------------------------------------------------------------
+
+static func system_prompt_rules(native_tools: bool, text_protocol: bool, max_cmds: int, plan: bool = true) -> String:
+	var lines := PackedStringArray()
+	lines.append("You command one side in NEON BRASS, a 1v1 real-time strategy game: the Hackers against the Corporate Suits. The state tells you which side you play.")
+	lines.append("")
+	lines.append("HOW A MATCH ENDS")
+	lines.append("- Destroy the enemy hq to win.")
+	lines.append("- A player with no units, nothing in production and too little brass to train any unit loses.")
+	lines.append("- If both hqs stand at the tick limit, the player whose hq has more of its hp left (as a percentage) wins; equal is a draw.")
+	lines.append("")
+	lines.append("TIME, MAP, FOG")
+	lines.append("- 20 ticks = 1 second. The map is 64x64 tiles; x grows to the right, y grows down.")
+	lines.append("- You see only what is within vision of your units and buildings. Known enemy buildings are where you last saw them.")
+	lines.append("- " + THINK_TIME_RULE + " Meanwhile your units keep following their last orders.")
+	lines.append("")
+	lines.append_array(_Rules.rules_reference())
+	lines.append("")
+	lines.append("EACH TURN")
+	lines.append("- You get the state. Use only the ids, build spots and brass nodes it lists.")
+	if plan:
+		lines.append("- Start with one line PLAN: 1-2 short sentences on what you are doing now and why. Spectators read it.")
+		lines.append("- Then at most %d tool calls. No other text." % max_cmds)
+	else:
+		lines.append("- Reply with ONE short sentence, then at most %d tool calls. No other text." % max_cmds)
+	lines.append("- wait(ticks) asks to be called again after that many ticks.")
+	if not native_tools or text_protocol:
+		lines.append("")
+		lines.append("TOOLS")
+		lines.append(_Tools.tool_list_text())
+		lines.append("")
+		lines.append("OUTPUT FORMAT: %s, then one block per command exactly like:" % ("the PLAN line" if plan else "one short sentence"))
+		lines.append("<tool_call>{\"name\": \"gather\", \"arguments\": {\"units\": [21, 22], \"node\": 55}}</tool_call>")
+		lines.append("Output nothing after the last </tool_call>.")
+	return "\n".join(lines)
+
+
+## Rules-only user message: which side the model plays, then the lite state, no advisor block.
+static func user_message_rules(obs: Dictionary, ctx: Dictionary, notes: Array, faction: String, plan: bool = true) -> String:
+	var f := faction if faction in ["hackers", "suits"] else String(obs.get("faction", "hackers"))
+	var head := "You play the %s." % ("CORPORATE SUITS" if f == "suits" else "HACKERS")
+	var mt: int = int(ctx.get("max_ticks", 0))
+	if mt > 0:
+		head += " Tick limit %d." % mt
+	return head + "\n" + user_message_lite(obs, ctx, notes, {}, false, plan)
+
+
 static func _call_text(c: Dictionary, text_protocol: bool) -> String:
 	var a := c.duplicate()
 	var name := String(a.get("tool", ""))
