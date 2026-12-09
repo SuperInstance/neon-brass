@@ -11,7 +11,8 @@ from common import is_eval_seed
 
 
 def gen_args(**kw):
-    a = dict(variants=20, games=50, paced_frac=0.5, seed=3, seed_start=899990, max_ticks=36000, batch_id="lg", out="lg.json")
+    a = dict(variants=20, games=50, paced_frac=0.5, seed=3, seed_start=899990, max_ticks=36000, batch_id="lg", out="lg.json",
+             anchor_frac=0.0, parent_batch="", parent_ratings="", keep=15, opp_top=15, prefix="w")
     a.update(kw)
     return argparse.Namespace(**a)
 
@@ -43,6 +44,30 @@ class LeagueGenTest(unittest.TestCase):
         self.assertTrue(jobs[0]["labels"][0].startswith("scripted:"))
         self.assertEqual(vl.gen(gen_args())["pairings"], b["pairings"])   # deterministic for a seed
 
+    def test_evolve(self):
+        parent = vl.gen(gen_args())
+        paced = [v for v in parent["variants"] if v["paced"]]
+        fast = [v for v in parent["variants"] if not v["paced"] and v["archetype"] != "anchor"]
+        ratings = {"ratings": [{"variant": v["name"], "elo": 1500 - i, "wins": 3, "losses": 1, "draws": 0,
+                                "paced": v["paced"], "archetype": v["archetype"]} for i, v in enumerate(paced + fast)]}
+        with tempfile.TemporaryDirectory() as td:
+            (Path(td) / "b.json").write_text(json.dumps(parent))
+            (Path(td) / "r.json").write_text(json.dumps(ratings))
+            b = vl.gen(gen_args(parent_batch=str(Path(td) / "b.json"), parent_ratings=str(Path(td) / "r.json"),
+                                keep=4, opp_top=3, anchor_frac=0.5, games=200, seed_start=50000))
+        names = [v["name"] for v in b["variants"]]
+        self.assertEqual(len(names), len(set(names)))
+        self.assertEqual(names[:4], [v["name"] for v in paced[:4]])          # survivors keep their names
+        kids = [v for v in b["variants"] if v.get("parent")]
+        self.assertEqual(len(kids), 10 - 4)
+        self.assertTrue(all(k["paced"] and k["name"].startswith("w") and k["tune"]["every"] >= 60 for k in kids))
+        self.assertEqual({v["name"] for v in b["variants"] if not v["paced"]},
+                         {v["name"] for v in fast[:3]} | {"easy", "normal", "hard"})
+        vs_anchor = sum(1 for p in b["pairings"] if {"normal", "hard"} & set(p["v"]))
+        self.assertGreater(vs_anchor, 70)                                     # ~half the games
+        k = kids[0]
+        self.assertEqual(set(k["tune"]), set(next(v for v in paced if v["name"] == k["parent"])["tune"]))
+
     def test_anchor_seat_is_plain_level(self):
         self.assertEqual(vl.seat({"name": "hard", "archetype": "anchor", "paced": False, "tune": {}}),
                          {"type": "scripted", "level": "hard", "variant": "hard"})
@@ -69,7 +94,7 @@ class LeagueRateTest(unittest.TestCase):
             (td / "manifest.json").write_text(json.dumps({"matches": [
                 {"pairing": "g00000", "status": "ok", "summary": {"winner": 0}},
                 {"pairing": "g00001", "status": "ok", "summary": {"winner": -1}}]}))
-            res = vl.rate(argparse.Namespace(batch=str(td / "b.json"), trace_dir=str(td)))
+            res = vl.rate(argparse.Namespace(pairs=[str(td / "b.json"), str(td)]))
             self.assertEqual(res["games"], 2)
             rec = {r["variant"]: r for r in res["ratings"]}
             self.assertEqual((rec["p"]["wins"], rec["p"]["draws"]), (1, 1))
