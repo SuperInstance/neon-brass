@@ -176,11 +176,14 @@ Controller config: `{"type": "scripted", "level": "easy|normal|hard", "preset": 
 
 What it does each decision:
 - **Economy.** Each node takes one miner at a time, so income comes from nodes, not workers. Idle workers go to the least-loaded node of their nearest base (`workers_per_node`), workers move from an over-full base to one with free nodes, and the hq rally points at the least-loaded node. The worker target is nodes × `workers_per_node` + 2, capped by `workers`, and counts the nodes of a depot still being built.
-- **Depots.** A supply depot when the future cap (finished plus building plus ordered) is within `depot_slack` (+2 per production building beyond the first) of the pop in use. Expansions from `available.expansions`, else from the map file's `sites` (a worker walks there first, since placement needs explored tiles): natural, then thirds, then the centre, only on our side, never next to known enemy buildings or armies. Further expansions when the bases are `expand_sat` saturated or running dry, up to `max_bases`.
-- **Production and tech.** Barracks, factory, lab and extra production when brass floats and every building is busy. Research: the doctrine at `doctrine_at`, then `upgrades` in order (the lab is held for the doctrine in the 900 ticks before it). Units by the largest value deficit against `comp`, bent toward counters by `counter`.
+- **Depots.** A supply depot when the future cap (finished plus building plus ordered) is within `depot_slack` (+2 per production building beyond the first) of the pop in use. Expansions from `available.expansions`, else from the map file's `sites` (a worker walks there first, since placement needs explored tiles): natural, then thirds, then the centre, only on our side, never next to known enemy buildings or armies. Further expansions when the bases are `expand_sat` saturated or running dry, up to `max_bases`. The depot goes on the site unless that makes a ring trap (below); every natural and third site on the three v2 maps does, so it goes on the trap-free spot within two tiles with the shortest total walk to the site's nodes (district_two natural (26,7) → (26,8)).
+- **Spending order.** Each decision: essential builds (supply, expansion, first barracks and factory, the lab when a doctrine or logistics is planned, turrets when turtling or attacked) and the doctrine/logistics commitment, then workers, then army units, then optional builds (extra production, sensors, other turrets) and combat upgrades from what is left. Extra production needs brass left over for `FLOAT_TICKS` (300) with every production building busy, so the decision rate does not change how much is built.
+- **Placement.** Home buildings keep 1.5+ tiles from other footprints (2 inside the hq's sight), off the hq→node mining lanes, away from nodes, masts and expansion sites, and never make a ring trap.
+- **Construction sites.** No command resumes a site, so a site whose builder died or was hijacked (Hackers infantry hijack lone expansion builders often) is written off 40 ticks after its progress stops and no longer counts toward supply or bases; any other site whose progress has not moved for 900 ticks is written off too (the only check while own units are grouped and have no ids).
+- **Production and tech.** Barracks, factory, lab and extra production as above. Research: the doctrine at `doctrine_at`, then `upgrades` in order (the lab is held for the doctrine in the 900 ticks before it). Units by the largest value deficit against `comp`, bent toward counters by `counter`.
 - **Defence.** Turrets per base within the anchor radius, facing the enemy. A small raid gets the nearest units worth twice its value; a real attack gets everyone, and recalls a wave if it is big or at the hq.
-- **Army.** v1 wave logic in brass value: launch at `first_wave` units with a value `advantage` (or when pop is maxed), regroup, advance as a blob, retreat when outnumbered, focus the hq. Known enemy turrets on the way trigger a siege push: siege attack the turret from range while the rest hold just outside its reach as spotters; siege with an enemy inside `min_range` steps back. Hackers tanks jam shooting buildings they are fighting (Overclock).
-- **Map and information.** A mast squad takes masts (one of ours being captured first); if the enemy holds a mast majority, the main army contests an enemy mast. A harass squad raids known enemy depots, else the mirrored mining area. Scouts: a fast unit (a worker only in the opening) visits the enemy natural and start; Suits sweep on the `rescout` clock and to spot turrets in front of a wave; Hackers place sensors ahead of the staging point and along the approach; a Suits drone patrols the enemy sites and masts.
+- **Army.** v1 wave logic in brass value: launch at `first_wave` units with a value `advantage` over the enemy estimate plus the hq and turrets at the target (or when pop is maxed), regroup, advance as a blob, retreat when outnumbered (counting the static defence there), focus the hq. With `focus_fire` the army and the defenders shoot the weakest armed enemies near them (three at most, shooters split by the targets' hp) instead of each unit's nearest one. Known enemy turrets on the way trigger a siege push: siege attack the turret from range while the rest hold just outside its reach as spotters; siege with an enemy inside `min_range` steps back. Hackers tanks jam shooting buildings they are fighting (Overclock).
+- **Map and information.** A mast squad takes masts (one of ours being captured first); a mast where it lost a unit or had to fall back is left alone for 1500 ticks (`MAST_COOL`) instead of being fed one squad at a time, and with nothing to take the squad rejoins the army. If the enemy holds a mast majority, the main army contests an enemy mast. A harass squad raids known enemy depots, else the mirrored mining area. Scouts: a fast unit (a worker only in the opening) visits the enemy natural and start; Suits sweep on the `rescout` clock and to spot turrets in front of a wave; Hackers place sensors ahead of the staging point and along the approach; a Suits drone patrols the enemy sites and masts.
 - **Adaptive** (`adaptive: true`). Every 300 ticks it infers the enemy plan from what it has seen and overlays a response on its base knobs:
 
 | Enemy plan (evidence) | Response |
@@ -193,6 +196,12 @@ What it does each decision:
 
 If its own doctrine is not chosen yet, it also picks the counter doctrine (for example Overclock against a turtle, Fortress against Swarm).
 
+#### Ring trap (sim behaviour the bot works around)
+
+A gathering worker walks to the one-tile ring around its drop-off (`_set_dest` goal rect `tx-1..tx+w`) and deposits within 0.9 tiles (`deposit_range` 900); a builder does the same with `build_range` 900. A worker mines from the first point within 1.3 tiles of its node (`gather_range`). When that point lies inside a drop-off's ring but more than 0.9 tiles from it (a ring corner, or the outer part of an edge tile), `pf.find` returns an empty path (the start is already in the goal rect), `_advance` reports arrival, the range check fails, and next tick `_gather` sets the same destination again: one A* search per tick, forever, and the worker never moves (gatherers skip separation, so nothing nudges it). The trip back has the same shape when a deposit point lies on a tile next to the node but out of gather range. With `PATH_BUDGET_PER_TICK` = 4 searches per player served in id order, four such low-id workers take the whole budget and every unit that needs a path waits: the army stands still with `need_path` set. Every natural and third site on district_two, canal_cross and long_haul has one node (2.1 to 2.9 tiles from the depot edge) that does this when the depot sits on the site; for example district_two natural (26,7) with node (24,4), whose miner stops at (25.5, 6.2), 0.94 tiles from the depot.
+
+Before the fix, one side's army froze in most games of a 156-game v2 batch, often until the tick cap. `_ring_trap(tl, fp)` tests a footprint against every map node (0.1-tile sampling, margins 1.35 / 0.85), `_spot_ok` rejects trap footprints for every building type, expansions shift as described above, and a builder standing beside a site that has not progressed for 300 ticks is sent back to mining. An LLM player has no such guard, so the sim fix matters more (see "Deviations and requests for the lead").
+
 #### Knobs (authoritative; spec-v2 §10 names)
 
 | Knob | Meaning | normal |
@@ -200,10 +209,10 @@ If its own doctrine is not chosen yet, it also picks the counter doctrine (for e
 | `every` | ticks between decisions | 20 |
 | `reissue` | ticks before an army order is repeated | 100 |
 | `queue_depth` | production queue depth (+2 when brass ≥ 600, not easy) | 2 |
-| `workers` | worker cap | 24 |
+| `workers` | worker cap | 22 |
 | `workers_per_node` | target workers per mining node | 2 |
 | `depot_slack` | pop headroom that triggers a depot | 4 |
-| `expand_at` | tick of the first expansion, -1 never | 6000 |
+| `expand_at` | tick of the first expansion, -1 never | 3000 |
 | `expand_sat` | worker saturation that triggers a further expansion | 0.8 |
 | `max_bases` | bases including the main | 2 |
 | `barracks_at` | workers before the first barracks (or tick 2400) | 7 |
@@ -221,16 +230,21 @@ If its own doctrine is not chosen yet, it also picks the counter doctrine (for e
 | `sweeps` | Suits hq sweeps | true |
 | `sensors` | Hackers sensors to keep (max 4) | 1 |
 | `adaptive` | infer the enemy plan and switch | false |
-| `attack_after`, `first_wave`, `wave_growth`, `advantage`, `retreat_frac`, `regroup`, `focus_hq`, `stage_fwd`, `all_in`, `hijack`, `value_compare` | the v1 wave knobs | 4800, 10, 3, 1.0, 0.3, true, true, 7, false, true, true |
+| `attack_after`, `first_wave`, `wave_growth`, `advantage`, `retreat_frac`, `regroup`, `focus_hq`, `stage_fwd`, `all_in`, `hijack`, `value_compare` | the v1 wave knobs | 4800, 14, 3, 1.3, 0.3, true, true, 7, false, true, true |
 | `target` | `hq`, `economy` (known depots first), `army`, `masts` | hq |
 | `harass`, `harass_at` | raid squad size, from tick | 0, 2400 |
+| `focus_fire` | in fights, shoot the weakest armed enemies near the army (new in v2) | false |
+
+v1 knobs the v2 bot ignores: `carry_scaled_workers` (v2 worker targets come from nodes × `workers_per_node`) and `pull_workers` (v2 never pulls workers into fights). The harness can drop them from its v2 knob table.
 
 Levels differ from normal in:
 
 | Level | Differences |
 |---|---|
 | easy | every 40, 12 workers, one base, 1 barracks, factory at 7200, no lab, turrets, masts, scouting or counters, first wave 8 at 7200, no regroup or focus |
-| hard | every 10, 34 workers, expands at 2400 to 3 bases, depot slack 6, 3 barracks and 2 factories from 2400, lab at 3000 with all four upgrades, doctrine at 3600, counter 0.6, comp with siege and drones, turret at 3600, mast squad 3 at 3000, scouts at 1200 and every 2400, 2 sensors, first wave 14 at 4200 with a 1.2× advantage |
+| hard | expands at 2400, army before tech (lab at 7200, doctrine at 8400), turret at 3600, mast squad 3 at 3000, scouts at 1200 and every 2400, counter 0.6, army orders repeated every 60 ticks |
+
+Why hard looks like this (measured in v2 batches against normal, 48 games per variant): pop is capped at 60 and most games are decided when the first side to max out attacks, so workers past two saturated bases shrink the maxed army (the old hard with 34 workers and 3 bases won 12% against the new normal); early tech delays the army; deciding every 10 ticks instead of 20 lost (33 to 40%), while re-issuing army orders every 60 ticks won (62%). Earlier expansion and an earlier mast squad helped (60% and 58%); logistics, more production buildings, a third base, two turrets per base, a larger mast squad and earlier upgrades did not. `focus_fire` measured neutral for normal and slightly negative on top of hard, so it is off at every level.
 
 Presets (overlays on any level):
 
