@@ -1101,9 +1101,11 @@ def select(a) -> dict:
     elo = {r["variant"]: r["elo"] for r in rj["ratings"]}
     ruleset = str(rj.get("ruleset", "v1"))
     paced, every, by_pairing = set(), {}, {}
+    voi = set()     # --voi games record no prompt: a paced twin's rows there would carry the wrong prompt
     for bp in a.batch.split(","):
         batch = json.loads(Path(bp).read_text())
         _require_ruleset(f"batch {bp}", batch_ruleset(batch), ruleset)
+        voi |= {p["name"] for p in batch["pairings"] if "voi" in p}
         paced |= {v["name"] for v in batch.get("variants", []) if v.get("paced")}
         every.update({v["name"]: v.get("tune", {}).get("every") for v in batch.get("variants", [])})
         tag = batch.get("batch_id", "")
@@ -1127,6 +1129,9 @@ def select(a) -> dict:
         md = row.get("metadata") or {}
         if str(md.get("ruleset", "v1")) != ruleset:   # halo_export writes metadata.ruleset for non-v1 rows
             stats["other_ruleset"] += 1
+            continue
+        if voi and str(md.get("match_id", "")).split("__")[0] in voi:
+            stats["voi_game"] += 1
             continue
         v = league_seat(md)
         p = int(md.get("player", -1))

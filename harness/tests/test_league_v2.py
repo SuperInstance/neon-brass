@@ -293,23 +293,25 @@ class V2RateSelectTest(unittest.TestCase):
             batch = {"base_config": {"ruleset": "v2"},
                      "variants": [{"name": "p", "paced": True, "archetype": "rush", "tune": {"every": 100}},
                                   {"name": "normal", "paced": False, "archetype": "anchor", "tune": {}}],
-                     "pairings": [{"name": "g00000", "v": ["p", "normal"]}]}
+                     "pairings": [{"name": "g00000", "v": ["p", "normal"]},
+                                  {"name": "voi_f00000", "v": ["p", "normal"], "voi": {"kind": "fog", "twin": "p"}}]}
             (td / "b.json").write_text(json.dumps(batch))
             ratings = {"ruleset": "v2", "games": 1, "ratings": [{"variant": "p", "elo": 1000.0}, {"variant": "normal", "elo": 1000.0}]}
             (td / "r.json").write_text(json.dumps(ratings))
             (td / "r1.json").write_text(json.dumps({k: v for k, v in ratings.items() if k != "ruleset"}))
 
-            def row(i, **md):
+            def row(i, mid="g00000__hs__s1", **md):
                 return {"prompt": [{"role": "system", "content": "s"}, {"role": "user", "content": f"u{i}"},
                                    {"role": "assistant", "content": "", "tool_calls": [
                                        {"type": "function", "function": {"name": "research", "arguments": {}}}]}],
-                        "metadata": {"match_id": "g00000__hs__s1", "player": 0, "won": True, "faction": "hackers", **md}}
-            rows = [row(0, ruleset="v2", map="canal_cross"), row(1, ruleset="v2", map="long_haul"), row(2)]
+                        "metadata": {"match_id": mid, "player": 0, "won": True, "faction": "hackers", **md}}
+            rows = [row(0, ruleset="v2", map="canal_cross"), row(1, ruleset="v2", map="long_haul"), row(2),
+                    row(3, "voi_f00000__hs__s9", ruleset="v2")]   # a paced twin in a --voi game: no recorded prompt
             (td / "x.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
             ns = dict(batch=str(td / "b.json"), ratings=str(td / "r.json"), inp=str(td / "x.jsonl"), min_opp_elo=0.0,
                       out=str(td / "o.jsonl"), cap_per_variant=0, balance_factions=False, batch_tag="", seed=0)
             st = vl.select(argparse.Namespace(**ns))
-            self.assertEqual((st["kept"], st["other_ruleset"]), (2, 1))
+            self.assertEqual((st["kept"], st["other_ruleset"], st["voi_game"]), (2, 1, 1))
             out = [json.loads(x)["metadata"] for x in (td / "o.jsonl").read_text().splitlines()]
             self.assertEqual({m["ruleset"] for m in out}, {"v2"})
             with self.assertRaises(SystemExit):                     # v1 ratings with a v2 batch
