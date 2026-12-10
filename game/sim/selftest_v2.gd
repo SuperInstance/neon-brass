@@ -35,6 +35,7 @@ func _init() -> void:
 	test_mast_victory()
 	test_win_reasons()
 	test_observation()
+	test_obs_grouping()
 	test_real_maps()
 	test_ring_trap()
 	test_site_resume()
@@ -1308,6 +1309,86 @@ func test_observation() -> void:
 	var o1f := v1.observe_full(0)
 	check(o1f.keys() == o1.keys() and not o1f.has("ruleset"), "observe_full keeps the v1 shape in v1")
 	check(v1.view(0)["entities"].size() > 0 and not v1.stats()[0].has("mast_income"), "v1 view/stats unchanged")
+
+
+## Alive own units of player p.
+func own_units_n(s: SimScript, p: int) -> int:
+	var n := 0
+	for e in s._order:
+		if e.alive and e.owner == p and e.kind == SimScript.K_UNIT:
+			n += 1
+	return n
+
+
+## Spawns units for player p (alternating infantry and workers on a grid from (x0,y0)) until p has n.
+func fill_units(s: SimScript, p: int, n: int, x0: float, y0: float) -> void:
+	var i := 0
+	while own_units_n(s, p) < n:
+		s.debug_spawn(p, "infantry" if i % 2 == 0 else "worker", x0 + (i % 10), y0 + (i / 10))
+		i += 1
+
+
+## True when every own.units entry is one unit: id, x, y, hp, state, and no group keys.
+func per_unit(units: Array) -> bool:
+	for u in units:
+		if u.has("ids") or u.has("count") or not (u.has("id") and u.has("x") and u.has("y") and u.has("hp") and u.has("state")):
+			return false
+	return true
+
+
+func test_obs_grouping() -> void:
+	section("observation: v2 own.units per unit up to pop_max, grouped above; v1 groups above 30")
+	var s := v2(open_map(), 5)
+	check(s.obs_group_over == 60, "v2 groups only above pop_max 60 (%d)" % s.obs_group_over)
+	# every v2 unit costs at least 1 pop and pop_cap <= pop_max, so a legal army is always per unit
+	var min_pop := 1000
+	for t in s.udata:
+		if String(t).begins_with("_"):
+			continue
+		for f in ["hackers", "suits"]:
+			if s.udata[t].has(f):
+				min_pop = mini(min_pop, int(s.udata[t][f]["pop"]))
+	check(min_pop >= 1, "every v2 unit costs at least 1 pop (min %d)" % min_pop)
+	for n in [31, 45, 60]:
+		fill_units(s, 0, n, 14.5, 14.5)
+		var u: Array = s.observe(0)["own"]["units"]
+		check(u.size() == n and per_unit(u), "v2: %d own units -> %d per-unit entries with id/x/y/hp/state (%d)" % [n, n, u.size()])
+		check(per_unit(s.observe_full(0)["own"]["units"]), "v2 observe_full: %d own units per unit" % n)
+	# the per-unit entries carry what the groups hid: each worker's state, each infantry's ability clock
+	var o := s.observe(0)
+	var wk: Array = o["own"]["units"].filter(func(e): return e["type"] == "worker")
+	var inf: Array = o["own"]["units"].filter(func(e): return e["type"] == "infantry")
+	check(not wk.is_empty() and wk.all(func(e): return e.has("carrying")), "v2 per-unit workers report carrying")
+	check(not inf.is_empty() and inf.all(func(e): return e.has("ability") and e.has("ability_ready_in")), "v2 per-unit hacker infantry report their ability clock")
+	# above pop_max (only reachable by debug spawns): grouped, every id still listed
+	fill_units(s, 0, 61, 14.5, 14.5)
+	var g: Array = s.observe(0)["own"]["units"]
+	var cnt := 0
+	var gids: Array = []
+	for e in g:
+		cnt += int(e.get("count", 0))
+		gids.append_array(e.get("ids", []))
+	var all_ids: Array = []
+	for e in s._order:
+		if e.alive and e.owner == 0 and e.kind == SimScript.K_UNIT:
+			all_ids.append(e.id)
+	gids.sort()
+	all_ids.sort()
+	check(g.all(func(e): return e.has("ids") and e.has("count") and e.has("center")) and cnt == 61 and gids == all_ids,
+		"v2: 61 own units -> per-type groups listing every id (%d entries, %d units)" % [g.size(), cnt])
+	check(per_unit(s.observe(1)["own"]["units"]), "the other player's own.units stay per unit")
+	# the threshold follows a per-match pop_max override, never below the v1 30
+	check(v2(open_map(), 5, "hackers", "suits", {"pop_max": 80}).obs_group_over == 80, "pop_max 80 -> per unit up to 80")
+	check(v2(open_map(), 5, "hackers", "suits", {"pop_max": 20}).obs_group_over == 30, "pop_max 20 -> per unit up to 30")
+	# v1 unchanged: per unit up to 30, grouped from 31
+	var v1 := SimScript.new({"seed": 5, "map": "res://data/maps/district_one.json"})
+	check(v1.obs_group_over == 30, "v1 threshold stays 30")
+	fill_units(v1, 0, 30, 10.5, 10.5)
+	var u30: Array = v1.observe(0)["own"]["units"]
+	check(u30.size() == 30 and per_unit(u30), "v1: 30 own units -> per unit")
+	fill_units(v1, 0, 31, 10.5, 10.5)
+	var u31: Array = v1.observe(0)["own"]["units"]
+	check(u31.all(func(e): return e.has("ids") and e.has("count")) and u31.size() == 2, "v1: 31 own units -> grouped by type (%d entries)" % u31.size())
 
 
 func resources_total(s: SimScript) -> int:

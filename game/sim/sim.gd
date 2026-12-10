@@ -290,6 +290,7 @@ var _mast_ids := {}               # mast id -> Mast
 var sites: Array = []             # map sites [{x, y, kind}]
 var _win_reason := ""
 var _omni_p := -1                 # observe_full: the player whose observation ignores fog
+var obs_group_over := 30          # observe(): above this many own units, own.units become per-type groups (v2: pop_max)
 
 static var _json_cache := {}
 
@@ -716,6 +717,8 @@ func _init_v2_data(cfg: Dictionary) -> void:
 			var row: Dictionary = dt[wk]
 			dmg_table[String(wk)] = [int(row.get("light", 100)), int(row.get("armoured", 100)), int(row.get("structure", 100))]
 	node_miners = int(rules.get("node_miners", 0))
+	# per-unit own.units up to the population ceiling: every unit a player can have fits (#50)
+	obs_group_over = maxi(30, int(rules.get("pop_max", 60)))
 
 
 ## v2 map: no `map` -> rules.default_map; "pool" -> rules.map_pool[seed % len(pool)].
@@ -3861,7 +3864,7 @@ func _observe(p: int) -> Dictionary:
 			enemies.append(d)
 			if hq_ent != null and e.kind == K_UNIT and e.dmg > 0 and _dist_to(e, hq_ent) <= 12 * MT:
 				threats += 1
-	if unit_ents.size() > 30:
+	if unit_ents.size() > obs_group_over:
 		var groups := {}
 		for e: Ent in unit_ents:
 			if not groups.has(e.type):

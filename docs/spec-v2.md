@@ -168,6 +168,7 @@ All numbers live in `game/data/v2/*.json`. The tables in this file describe what
 
 - `ruleset`, `resources.pop_max`.
 - `own.units[]`: `waiting: true` for queued miners; `flying: true` for drones.
+- `own.units[]` stays one entry per unit (id, x, y, hp, state, ...) up to `pop_max` (60) own units; v1 groups by type above 30. Every unit costs at least 1 pop, so a legal army never reaches the grouped form `{type,count,ids,center,hp_pct,states}` (only debug spawns above `pop_max` do).
 - `own.buildings[]`:
   - `builder`: on an unfinished building, the id of the own worker building it, or `null` (resume it with `build`, §8);
   - `researching: {tech, left_ticks}`;
@@ -185,7 +186,7 @@ All numbers live in `game/data/v2/*.json`. The tables in this file describe what
   - `research: {"<building id>": [techs startable now]}`;
   - `expansions: [{x, y, kind, nodes, brass_left, taken:"you"|"enemy"|null}]`, listing explored map `sites`. `taken` means a known drop-off of that side is within 6 tiles; `x, y` is a valid depot top-left when free.
 - `summary.waiting_workers`.
-- Size budget: a typical v2 mid-game observation stays under about 3k tokens.
+- Size budget: a typical v2 mid-game observation stays under about 3k tokens. With 60 own units, per unit, the raw observation is about 12.5k chars and `compact_obs` about 2.7k tokens. The rules-only text state stays about 700 tokens (docs/sim.md, Ruleset v2, Observation and view).
 
 ## 8. Tools (v2 schema: `game/ai/tools_v2.json`; v1 `tools.json` unchanged)
 

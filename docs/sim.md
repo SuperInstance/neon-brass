@@ -141,7 +141,7 @@ The error codes are exactly the ones in spec §5. Notes on when each applies:
 - `map` adds `your_start` and `enemy_start` (HQ centres; start positions are public in 1v1).
 - `available.build_spots["3x3"]`: up to 3 valid top-left tiles near the HQ with a 1-tile walkway, ready to pass to `build`.
 - `events`: human-readable lines from the last 10 s (at most 12), such as finished units and buildings, losses, kills, attack alerts, hijacks and commands rejected at apply.
-- When a player has more than 30 units, `own.units` collapses to one entry per type: `{type,count,ids,center,hp_pct,states}`.
+- When a player has more than 30 units, `own.units` collapses to one entry per type: `{type,count,ids,center,hp_pct,states}`. v2 raises the threshold to `pop_max` (see "Ruleset v2", Observation and view).
 - `last_decision` holds whatever the runner last passed to `sim.set_last_decision(p, {...})`.
 
 `view(p)` entities have every key in spec §2, plus:
@@ -225,7 +225,7 @@ python3 harness/v1_lock.py check --parallel 3 --replays <v1 replays dir> --n 40
 - masts and mast victory, `win_reason` and the check order;
 - the ring trap (the district_two natural case, four trapped workers next to an army order, the gather side, attack rings) and unreachable goals;
 - construction site resume (free, one builder, rejections, v1 unchanged, determinism);
-- the v2 observation and the unchanged v1 shape;
+- the v2 observation and the unchanged v1 shape, per-unit `own.units` up to `pop_max` (v1 still groups above 30);
 - `state_hash` coverage of every v2 field, determinism and replay, a deep copy through `runner/state_clone.gd`, and a perf bench.
 
 Besides the v1 lock, the v1 outputs were compared byte for byte against the pre-v2 sim (`cb1f526`) over four ScriptedBot matches (hard vs normal, both seats, seeds 11 and 23). The comparison covered `observe(0/1)` every 20 ticks, every `submit()` result, and `view(0/1/-1)`, `stats()`, events and `state_hash` every 50 ticks. All were identical.
@@ -323,6 +323,16 @@ Gather, deposit and build walk to the one-tile ring around the node or building 
 ### Observation and view (§7)
 
 - **Key order.** v2 `observe()` keys: `tick, clock, ruleset, you, faction, map, resources (+pop_max), last_decision, own, bases, tech, visible_enemies, visible_resources, known_enemy_buildings, masts, mast_hold, summary (+waiting_workers), available (+research, +expansions), events`.
+- **`own.units` per unit up to `pop_max`.** v1 groups own units by type above 30. v2 keeps one entry per unit (id, position, hp, state, orders, `carrying`, ability clock, ...) up to `max(30, rules.pop_max)` own units, 60 with the shipped data, so a bot or LLM keeps every unit's state in a late game. Every v2 unit costs at least 1 pop and `pop_cap <= pop_max`, so a legal army never reaches the grouped form. Only debug spawns or a data change can, and then the v1 groups `{type,count,ids,center,hp_pct,states}` are used. The threshold is `sim.obs_group_over`, set from the merged rules (a per-match `pop_max` override moves it). Sizes, measured on a district_two late game (p1 Hackers, tick 5700, 45 own units) and on the same observation padded to 60 units:
+
+  | own units | raw `observe()` JSON | `compact_obs` JSON (full prompt) | rules-only user message (text state) |
+  |---|---|---|---|
+  | 45, grouped (before) | 5,041 chars | 1,165 tokens | 690 tokens |
+  | 45, per unit | 10,453 chars | 2,287 tokens | 702 tokens |
+  | 60, grouped (before) | 5,102 chars | 1,181 tokens | 695 tokens |
+  | 60, per unit | 12,523 chars | 2,699 tokens | 707 tokens |
+
+  Tokens are chars/4 (`game/ai/dev/prompt_size.gd --obs=...`). The v2 LLM prompt is the rules-only one, whose state text lists ids by type, so per-unit entries add about 12 tokens to it. Its system prompt is 2,335 tokens (native tools).
 - **`bases[]`.** `miners` counts own workers gathering from those nodes, whether walking, mining or waiting. `waiting` is the waiting subset.
 - **`available` lists.** None of them account for commands still queued.
   - `train` lists only units trainable now.
