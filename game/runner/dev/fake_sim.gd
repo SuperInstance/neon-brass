@@ -38,12 +38,22 @@ var _winner: int = -1
 var max_ticks: int = 72000
 var factions: Array = ["hackers", "suits"]
 var starts: Array = [Vector2i(8000, 8000), Vector2i(55000, 55000)]
+# spec-v2 stand-ins (the world itself is the same in both rulesets): obs.ruleset, a map "pool" resolved by
+# seed like the real sim (rules.map_pool[seed % len]), win_reason() and the unfogged observe_full().
+const FAKE_POOL := ["dev_pool_a", "dev_pool_b", "dev_pool_c"]
+var ruleset: String = "v1"
+var map_name: String = "dev_fake"
+var _win_reason: String = ""
+var _omni: bool = false
 
 
 func _init(cfg: Dictionary = {}) -> void:
 	config = cfg
 	rng.seed = int(cfg.get("seed", 1))
 	max_ticks = int(cfg.get("max_ticks", 72000))
+	ruleset = str(cfg.get("ruleset", "v1"))
+	if str(cfg.get("map", "")) == "pool":
+		map_name = FAKE_POOL[posmod(int(cfg.get("seed", 1)), FAKE_POOL.size())]
 	var ps: Array = cfg.get("players", [])
 	for i in range(min(2, ps.size())):
 		factions[i] = str(ps[i].get("faction", factions[i]))
@@ -253,6 +263,7 @@ func step() -> void:
 		var a := _hq_frac(0)
 		var b := _hq_frac(1)
 		_winner = 0 if a > b else (1 if b > a else 2)
+		_win_reason = "tick_cap"
 
 
 func _hq_frac(p: int) -> int:
@@ -447,6 +458,7 @@ func _reap() -> void:
 			if e["type"] == "hq" and _winner == -1:
 				_events.append({"tick": tick, "type": "hq_destroyed", "x": e["x"] / 1000.0, "y": e["y"] / 1000.0, "owner": e["owner"]})
 				_winner = 1 - int(e["owner"])
+				_win_reason = "hq"
 
 
 func _event(type: String, e: Dictionary) -> void:
@@ -503,17 +515,17 @@ func observe(p: int) -> Dictionary:
 				else:
 					own_buildings.append(bd)
 		elif e["owner"] >= 0:
-			if _visible_to(p, e):
+			if _omni or _visible_to(p, e):
 				enemies.append({"id": id, "type": e["type"], "x": _r1(e["x"]), "y": _r1(e["y"]), "hp": e["hp"], "max_hp": e["max_hp"], "owner": e["owner"]})
-		elif e["kind"] == "resource" and _visible_to(p, e):
+		elif e["kind"] == "resource" and (_omni or _visible_to(p, e)):
 			res.append({"id": id, "type": "brass_node", "x": e["x"] / MT, "y": e["y"] / MT, "amount": e["amount"]})
 	var ev: Array = []
 	for x in events_since(tick - 20):
 		if x["type"] in ["death", "build_done", "train_done"] and x.get("owner", -1) == p:
 			ev.append("%s %s %s" % [x.get("unit_type", "?"), str(x.get("to", x.get("from", -1))), x["type"]])
-	return {
+	var o := {
 		"tick": tick, "clock": "%02d:%02d" % [tick / 1200, (tick / 20) % 60], "you": p, "faction": factions[p],
-		"map": {"name": "dev_fake", "w": 64, "h": 64},
+		"map": {"name": map_name, "w": 64, "h": 64},
 		"resources": {"brass": brass[p], "pop": pop, "pop_cap": 40},
 		"own": {"hq": hq_d, "buildings": own_buildings, "units": own_units},
 		"visible_enemies": enemies, "visible_resources": res, "known_enemy_buildings": [],
@@ -521,6 +533,22 @@ func observe(p: int) -> Dictionary:
 		"available": {"train": train_av, "build": ["barracks", "factory"]},
 		"events": ev,
 	}
+	if ruleset != "v1":
+		o["ruleset"] = ruleset   # spec-v2 §1: the key is left out in v1
+	return o
+
+
+## spec-v2 §10: the same observation without fog (every enemy and resource listed).
+func observe_full(p: int) -> Dictionary:
+	_omni = true
+	var o := observe(p)
+	_omni = false
+	return o
+
+
+## spec-v2 §9: "hq" | "tick_cap" | "" while running (the fake has no elimination or masts).
+func win_reason() -> String:
+	return _win_reason
 
 
 func view(p: int) -> Dictionary:

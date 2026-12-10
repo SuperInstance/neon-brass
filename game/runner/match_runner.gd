@@ -14,6 +14,12 @@ extends RefCounted
 # Apply:  fast/fixed: T + cost.  realtime: max(T + cost, tick when the answer arrived).
 # Next:   ready_tick = max(apply_tick, T + 1) + wait_ticks; scripted bots at least T + 10.
 #
+# Ruleset v2 (docs/spec-v2.md): config "ruleset" goes to the Sim with the rest of the config; the runner
+# validates it, records it and the map the sim resolved (match_start ruleset/map_name, summary ruleset/map),
+# and records sim.win_reason() as end_reason (match_end + summary) when the sim has it. A controller with
+# "omniscient": true gets sim.observe_full(p) instead of observe(p) (§10; never training data); its
+# decisions carry "omniscient": true and match_start lists the flags.
+#
 # Headless:   `await runner.run_headless()` loops as fast as possible (no frame limit; it only
 #             yields to the engine while an async controller call is in flight).
 # Rendered:   UI calls `await runner.advance_realtime(delta)` from _process (realtime mode) or
@@ -51,6 +57,8 @@ var trace_path: String = ""
 var replay_path: String = ""
 var finished: bool = false
 var summary: Dictionary = {}
+var ruleset: String = "v1"        # config "ruleset" (missing = v1)
+var map_name: String = ""         # the map the sim actually loaded (v2 may resolve "pool" / a default)
 
 var _pending: Array = []         # [{apply_tick, seq, player, cmds:[{idx, cmd}], rec}]
 var _seq: int = 0
@@ -68,6 +76,9 @@ func setup(cfg: Dictionary) -> String:
 	time_mode = str(config.get("time_mode", "fast"))
 	if not time_mode in ["realtime", "fast", "fixed"]:
 		return "bad time_mode '%s'" % time_mode
+	ruleset = U.ruleset_of(config)
+	if not ruleset in U.RULESETS:
+		return "bad ruleset '%s' (v1 or v2)" % ruleset
 	speed = float(config.get("speed", 1.0))
 	max_ticks = int(config.get("max_ticks", 72000))
 	fixed_latency_ticks = int(config.get("fixed_latency_ticks", 0))
@@ -84,9 +95,16 @@ func setup(cfg: Dictionary) -> String:
 	sim = Factory.make_sim(config)
 	if sim == null:
 		return "could not create sim"
+	map_name = U.sim_map_name(sim)
 	var ctl_meta: Array = []
+	var omni_flags: Array = []
 	for p in range(2):
 		var ccfg: Dictionary = players[p].get("controller", {"type": "scripted"})
+		var omni := bool(ccfg.get("omniscient", false))
+		if omni and not sim.has_method("observe_full"):
+			# Falling back to observe() would make the omniscient twin a fogged one and corrupt the measurement.
+			return "player %d: controller \"omniscient\" needs sim.observe_full(p), which this sim does not have" % p
+		omni_flags.append(omni)
 		var made := Factory.make_controller(ccfg, p, config)
 		if made["error"] != "":
 			return "player %d: %s" % [p, made["error"]]
@@ -99,7 +117,10 @@ func setup(cfg: Dictionary) -> String:
 	trace.lean = bool(config.get("trace_lean", false))
 	if not trace.open(trace_path, match_id):
 		return "cannot open trace %s" % trace_path
-	trace.write_start(config, ctl_meta, U.git_sha())
+	var start_extra := {"ruleset": ruleset, "map_name": map_name}
+	if omni_flags.has(true):
+		start_extra["omniscient"] = omni_flags
+	trace.write_start(config, ctl_meta, U.git_sha(), start_extra)
 	replay = ReplayIOScript.new()
 	replay.open(replay_path)
 	_wall0 = Time.get_ticks_msec()
@@ -111,6 +132,7 @@ func _make_agent(p: int, ccfg: Dictionary, ctl: Variant) -> Dictionary:
 	return {
 		"player": p, "type": type, "cfg": ccfg, "controller": ctl,
 		"is_ai": ctl != null, "scripted": Factory.is_scripted(ccfg),
+		"omniscient": bool(ccfg.get("omniscient", false)),
 		"ready_tick": 0, "in_flight": false, "gen": 0,
 		"max_think_ms": int(ccfg.get("max_think_ms", DEFAULT_MAX_THINK_MS)),
 		"last_cost": {"ms": 0, "ticks": 0}, "last_thinking_tokens": 0, "notes": [], "last_rec": {},
@@ -121,7 +143,8 @@ func _make_agent(p: int, ccfg: Dictionary, ctl: Variant) -> Dictionary:
 
 func _load_values() -> void:
 	_values = DEFAULT_VALUES.duplicate()
-	for path in ["res://data/units.json", "res://data/buildings.json"]:
+	var dir := "res://data/" if ruleset == "v1" else "res://data/%s/" % ruleset   # spec-v2 §1 data paths
+	for path in [dir + "units.json", dir + "buildings.json"]:
 		var d: Variant = U.read_json(path)
 		if d is Dictionary:
 			var entries: Dictionary = d.get("units", d.get("buildings", d))
@@ -259,7 +282,9 @@ func _decide(a: Dictionary, t: int) -> void:
 	a["in_flight"] = true
 	a["gen"] += 1
 	var gen: int = a["gen"]
-	var obs: Dictionary = sim.observe(p)
+	var omni: bool = a.get("omniscient", false)
+	# spec-v2 §10: an omniscient seat sees the unfogged observation (setup checked that the sim has it).
+	var obs: Dictionary = sim.observe_full(p) if omni else sim.observe(p)
 	obs["last_decision"] = {"cost_ticks": a["last_cost"]["ticks"], "cost_ms": a["last_cost"]["ms"], "thinking_tokens": a["last_thinking_tokens"]}
 	var ctx := {
 		"tick": t, "last_cost": a["last_cost"].duplicate(), "time_mode": time_mode, "player": p,
@@ -339,6 +364,8 @@ func _decide(a: Dictionary, t: int) -> void:
 	}
 	if result.has("raw"):
 		rec["raw"] = result["raw"]
+	if omni:
+		rec["omniscient"] = true
 	a["last_cost"] = {"ms": latency, "ticks": cost}
 	a["last_rec"] = rec
 	a["last_thinking_tokens"] = int(tokens.get("reasoning", 0))
@@ -469,9 +496,11 @@ func finish() -> Dictionary:
 		for sc in e["cmds"]:
 			e["rec"]["results"][sc["idx"]] = {"ok": false, "error": "not_applied"}
 	_pending.clear()
-	var w: int = sim.winner()
+	var w_sim: int = sim.winner()
+	var w: int = w_sim
 	if w == -1:
 		w = 2  # stopped at max_ticks without the sim deciding: draw
+	var reason: Variant = _end_reason(w_sim)
 	var ticks: int = sim.tick
 	var wall := Time.get_ticks_msec() - _wall0
 	var h: int = sim.state_hash()
@@ -485,14 +514,32 @@ func finish() -> Dictionary:
 			"rejected": a["n_rejected"], "dropped": a["n_dropped"],
 		})
 	var st: Variant = sim.stats()
+	var end_extra := {"final_hash": h, "final_hash_hex": U.hex64(h), "players": per_player, "value_lost": _value_lost}
+	if reason != null:
+		end_extra["end_reason"] = reason
 	trace.write_end(w, ticks, U.normalize(st) if st is Dictionary else {"raw": st}, wall,
-		[_snapshot(0), _snapshot(1)], {"final_hash": h, "final_hash_hex": U.hex64(h), "players": per_player, "value_lost": _value_lost})
+		[_snapshot(0), _snapshot(1)], end_extra)
 	trace.close()
-	replay.finish(config, h, ticks, w)
+	replay.finish(config, h, ticks, w, {"map_name": map_name})
 	summary = {
 		"winner": w, "ticks": ticks, "wall_ms": wall, "trace": trace_path, "replay": replay_path,
 		"match_id": match_id, "final_hash_hex": U.hex64(h), "returns": trace.returns,
 		"time_mode": time_mode, "players": per_player, "fake_sim": Factory.uses_fake_sim(config),
+		"ruleset": ruleset, "map": map_name,
 	}
+	if reason != null:
+		summary["end_reason"] = reason
 	match_finished.emit(summary)
 	return summary
+
+
+## spec-v2 §9: sim.win_reason() ("hq" | "elimination" | "mast" | "tick_cap" | ""), or null when the sim
+## has no win_reason() yet (then no end_reason is recorded at all). If the runner stopped the match at
+## max_ticks before the sim decided, the reason is "tick_cap"; a match finished early (UI quit) keeps "".
+func _end_reason(w_sim: int) -> Variant:
+	if not sim.has_method("win_reason"):
+		return null
+	var r := str(sim.win_reason())
+	if r == "" and w_sim == -1 and int(sim.tick) >= max_ticks:
+		r = "tick_cap"
+	return r

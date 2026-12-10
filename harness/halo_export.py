@@ -12,6 +12,11 @@ Neutral record (spec §12):
    "reward": step reward, "return": discounted return-to-go from this decision (terminal included),
    "metadata": {match_id, player, tick, faction, winner, model, controller, won, cost_ticks, latency_ms}}
 Halo row shapes are produced by halo_adapter.py (one file to edit if Halo changes).
+
+Ruleset v2 (docs/spec-v2.md): a match's ruleset comes from its match_start; v2 rows carry the v2 tool schema
+(game/ai/tools_v2.json, else tool_schema's §8 mirror) and metadata ruleset/map. One export never mixes rulesets:
+--ruleset v1|v2 keeps only that ruleset's matches; without it, finding two rulesets is an error. Matches with an
+omniscient seat (spec-v2 §10, value-of-information measurement) are never exported. v1 output is unchanged.
 """
 from __future__ import annotations
 
@@ -24,7 +29,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import halo_adapter  # noqa: E402
-from common import GAME_DIR, is_eval_seed, iter_trace_files, read_jsonl, write_jsonl  # noqa: E402
+from common import (GAME_DIR, has_omniscient_seat, is_eval_seed, iter_trace_files, read_jsonl,  # noqa: E402
+                    trace_ruleset, write_jsonl)
 from tool_schema import load_tools  # noqa: E402
 
 THINK_RULE = ("The game keeps running while you think. Each second of thinking = 20 ticks that your units act "
@@ -73,6 +79,7 @@ def returns_to_go(decisions: list[dict], gamma: float) -> list[float]:
 
 def build_records(match: dict, args, tools: list[dict], system_default: str) -> list[dict]:
     start, end = match["start"], match["end"]
+    ruleset = trace_ruleset(start)
     winner = int(end.get("winner", 2))
     factions = start.get("factions", ["?", "?"])
     ctls = start.get("controllers", [{}, {}])
@@ -125,6 +132,8 @@ def build_records(match: dict, args, tools: list[dict], system_default: str) -> 
                     "error": str((d.get("raw") or {}).get("error", "") or "")[:300],
                 },
             })
+            if ruleset != "v1":   # v1 rows stay as they were; training sets never mix rulesets
+                recs[-1]["metadata"].update(ruleset=ruleset, map=str(start.get("map_name") or start.get("map", "")))
     return recs
 
 
@@ -155,9 +164,11 @@ def keep(rec: dict, args) -> bool:
 def export(paths, args) -> dict:
     if getattr(args, "plan_placement", "content") == "split" and args.format in ("kto", "grpo"):
         raise ValueError("--plan-placement split is for sft/neutral rows (kto/grpo take the last message as the completion)")
-    tools = load_tools(args.tools)
+    want = getattr(args, "ruleset", None)
+    tools_by_rs = {}
     system_default = default_system_prompt(args.system_prompt)
     recs, n_matches, skipped, held_out = [], 0, 0, 0
+    other_rs, omni, seen_rs = 0, 0, set()
     for f in iter_trace_files(paths):
         m = load_match(f)
         if m is None:
@@ -166,8 +177,21 @@ def export(paths, args) -> dict:
         if is_eval_seed(int(m["start"].get("seed", 0))) and not getattr(args, "include_eval_seeds", False):
             held_out += 1   # reserved for evaluation (harness/eval_split.json): never a training row
             continue
+        rs = trace_ruleset(m["start"])
+        if want and rs != want:
+            other_rs += 1
+            continue
+        seen_rs.add(rs)
+        if len(seen_rs) > 1:
+            raise SystemExit(f"halo_export: the traces mix rulesets {sorted(seen_rs)} ({f}); a training set never "
+                             f"mixes them: pass --ruleset v1 or --ruleset v2")
+        if has_omniscient_seat(m["start"]):
+            omni += 1       # spec-v2 §10: unfogged seats measure the value of information, never training data
+            continue
+        if rs not in tools_by_rs:
+            tools_by_rs[rs] = load_tools(args.tools, rs)
         n_matches += 1
-        recs += [r for r in build_records(m, args, tools, system_default) if keep(r, args)]
+        recs += [r for r in build_records(m, args, tools_by_rs[rs], system_default) if keep(r, args)]
     if args.format == "neutral":
         rows = recs
     elif args.format == "sft":
@@ -185,6 +209,12 @@ def export(paths, args) -> dict:
     n = write_jsonl(args.out, rows)
     info = {"matches": n_matches, "skipped_files": skipped, "held_out_eval_matches": held_out, "records": len(recs), "rows": n, "out": str(args.out),
             "format": args.format}
+    if seen_rs - {"v1"}:
+        info["ruleset"] = next(iter(seen_rs))
+    if other_rs:
+        info["other_ruleset_matches"] = other_rs
+    if omni:
+        info["omniscient_matches"] = omni
     if args.format != "neutral":
         snip = Path(str(args.out) + ".halo.yaml")
         snip.write_text(halo_adapter.config_snippet(args.format, str(Path(args.out).resolve()),
@@ -224,7 +254,10 @@ def make_parser() -> argparse.ArgumentParser:
     ap.add_argument("--thinking-style", choices=halo_adapter.THINKING_STYLES, default="reasoning_content")
     ap.add_argument("--arguments-style", choices=halo_adapter.ARGUMENT_STYLES, default="mapping")
     ap.add_argument("--system-prompt", default=None, help="file with the system prompt (default: AI lane's, else built-in)")
-    ap.add_argument("--tools", default=None, help="tools JSON (default game/ai/tools.json, else spec §5 mirror)")
+    ap.add_argument("--tools", default=None, help="tools JSON (default game/ai/tools.json, v2: game/ai/tools_v2.json; "
+                                                  "else the spec mirror)")
+    ap.add_argument("--ruleset", choices=("v1", "v2"), default=None,
+                    help="export only this ruleset's matches (default: all, which must share one ruleset)")
     return ap
 
 
