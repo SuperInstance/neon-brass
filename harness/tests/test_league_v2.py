@@ -16,7 +16,7 @@ from common import is_eval_seed
 
 V2_SPEC_ARCHETYPES = {"rush", "timing", "boom", "turtle", "tech_swarm", "tech_overclock", "tech_fortress",
                       "tech_drone_wing", "masts", "harass", "adaptive", "wild"}
-DOCTRINES = {"hackers": {"none", "swarm", "overclock"}, "suits": {"none", "fortress", "drone_wing"}}
+DOCTRINES = {"hackers": {"auto", "none", "swarm", "overclock"}, "suits": {"auto", "none", "fortress", "drone_wing"}}
 
 
 def gen_args(**kw):

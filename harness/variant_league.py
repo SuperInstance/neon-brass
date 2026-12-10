@@ -338,110 +338,117 @@ def rematch(a, rng: random.Random) -> dict:
 
 
 # ============================================================================= ruleset v2
-# >>> V2 ARCHETYPE TABLE (docs/spec-v2.md §10 knobs). PROVISIONAL: the AI lane writes the authoritative v2 knob list
-# >>> into docs/ai.md when the v2 bot lands. Update THIS TABLE (V2_COMMON, V2_ARCHETYPES, V2_PINNED) to match it;
-# >>> nothing else in this file names a v2 knob except the -1 "never" sentinel handling in mutate_v2 (V2_MIN1 lists the
-# >>> knobs that must stay >= 1).
+# >>> V2 ARCHETYPE TABLE (docs/spec-v2.md §10 knobs; names, meanings and defaults are the v2 bot's authoritative knob table
+# >>> in docs/ai.md "Ruleset v2 > Knobs"). Ranges sit around the bot's normal level and its presets. Nothing else in this
+# >>> file names a v2 knob except the -1 "never" sentinel handling in mutate_v2 (V2_MIN1 lists the knobs that must stay >= 1).
 # Spec format as v1's: (lo, hi) uniform (float if lo is a float), [a, b, ...] one of (an element may itself be a list,
 # e.g. an upgrade order), {k: spec} a dict knob drawn key by key, a bare value fixed. *_at and expand_at are ticks
-# (1200 per game minute), -1 = never. "hackers" / "suits" hold per-faction overrides that the bot merges at its first
-# decision (as LEVELS["hard"]["hackers"]); doctrines are faction-locked (swarm, overclock: Hackers; fortress,
-# drone_wing: Suits), so they live there. An archetype in V2_PINNED only ever plays that faction (league seats are
-# assigned to match) and keeps only that faction's overrides.
+# (1200 per game minute), -1 = never. Variants play level "normal" with the drawn tune on top (a nested dict such as comp
+# replaces the default whole, so comp always has all five weights). "hackers" / "suits" hold per-faction overrides that
+# the bot merges at its first decision; doctrines are faction-locked (swarm, overclock: Hackers; fortress, drone_wing:
+# Suits), so they live there ("auto" = the bot picks from its comp and turrets). An archetype in V2_PINNED only ever
+# plays that faction (league seats are assigned to match) and keeps only that faction's overrides. The bot ignores
+# the v1 knobs carry_scaled_workers and pull_workers in v2, so they are not drawn.
 V2_COMMON = {
-    # v1 knobs the v2 bot keeps
-    "reissue": (40, 300), "queue_depth": (1, 3), "defend_radius": (8.0, 20.0), "retreat_frac": (0.0, 0.45),
-    "regroup": [True, False], "value_compare": [True, False], "carry_scaled_workers": [True, False],
-    "hijack": [True, False], "pull_workers": [False, False, True], "focus_hq": [True, True, False],
-    "target": ["hq", "hq", "economy", "army"], "harass": [0, 0, 0, 2, 3], "harass_at": (1200, 4800),
-    "stage_fwd": (5.0, 12.0), "all_in": [False, False, False, True],
-    "workers": (10, 20), "barracks_at": (5, 9), "max_barracks": (1, 3), "max_factory": (1, 2), "factory_at": (2400, 6000),
-    "first_wave": (8, 16), "wave_growth": (1, 4), "attack_after": (3600, 9600), "advantage": (0.4, 1.4),
+    "reissue": (60, 200), "queue_depth": (1, 3),
     # economy
-    "depot_slack": (2, 8), "expand_at": [-1, 3600, 6000, 9000], "max_bases": (1, 3),
+    "workers": (16, 26), "workers_per_node": (1.5, 2.5), "depot_slack": (3, 6), "expand_at": [-1, 2400, 3000, 4800, 7200],
+    "expand_sat": (0.6, 0.9), "max_bases": (1, 3),
+    # production and army mix
+    "barracks_at": (5, 9), "max_barracks": (1, 3), "factory_at": (2400, 6000), "max_factory": (1, 2),
+    "comp": {"infantry": (1, 5), "antiarmor": (0, 3), "tank": (0, 4), "siege": (0, 2), "drone": (0, 2)},
+    "counter": (0.0, 0.8),
     # defence
-    "turrets": [0, 0, 1, 2], "turret_at": (2400, 7200),
-    # army
-    "comp": {"infantry": (2, 6), "antiarmor": (0, 3), "tank": (0, 4), "siege": (0, 2), "drone": (0, 2)},
-    "counter": [True, False],
+    "turrets": [0, 1, 1, 2], "turret_at": (2400, 7200), "defend_radius": (10.0, 18.0), "home_guard": [0, 0, 0, 2, 4],
     # tech
-    "lab_at": [-1, 4800, 7200, 10800], "upgrades": [[], ["weapons"], ["armor"], ["weapons", "armor"], ["logistics"]],
-    "doctrine_at": (4800, 10800),
-    "hackers": {"doctrine": ["none", "swarm", "overclock"]}, "suits": {"doctrine": ["none", "fortress", "drone_wing"]},
+    "lab_at": [-1, 3600, 4800, 7200],
+    "upgrades": [[], ["weapons"], ["armor"], ["weapons", "armor"], ["logistics", "weapons"], ["mobility", "weapons"]],
+    "doctrine_at": (3600, 9000), "jam": [True, True, False],
+    "hackers": {"doctrine": ["auto", "none", "swarm", "overclock"]},
+    "suits": {"doctrine": ["auto", "none", "fortress", "drone_wing"]},
     # map
-    "mast_squad": [0, 0, 3, 4], "mast_at": (3600, 9600),
+    "mast_squad": [0, 2, 3, 4], "mast_at": (3000, 7200),
     # information
-    "scout_at": [-1, 900, 1500, 2400, 4000], "sweeps": [True, False], "sensors": [0, 0, 1, 2],
+    "scout_at": [-1, 1200, 2400, 3600], "rescout": (2400, 6000), "sweeps": [True, False], "sensors": [0, 1, 2],
     # adaptive
     "adaptive": False,
+    # army (the v1 wave knobs) and micro
+    "attack_after": (3600, 8400), "first_wave": (10, 18), "wave_growth": (1, 4), "advantage": (0.8, 1.6),
+    "retreat_frac": (0.1, 0.4), "regroup": [True, True, False], "focus_hq": [True, True, False], "stage_fwd": (5.0, 10.0),
+    "all_in": [False, False, False, True], "hijack": [True, False], "value_compare": [True, True, False],
+    "target": ["hq", "hq", "economy", "army", "masts"], "harass": [0, 0, 0, 2, 3], "harass_at": (1800, 4800),
+    "focus_fire": [False, False, True],
 }
 _NO_DOCTRINE = {"hackers": {"doctrine": "none"}, "suits": {"doctrine": "none"}}
-_TECH = {"lab_at": (1800, 3600), "doctrine_at": (2400, 4200)}
 V2_ARCHETYPES = {
-    "rush": {"workers": (6, 10), "barracks_at": (3, 6), "max_barracks": (2, 3), "max_factory": 1,
-             "factory_at": [9000, 99999], "expand_at": -1, "max_bases": 1, "turrets": 0, "lab_at": -1, "upgrades": [[]],
-             **_NO_DOCTRINE, "mast_squad": 0, "first_wave": (4, 8), "wave_growth": (0, 2), "attack_after": (1200, 2400),
-             "advantage": (0.0, 0.6), "retreat_frac": (0.0, 0.2), "focus_hq": True, "all_in": [False, True],
-             "comp": {"infantry": (4, 8), "antiarmor": (0, 2), "tank": 0, "siege": 0, "drone": 0},
-             "sweeps": False, "sensors": 0},
-    # one base, tech and a doctrine, then one big hit
-    "timing": {"workers": (10, 14), "max_bases": 1, "expand_at": -1, "barracks_at": (5, 8), "factory_at": (1800, 3600),
-               "max_factory": (1, 2), "lab_at": (2400, 4200), "doctrine_at": (3000, 5400),
-               "upgrades": [["weapons"], ["weapons", "armor"], ["armor"], ["weapons", "mobility"]],
+    # one base, three barracks, infantry at their economy early; no factory, lab, expansion or turrets
+    "rush": {"workers": (10, 14), "barracks_at": (4, 6), "max_barracks": (2, 3), "factory_at": -1, "max_factory": 1,
+             "expand_at": -1, "max_bases": 1, "depot_slack": (2, 4), "turrets": 0, "home_guard": 0, "lab_at": -1,
+             "upgrades": [[]], **_NO_DOCTRINE, "mast_squad": 0, "sweeps": False, "sensors": 0, "harass": 0,
+             "comp": {"infantry": (3, 5), "antiarmor": (0, 2), "tank": 0, "siege": 0, "drone": 0},
+             "first_wave": (5, 8), "wave_growth": (1, 3), "attack_after": (1200, 2400), "advantage": (0.0, 0.6),
+             "retreat_frac": (0.0, 0.2), "target": ["economy", "hq"], "all_in": [False, True]},
+    # early factories and lab, a doctrine, one strong tank/siege wave, expands after
+    "timing": {"expand_at": [-1, 6000, 7200], "max_bases": (1, 2), "factory_at": (1500, 2400), "max_factory": 2,
+               "lab_at": (2000, 3000), "doctrine_at": (3000, 4200),
+               "upgrades": [["weapons", "armor"], ["weapons"], ["armor", "weapons"]],
                "hackers": {"doctrine": ["swarm", "overclock"]}, "suits": {"doctrine": ["fortress", "drone_wing"]},
-               "first_wave": (10, 16), "wave_growth": (2, 4), "attack_after": (6000, 8400), "advantage": (0.6, 1.2),
                "turrets": [0, 1], "mast_squad": 0,
-               "comp": {"infantry": (2, 4), "antiarmor": (1, 3), "tank": (2, 4), "siege": (0, 2), "drone": (0, 1)}},
-    # fast expand, many workers, late army
-    "boom": {"workers": (20, 30), "depot_slack": (4, 8), "expand_at": (1200, 3000), "max_bases": (2, 3),
-             "barracks_at": (8, 12), "factory_at": (3600, 7200), "turrets": [0, 1, 1], "lab_at": [-1, 6000, 9000],
-             "upgrades": [["logistics"], ["logistics", "weapons"], []], "first_wave": (14, 22), "wave_growth": (3, 6),
-             "attack_after": (7200, 10800), "advantage": (1.0, 1.6), "retreat_frac": (0.2, 0.4), "all_in": False,
-             "mast_squad": [0, 3]},
-    # turrets at home, siege to break out late
-    "turtle": {"workers": (12, 18), "turrets": (2, 4), "turret_at": (1800, 3600), "max_bases": [1, 2],
-               "expand_at": [-1, 6000, 9000], "defend_radius": (16.0, 24.0), "stage_fwd": (3.0, 6.0),
-               "factory_at": (2400, 4800), "max_factory": (1, 2), "first_wave": (14, 22), "wave_growth": (2, 5),
-               "attack_after": (9000, 14400), "advantage": (1.2, 2.0), "pull_workers": True, "all_in": False, "harass": 0,
-               "hackers": {"doctrine": ["overclock", "none"]}, "suits": {"doctrine": ["fortress"]},
-               "comp": {"infantry": (1, 3), "antiarmor": (1, 3), "tank": (1, 2), "siege": (2, 5), "drone": 0}},
+               "comp": {"infantry": (1, 3), "antiarmor": (1, 2), "tank": (2, 4), "siege": (0, 2), "drone": (0, 1)},
+               "first_wave": (14, 18), "wave_growth": (3, 5), "attack_after": (5400, 7200), "advantage": (0.0, 0.8)},
+    # fast expansions, many workers, logistics, a late big army
+    "boom": {"workers": (30, 44), "expand_at": (1200, 2400), "expand_sat": (0.5, 0.7), "max_bases": (3, 4),
+             "depot_slack": (5, 8), "turrets": [0, 1, 1], "turret_at": (2400, 4000), "lab_at": (3000, 6000),
+             "upgrades": [["logistics", "weapons", "armor"], ["logistics", "weapons"], ["logistics"]],
+             "max_barracks": (2, 3), "max_factory": (1, 2), "factory_at": (3600, 6000), "first_wave": (18, 24),
+             "attack_after": (9000, 12000), "advantage": (1.0, 1.6), "all_in": False, "mast_squad": [0, 2]},
+    # turrets at home, Fortress (Overclock or none for Hackers), siege to break out late
+    "turtle": {"turrets": (2, 4), "turret_at": (1800, 3000), "expand_at": [-1, 6000, 9000], "max_bases": [1, 2],
+               "lab_at": (2400, 3600), "doctrine_at": (3000, 4800), "upgrades": [["armor", "weapons"], ["armor"]],
+               "hackers": {"doctrine": ["overclock", "none"]}, "suits": {"doctrine": "fortress"},
+               "defend_radius": (16.0, 22.0), "home_guard": (0, 3), "stage_fwd": (3.0, 6.0), "mast_squad": 0,
+               "harass": 0, "comp": {"infantry": (1, 3), "antiarmor": (1, 3), "tank": (1, 3), "siege": (2, 4), "drone": 0},
+               "first_wave": (18, 24), "attack_after": (10800, 14400), "advantage": (1.3, 2.0), "all_in": False},
     # tech: one archetype per doctrine (each pinned to the doctrine's faction)
-    "tech_swarm": {**_TECH, "hackers": {"doctrine": "swarm"}, "upgrades": [["weapons"], ["weapons", "armor"]],
-                   "hijack": True, "first_wave": (12, 18), "wave_growth": (2, 4), "attack_after": (4800, 7200),
-                   "comp": {"infantry": (5, 9), "antiarmor": (1, 2), "tank": (0, 1), "siege": 0, "drone": 0}},
-    "tech_overclock": {**_TECH, "hackers": {"doctrine": "overclock"}, "upgrades": [["weapons"], ["weapons", "armor"], ["armor"]],
-                       "factory_at": (1800, 3000), "max_factory": (2, 3), "first_wave": (8, 12), "attack_after": (5400, 8400),
-                       "comp": {"infantry": (1, 3), "antiarmor": (0, 1), "tank": (4, 7), "siege": (0, 2), "drone": 0}},
-    "tech_fortress": {**_TECH, "suits": {"doctrine": "fortress"}, "upgrades": [["armor"], ["armor", "weapons"]],
-                      "turrets": (2, 3), "turret_at": (2400, 4800), "expand_at": (3600, 6000), "max_bases": (2, 3),
-                      "first_wave": (12, 18), "attack_after": (7200, 10800), "advantage": (1.0, 1.6),
-                      "comp": {"infantry": (2, 3), "antiarmor": (1, 3), "tank": (2, 4), "siege": (1, 3), "drone": 0}},
-    "tech_drone_wing": {**_TECH, "suits": {"doctrine": "drone_wing"},
-                        "upgrades": [["mobility"], ["mobility", "weapons"], ["weapons"]], "harass": (3, 6),
-                        "harass_at": (3600, 6000), "target": ["economy", "economy", "hq"], "scout_at": [600, 900],
-                        "first_wave": (8, 14), "attack_after": (6000, 9000),
-                        "comp": {"infantry": (1, 3), "antiarmor": (0, 2), "tank": (0, 2), "siege": 0, "drone": (4, 8)}},
-    # map control: squads on the masts, scouting
-    "masts": {"mast_squad": (4, 8), "mast_at": (1800, 4800), "max_bases": [1, 2], "expand_at": [-1, 4800, 7200],
-              "scout_at": [600, 900, 1500], "sweeps": True, "sensors": (1, 3), "first_wave": (10, 16),
-              "attack_after": (7200, 12000), "advantage": (0.8, 1.6),
-              "hackers": {"doctrine": ["swarm", "none"]}, "suits": {"doctrine": ["drone_wing", "fortress", "none"]},
-              "comp": {"infantry": (3, 6), "antiarmor": (1, 2), "tank": (1, 2), "siege": 0, "drone": (0, 2)}},
+    "tech_swarm": {"hackers": {"doctrine": "swarm"}, "lab_at": (1800, 2400), "doctrine_at": (2400, 3000),
+                   "upgrades": [["weapons", "mobility"], ["weapons"], ["weapons", "armor"]], "max_barracks": (3, 4),
+                   "max_factory": 1, "hijack": True,
+                   "comp": {"infantry": (3, 5), "antiarmor": (1, 3), "tank": (0, 1), "siege": 0, "drone": 0},
+                   "first_wave": (14, 18), "attack_after": (4200, 6000)},
+    "tech_overclock": {"hackers": {"doctrine": "overclock"}, "lab_at": (2000, 3000), "doctrine_at": (2400, 3600),
+                       "upgrades": [["weapons", "armor"], ["weapons"]], "factory_at": (1500, 2400), "max_factory": (2, 3),
+                       "max_barracks": 1, "jam": True,
+                       "comp": {"infantry": (1, 3), "antiarmor": (0, 2), "tank": (3, 5), "siege": (0, 1), "drone": 0},
+                       "first_wave": (8, 12), "attack_after": (4800, 7200)},
+    "tech_fortress": {"suits": {"doctrine": "fortress"}, "lab_at": (2000, 3000), "doctrine_at": (2400, 3600),
+                      "turrets": (2, 3), "turret_at": (2000, 3600), "upgrades": [["armor", "weapons"], ["armor"]],
+                      "expand_at": [3600, 4800, 6000], "max_bases": (2, 3),
+                      "comp": {"infantry": (3, 5), "antiarmor": (0, 2), "tank": (0, 2), "siege": (1, 3), "drone": 0},
+                      "first_wave": (14, 18), "attack_after": (6000, 8400)},
+    "tech_drone_wing": {"suits": {"doctrine": "drone_wing"}, "lab_at": (1800, 2400), "doctrine_at": (2400, 3000),
+                        "upgrades": [["mobility", "weapons"], ["weapons"]], "harass": (3, 6), "harass_at": (3600, 5400),
+                        "target": ["economy", "economy", "hq"], "scout_at": [900, 1200],
+                        "comp": {"infantry": (2, 4), "antiarmor": (0, 2), "tank": (0, 2), "siege": 0, "drone": (2, 4)}},
+    # map control: a big squad on the masts early, waves go for masts
+    "masts": {"mast_squad": (4, 8), "mast_at": (1500, 3000), "target": ["masts", "masts", "hq"],
+              "upgrades": [["mobility", "weapons"], ["mobility"]], "expand_at": [3600, 4800, 6000],
+              "scout_at": [900, 1200, 2400], "sensors": (1, 3), "attack_after": (7200, 10800),
+              "comp": {"infantry": (3, 5), "antiarmor": (1, 2), "tank": (0, 2), "siege": 0, "drone": (0, 2)}},
     # raids on workers and expansions
-    "harass": {"harass": (3, 6), "harass_at": (900, 3000), "target": ["economy", "economy", "army"], "hijack": True,
-               "scout_at": [600, 900, 1500], "first_wave": (8, 14), "attack_after": (4200, 8400), "advantage": (0.6, 1.4),
-               "hackers": {"doctrine": ["swarm", "none"]}, "suits": {"doctrine": ["drone_wing", "none"]},
-               "comp": {"infantry": (3, 6), "antiarmor": (0, 2), "tank": (0, 2), "siege": 0, "drone": (1, 3)}},
+    "harass": {"harass": (4, 7), "harass_at": (1800, 3000), "target": ["economy", "economy", "army"], "hijack": True,
+               "upgrades": [["mobility", "weapons"], ["mobility"]], "scout_at": [900, 1200, 1500],
+               "comp": {"infantry": (3, 5), "antiarmor": (0, 2), "tank": (0, 2), "siege": 0, "drone": (1, 3)}},
     # scouts, infers the enemy's plan and switches (the bot picks its own doctrine: no per-faction overrides)
-    "adaptive": {"adaptive": True, "counter": True, "scout_at": [600, 900, 1200], "sweeps": True, "sensors": (1, 3),
-                 "workers": (12, 18), "expand_at": [-1, 4800, 7200], "lab_at": (3600, 7200), "hackers": {}, "suits": {}},
-    "wild": {"workers": (6, 30), "barracks_at": (3, 12), "max_barracks": (1, 4), "max_factory": (1, 3),
-             "factory_at": (1200, 99999), "first_wave": (4, 22), "wave_growth": (0, 6), "attack_after": (1200, 14400),
-             "advantage": (0.0, 2.0), "harass": (0, 6), "stage_fwd": (3.0, 22.0), "target": ["hq", "economy", "army"],
-             "depot_slack": (1, 10), "expand_at": [-1, 1200, 3600, 6000, 9000], "max_bases": (1, 4), "turrets": (0, 4),
-             "turret_at": (1200, 9600), "lab_at": [-1, 1800, 4800, 9000], "doctrine_at": (2400, 12000),
-             "mast_squad": (0, 8), "mast_at": (1200, 12000), "sensors": (0, 4),
-             "comp": {"infantry": (0, 8), "antiarmor": (0, 6), "tank": (0, 6), "siege": (0, 4), "drone": (0, 6)}},
+    "adaptive": {"adaptive": True, "counter": (0.5, 0.9), "scout_at": [900, 1200, 1500], "rescout": (1500, 2400),
+                 "sweeps": True, "sensors": (1, 3), "hackers": {}, "suits": {}},
+    "wild": {"workers": (8, 44), "workers_per_node": (1.0, 3.0), "barracks_at": (3, 12), "max_barracks": (1, 4),
+             "max_factory": (1, 3), "factory_at": [-1, 1200, 3600, 6000, 9000], "first_wave": (4, 24),
+             "wave_growth": (0, 6), "attack_after": (1200, 14400), "advantage": (0.0, 2.0), "harass": (0, 6),
+             "stage_fwd": (3.0, 14.0), "depot_slack": (2, 8), "expand_at": [-1, 1200, 3600, 6000, 9000],
+             "max_bases": (1, 4), "turrets": (0, 4), "turret_at": (1200, 9600), "home_guard": (0, 4),
+             "lab_at": [-1, 1800, 4800, 9000], "doctrine_at": (2400, 12000), "mast_squad": (0, 8),
+             "mast_at": (1200, 12000), "sensors": (0, 4), "counter": (0.0, 1.0),
+             "comp": {"infantry": (0, 6), "antiarmor": (0, 4), "tank": (0, 6), "siege": (0, 4), "drone": (0, 4)}},
 }
 V2_PINNED = {"tech_swarm": "hackers", "tech_overclock": "hackers", "tech_fortress": "suits", "tech_drone_wing": "suits"}
 V2_MIN1 = ("workers", "max_barracks", "max_factory", "queue_depth", "max_bases")

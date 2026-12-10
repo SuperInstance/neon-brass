@@ -179,7 +179,7 @@ A match config's `"ruleset"` picks the rules (docs/spec-v2.md §1). A missing ke
 **League** (`harness/variant_league.py gen --ruleset v2`):
 - Variants come from the v2 archetype table at the top of the v2 block: `V2_COMMON`, `V2_ARCHETYPES`, `V2_PINNED`.
 - The archetypes are rush, timing, boom, turtle, `tech_swarm` / `tech_overclock` / `tech_fortress` / `tech_drone_wing`, masts, harass, adaptive and wild.
-- The table is provisional until docs/ai.md lists the v2 bot's knobs. Update the table, nothing else.
+- Knob names, meanings and defaults are the v2 bot's knob table in docs/ai.md ("Ruleset v2 > Knobs"); the ranges sit around its normal level and presets. Variants play level `normal` with the drawn tune. To change what the league explores, edit the table, nothing else.
 - Doctrines are faction-locked, so they live in the per-faction `"hackers"` / `"suits"` overrides that the bot merges.
 - A tech archetype always plays its doctrine's faction: the variant carries `"faction"` and its games are seated to match.
 - Paced and fast variants each take the archetypes in turn.
