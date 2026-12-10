@@ -43,6 +43,7 @@ With `main.gd` wired up (UI lane, see "Interface for main.gd"), the spec §7 for
 | `--p0=… --p1=…` | Controller: a JSON object, or shorthand `scripted[:level]`, `llm:<backend>:<model>`, `remote_api:<model>`, `human`, `dev_bot`, `dev_llm[:latency_ms]`. |
 | `--f0=hackers\|suits --f1=…` | factions |
 | `--trace=<path> --replay-out=<path> --match-id=<id> --map=<res://…>` | outputs and map |
+| `--ruleset=v1\|v2` | Ruleset override (docs/spec-v2.md §1). `v1` removes the key, since a v1 config carries none. See [Ruleset v2](#ruleset-v2). |
 | `--dev` | Force the dev fake sim and dev bots (`runner/dev/`). |
 | `--allow-fake-llm` | If no AI-lane factory exists, `llm` players become latency-emulating dev bots. |
 
@@ -138,6 +139,95 @@ python3 harness/halo_export.py traces/overnight --out traces/exports/overnight_s
 - `halo_export.py` drops failed or timed-out LLM decisions by default (`metadata.failed`; `--keep-failed` keeps them), so a dead API key never becomes "do nothing" training data.
 
 Sample batches: `harness/batches/dev_smoke.json` (dev fakes, about 1 min), `bots.json`, `llm_vs_bot.json` (Ollama qwen2.5 7B against the scripted bot).
+
+## Ruleset v2
+
+A match config's `"ruleset"` picks the rules (docs/spec-v2.md §1). A missing key means v1, and v1 configs never carry one. v1 behaviour is locked: `python3 harness/v1_lock.py check --replays <v1 replays dir> --n 40` must report every match and replay identical.
+
+**Runner** (`game/runner/`):
+- Passes `ruleset` to the Sim. `--ruleset=v1|v2` overrides it on the CLI.
+- An unknown ruleset is a config error. v2 reward accounting reads unit and building costs from `data/v2/`.
+- `map` can be a `res://` path, a bare name (`"canal_cross"` → `res://data/maps/canal_cross.json`) or `"pool"` (the sim picks `rules.map_pool[seed % len]`). Without a map, v2 uses `rules.default_map`.
+- The map actually played comes from the sim (`map_name`, else `observe().map.name`). It is recorded as `match_start.map_name`, summary `map` and replay `map_name`.
+- `match_start` and the summary also record `ruleset`.
+- `sim.win_reason()` becomes `end_reason` in `match_end` and the summary:
+  - values: `"hq" | "elimination" | "mast" | "tick_cap"`;
+  - a match the runner stopped at `max_ticks` is `tick_cap`;
+  - with a sim that has no `win_reason()`, nothing is recorded.
+- `--verify-replay` reports `ruleset`, `map_name` and `end_reason`.
+- A controller with `"omniscient": true` gets `sim.observe_full(p)` instead of `observe(p)` (spec-v2 §10):
+  - its decisions carry `"omniscient": true`, and `match_start.omniscient` lists the flags;
+  - with a sim lacking `observe_full` the match fails at setup (it never silently plays fogged);
+  - omniscient games measure the value of information and are never training data.
+- These are additive keys. v1 hashes, replays and existing fields are unchanged.
+
+**Batches**:
+- `"base_config": {"ruleset": "v2", ...}`. A v2 batch with no `map` leaves it to the sim (not v1's district_one default).
+- A pairing may carry `"config": {...}`, match-config overrides for its games only, e.g. `{"map": "long_haul"}`.
+- `stats.json` adds `rulesets`, `end_reasons` and `by_map` (matches and average game-minutes) when the summaries record them.
+- An omniscient seat's label gets `+omni`, so it never pools with its fogged twin.
+
+**Validation and export**:
+- `validate_traces.py` takes the ruleset from `match_start`:
+  - v2 adds the `research` tool and warns on enum values outside the v2 tool schema;
+  - an `end_reason` outside spec-v2 §9 is an error, and a v2 `match_end` without one is a warning.
+- `halo_export.py` gives v2 rows the v2 tools (`game/ai/tools_v2.json`, else the §8 mirror in `tool_schema.py`) and `metadata.ruleset` / `metadata.map`.
+- One export never mixes rulesets: `--ruleset v1|v2` keeps one, and finding two without it is an error.
+- Matches with an omniscient seat are never exported.
+- v1 rows are byte-identical to before.
+
+**League** (`harness/variant_league.py gen --ruleset v2`):
+- Variants come from the v2 archetype table at the top of the v2 block: `V2_COMMON`, `V2_ARCHETYPES`, `V2_PINNED`.
+- The archetypes are rush, timing, boom, turtle, `tech_swarm` / `tech_overclock` / `tech_fortress` / `tech_drone_wing`, masts, harass, adaptive and wild.
+- The table is provisional until docs/ai.md lists the v2 bot's knobs. Update the table, nothing else.
+- Doctrines are faction-locked, so they live in the per-faction `"hackers"` / `"suits"` overrides that the bot merges.
+- A tech archetype always plays its doctrine's faction: the variant carries `"faction"` and its games are seated to match.
+- Paced and fast variants each take the archetypes in turn.
+- Paced seats record the rules-only prompt with `"ruleset": "v2"`.
+- `--diverse`, evolve (`--parent-batch`) and `--rematch` work as in v1.
+- Each game's map is `maps[seed % len]`, written into its pairing's `config`. The list is `rules.map_pool`, or `--maps a,b`; `--maps pool` leaves the draw to the sim.
+- `--voi` appends value-of-information games on fresh seeds after the league's:
+  - `--voi-twins` fixed and `--voi-adaptive-twins` adaptive variants each play normal, hard and `--voi-opps` other fixed variants, `--voi-games` seeds per pair;
+  - each game is played twice on the same seed, map, seats and factions, once fogged (`voi_f*`) and once omniscient (`voi_o*`, seat `<variant>+omni`);
+  - adaptive variants play `--voi-adaptive-games` games against each fixed archetype (`voi_a*`);
+  - no VOI seat records a prompt;
+  - this also works for v1, where there are no adaptive games.
+- Leagues never mix rulesets:
+  - `rate` refuses mixed batches, writes `"ruleset"` into a v2 table and skips omniscient games;
+  - evolve, rematch and `select` refuse a parent, ratings or batch of another ruleset;
+  - `select` drops rows of another ruleset (`other_ruleset`) and rows from VOI games (`voi_game`).
+
+**Depth report**:
+- Besides the v1 scorecard (unchanged), `depth_report.py` reports:
+  - `ruleset` (it refuses mixed batches);
+  - `end_reasons` (shares of hq / elimination / mast / tick_cap);
+  - `minutes_by_map`;
+  - `voi.adaptive`: the adaptive group's mean win rate against the fixed archetypes, each weighing the same, minus the best fixed archetype's mean against the other fixed archetypes. Anchors are out of both, so the VOI schedule cannot tilt it. docs/depth.md target: ≥ +10 points.
+  - `voi.omniscient`: the twin's mean score omniscient minus fogged over paired games, overall, fixed vs adaptive, and per group. Target: ≥ 10 points.
+- Every other metric uses fogged games only.
+
+A full v2 league with value of information (paced variants' rows become SFT data; at most 3 parallel Godot processes on a shared machine):
+```sh
+python3 harness/variant_league.py gen --ruleset v2 --variants 120 --games 3000 --anchor-frac 0.2 --voi \
+    --seed-start 40000 --out harness/batches/league_v2r_g1.json
+python3 harness/run_batch.py harness/batches/league_v2r_g1.json --parallel 3 --resume
+python3 harness/variant_league.py rate harness/batches/league_v2r_g1.json traces/league_v2r_g1 \
+    --out traces/league_v2r_g1/ratings.json
+python3 harness/depth_report.py harness/batches/league_v2r_g1.json traces/league_v2r_g1 --matrix \
+    --out traces/league_v2r_g1/depth.json
+# next generation (same flags as v1; the ratings say ruleset v2)
+python3 harness/variant_league.py gen --ruleset v2 --parent-batch harness/batches/league_v2r_g1.json \
+    --parent-ratings traces/league_v2r_g1/ratings.json --keep 15 --opp-top 15 --anchor-frac 0.3 --fresh 6 \
+    --prefix x --seed-start 50000 --voi --out harness/batches/league_v2r_g2.json
+# SFT rows
+python3 harness/variant_league.py harvest harness/batches/league_v2r_g1.json traces/league_v2r_g1/ratings.json \
+    traces/league_v2r_g1 --min-opp-elo 900 --out exports/league_v2r_g1_raw.jsonl
+python3 harness/variant_league.py select harness/batches/league_v2r_g1.json traces/league_v2r_g1/ratings.json \
+    exports/league_v2r_g1_raw.jsonl --cap-per-variant 300 --balance-factions --out exports/league_v2r_g1.jsonl
+```
+With the defaults, `--voi` adds about 620 games to a 3,000-game league:
+- 11 twins × 6 opponents × 3 seeds × 2 = 396 paired games;
+- 11 fixed archetypes × 20 = 220 adaptive games.
 
 ## Interface for main.gd (UI lane) and rendered modes
 
