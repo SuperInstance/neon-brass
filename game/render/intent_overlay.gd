@@ -18,6 +18,8 @@ const COL_NODE := Color(1.0, 0.62, 0.18)
 const COL_HAUL := Color(1.0, 0.8, 0.3)
 const COL_BUILD := Color(0.55, 1.0, 0.25)
 const COL_ATTACK := Color(1.0, 0.3, 0.3)
+## Brass drop-offs: the HQ, and in ruleset v2 the depot.
+const DROPOFFS := ["hq", "depot"]
 
 var world: WorldView
 var gs: GameScreen
@@ -191,15 +193,17 @@ func _site_of(v: EntityVisual) -> EntityVisual:
 				best = o
 	return best
 
+## The worker's drop-off: its last deposit target, else the nearest own HQ (or, v2, a
+## finished depot; v1 has no depots so this is the HQ as before).
 func _hq_of(v: EntityVisual) -> EntityVisual:
 	var h: EntityVisual = world.visuals.get(int(_drop.get(v.id, -1)))
-	if h and h.type == "hq":
+	if h and h.type in DROPOFFS:
 		return h
 	var best: EntityVisual = null
 	var bd := 1e9
 	for id in world.visuals:
 		var o: EntityVisual = world.visuals[id]
-		if o.type == "hq" and o.owner_id == v.owner_id and not o.last_known:
+		if o.type in DROPOFFS and o.owner_id == v.owner_id and not o.last_known and float(o.data.get("progress", 1.0)) >= 1.0:
 			var d := o.position.distance_squared_to(v.position)
 			if d < bd:
 				bd = d
@@ -256,9 +260,19 @@ func describe(v: EntityVisual) -> Dictionary:
 			var first := str(q[0].get("unit", "")) if q[0] is Dictionary else str(q[0])
 			var more := ("  (+%d queued)" % (q.size() - 1)) if q.size() > 1 else ""
 			return {"text": "Training %s %d%%%s" % [GameData.display_name(first, fac), int(float(d.get("train_progress", 0.0)) * 100), more], "color": Art.TEXT}
-		if not GameData.trains(v.type).is_empty():
+		if v.jammed:
+			return {"text": "JAMMED — cannot fire", "color": Art.LIME}
+		if str(d.get("research", "")) != "" and _may_read(v):   # v2 lab; the enemy's research stays secret
+			return {"text": "Researching %s %d%%" % [GameData.tech_name(str(d.research)), int(float(d.get("research_progress", 0.0)) * 100)], "color": Art.VIOLET.lightened(0.3)}
+		if not GameData.trains(v.type, fac).is_empty():
 			return {"text": "Idle — nothing in production", "color": Art.TEXT_DIM}
+		if v.type == "lab":
+			return {"text": "Idle — no research running", "color": Art.TEXT_DIM}
+		if v.type == "sensor":
+			return {"text": "Listening (hidden from the enemy)", "color": Art.TEXT_DIM}
 		return {"text": "Ready", "color": Art.TEXT_DIM}
+	if v.kind == "mast":
+		return mast_text(v)
 	if v.kind != "unit":
 		return {"text": "", "color": Art.TEXT}
 	if not _may_read(v):
@@ -268,7 +282,7 @@ func describe(v: EntityVisual) -> Dictionary:
 			var carrying := int(d.get("carrying", 0))
 			if carrying > 0:
 				var h := _hq_of(v)
-				return {"text": "Hauling %d brass to %s" % [carrying, GameData.display_name("hq", fac) if h else "the HQ"], "color": COL_HAUL}
+				return {"text": "Hauling %d brass to %s" % [carrying, GameData.display_name(h.type, fac) if h else "the HQ"], "color": COL_HAUL}
 			if st == "gathering":
 				var n := _node_of(v)
 				return {"text": ("Mining brass (node has %d left)" % int(n.data.get("amount", 0))) if n else "Mining brass", "color": COL_NODE}
@@ -289,10 +303,29 @@ func describe(v: EntityVisual) -> Dictionary:
 		"attack_move": return {"text": "Attack-moving (fights anything on the way)", "color": COL_ATTACK}
 		"attack": return {"text": "Chasing a target", "color": COL_ATTACK}
 		"move": return {"text": "Moving", "color": Art.TEXT}
-		"ability": return {"text": "Hijacking an enemy worker", "color": Art.LIME}
+		"ability": return {"text": "Moving to jam a building" if v.type == "tank" else "Hijacking an enemy worker", "color": Art.LIME}
 	if st == "moving":
 		return {"text": "Moving", "color": Art.TEXT}
 	return {"text": "Holding position", "color": Art.TEXT_DIM}
+
+## v2 Neon Mast state for the selection panel / hover, from the viewer's side.
+func mast_text(v: EntityVisual) -> Dictionary:
+	var prog := v.mast_progress()
+	var cap := v.mast_capturer()
+	var who := func(p: int) -> String:
+		if gs.spectate or gs.local_player < 0:
+			return "P%d" % (p + 1)
+		return "You" if p == gs.local_player else "The enemy"
+	if bool(v.data.get("contested", false)):
+		return {"text": "Contested — both sides are here, capture paused", "color": Art.AMBER}
+	if prog > 0.0 and cap >= 0:
+		return {"text": "%s capturing — %d%%" % [who.call(cap), int(prog * 100)], "color": Art.team_color(cap).lightened(0.3)}
+	if v.owner_id >= 0:
+		var holder: String = who.call(v.owner_id)
+		if holder != "P1" and holder != "P2":
+			holder = holder.to_lower()   # "you" / "the enemy"
+		return {"text": "Held by %s — pays brass and gives vision" % holder, "color": Art.team_color(v.owner_id).lightened(0.3)}
+	return {"text": "Neutral — park army units beside it to capture", "color": Art.TEXT_DIM}
 
 # ------------------------------------------------------------------ drawing
 func _draw() -> void:
@@ -371,7 +404,7 @@ func _draw_inner() -> void:
 		n += 1
 	# plain-language state next to the hovered unit
 	var hv: EntityVisual = world.visuals.get(world.hovered_id)
-	if hv and hv.kind == "unit" and not sel.has(hv.id) and gs.mode == "":
+	if hv and (hv.kind == "unit" or hv.kind == "mast") and not sel.has(hv.id) and gs.mode == "":
 		var dsc := describe(hv)
 		var sp = world.screen_pos(hv.id, -hv.height - 0.2)
 		if sp != null and str(dsc.text) != "":
@@ -389,7 +422,8 @@ func _draw_inner() -> void:
 func _building_label(v: EntityVisual, zoom: float, tsize: int) -> void:
 	var prog := float(v.data.get("progress", 1.0))
 	var q: Array = v.data.get("queue", [])
-	if prog >= 1.0 and q.is_empty():
+	var research := str(v.data.get("research", ""))   # v2 labs only
+	if prog >= 1.0 and q.is_empty() and research == "":
 		return
 	var sp = world.screen_pos(v.id, 0.25)
 	if sp == null:
@@ -405,6 +439,14 @@ func _building_label(v: EntityVisual, zoom: float, tsize: int) -> void:
 		return
 	# training: hidden from the opponent in human play (only the owner knows the queue)
 	if not gs.spectate and v.owner_id != gs.local_player:
+		return
+	if q.is_empty():
+		# v2 research: tech name over a violet bar
+		var rp := clampf(float(v.data.get("research_progress", 0.0)), 0.0, 1.0)
+		_text(sp + Vector2(0, -10), "%s  %d%%" % [GameData.tech_name(research), int(rp * 100)], tsize, Art.VIOLET.lightened(0.45), true, true)
+		var rr := Rect2(sp + Vector2(-w * 0.5, 6.0 * zoom + 4.0), Vector2(w, h))
+		draw_rect(rr.grow(1.5), Color(0, 0, 0, 0.85))
+		draw_rect(Rect2(rr.position, Vector2(w * rp, h)), Art.VIOLET.lightened(0.2))
 		return
 	var ut := str(q[0].get("unit", "")) if q[0] is Dictionary else str(q[0])
 	var tp := clampf(float(v.data.get("train_progress", 0.0)), 0.0, 1.0)

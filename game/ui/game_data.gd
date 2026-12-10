@@ -184,7 +184,7 @@ const BLURB_V2 := {
 	"turret": "Static defence. Must stand within 8 tiles of your HQ or a depot. Requires a barracks.",
 	"lab": "Researches upgrades and one doctrine per game. Requires a barracks.",
 	"sensor": "Hidden listening post: vision; enemies only see it up close. Max 4.",
-	"mast": "Neutral Neon Mast. Park units (not workers) beside it to capture it: income, vision, and holding most of them wins.",
+	"mast": "Neon Mast: army units beside it capture it (workers don't count). Hold most masts to win.",
 	"brass_node": "Brass deposit. Right-click with workers to gather.",
 }
 ## Build menu order (v2): the worker's buildable types, filtered per faction.

@@ -895,9 +895,15 @@ func _build_props() -> void:
 	# street lamps along open tiles next to sidewalks, sparse
 	var lamp_mat := Mats.glow(Color(1.0, 0.75, 0.45), 2.2)
 	var count := 0
+	var mast_tiles := {}    # v2 maps: keep lamps off the Neon Mast tiles (v1 maps have none)
+	for mt in map.get("masts", []):
+		if mt is Dictionary:
+			for dy in range(-1, 2):
+				for dx in range(-1, 2):
+					mast_tiles[Vector2i(int(mt.get("x", -9)) + dx, int(mt.get("y", -9)) + dy)] = true
 	for y in range(2, H - 2, 6):
 		for x in range(2, W - 2, 6):
-			if _tile(x, y) != "." or count > 40:
+			if _tile(x, y) != "." or count > 40 or mast_tiles.has(Vector2i(x, y)):
 				continue
 			var near_block := false
 			for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
@@ -1094,7 +1100,7 @@ func _track_jam(ev: Dictionary) -> void:
 	var owner := int(ev.get("owner", -1))
 	var fac: String = factions[owner] if owner >= 0 and owner < factions.size() else "hackers"
 	var dur := int(GameData.stat("tank", fac, "jam_ticks", GameData.stat("tank", "hackers", "jam_ticks", 200)))
-	_jam_until[int(ev.get("to", -1))] = int(ev.get("tick", _tick)) + dur
+	_jam_until[int(ev.get("to", -1))] = int(ev.get("until", int(ev.get("tick", _tick)) + dur))
 
 ## Per view: jam flags on buildings, sweep circles that have run out, dedupe memory.
 func _sync_v2(tick: int) -> void:
@@ -1102,8 +1108,9 @@ func _sync_v2(tick: int) -> void:
 	for bid in _jam_until.keys():
 		var on: bool = tick < int(_jam_until[bid])
 		var v: EntityVisual = visuals.get(bid)
-		if v and not v.data.has("jammed"):
-			v.jammed = on
+		if v:
+			v.jam_event = on
+			v.jammed = on or v._view_jammed
 		if not on:
 			_jam_until.erase(bid)
 	for s in _sweeps.duplicate():
@@ -1323,9 +1330,11 @@ func _play_event(ev: Dictionary, p: Vector3, owner: int, col: Color) -> void:
 				marks.scorch(p, 8.0, 1.0)
 				marks.debris(p, 30, 3.2, col)
 		"sweep":
-			var r := float(GameData.stat("hq", "suits", "sweep_radius", 10000)) / 1000.0
+			# sim event: x,y = the swept spot, radius in tiles, until = the end tick
+			var r := float(ev.get("radius", float(GameData.stat("hq", "suits", "sweep_radius", 10000)) / 1000.0))
 			var ticks := int(GameData.stat("hq", "suits", "sweep_ticks", 160))
-			_sweeps.append({"node": vfx.sweep(p, r, col), "until": int(ev.get("tick", _tick)) + ticks})
+			var until := int(ev.get("until", int(ev.get("tick", _tick)) + ticks))
+			_sweeps.append({"node": vfx.sweep(p, r, col), "until": until})
 			var hq: EntityVisual = visuals.get(int(ev.get("from", -1)))
 			if hq:
 				vfx.pulse(hq.global_position, col, 3.0, 0.7)

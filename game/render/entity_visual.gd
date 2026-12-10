@@ -118,8 +118,11 @@ func update_from(e: Dictionary) -> void:
 			bp.position.y = 0.1 + height * clampf(0.15 + 0.85 * p, 0.15, 1.0)
 	if kind == "mast":
 		_update_mast()
-	if kind == "building" and e.has("jammed"):
-		jammed = bool(e.jammed)
+	if kind == "building":
+		# v2 view() carries `jammed: true` only while the jam lasts; jam events (WorldView)
+		# cover a jam whose view flag isn't there yet. v1 views never have it.
+		_view_jammed = bool(e.get("jammed", false))
+		jammed = _view_jammed or jam_event
 	if kind == "resource":
 		var amt := float(e.get("amount", 3000))
 		if has_meta("sprite"):
@@ -1023,6 +1026,8 @@ var flying := false
 ## Jammed building (Hackers tank `jam`): its neon stutters and its head twitches. WorldView
 ## sets it from jam events (or a view `jammed` flag) and adds the static sparks.
 var jammed := false
+var jam_event := false         # WorldView: a jam event's duration is still running
+var _view_jammed := false
 var cloaked := false
 var _jam_shown := false
 var _jam_t := 0.0

@@ -79,10 +79,15 @@ func _draw_inner() -> void:
 		var col := Art.team_color(v.owner_id)
 		if v.kind == "resource":
 			draw_rect(Rect2(p - s * 0.6, s * 1.2), Art.AMBER * 0.9)
+		elif v.kind == "mast":
+			_draw_mast(v, p, s)
 		elif v.kind == "building":
 			var half := s * v.footprint * 0.5
 			draw_rect(Rect2(p - half, half * 2.0), col.darkened(0.5) if v.last_known else col)
 			draw_rect(Rect2(p - half, half * 2.0), Color(1, 1, 1, 0.5), false, 1.0)
+			if v.type == "depot":
+				# v2 depot: amber dot = brass drop-off (expansion)
+				draw_circle(p, maxf(1.5, s.x * 0.6), Art.AMBER)
 		elif v.type == "worker":
 			# workers: small faded squares, so army movements stand out from the mining shuffle
 			var c2 := col.lightened(0.5) if v.selected else col
@@ -105,6 +110,22 @@ func _draw_inner() -> void:
 		c.a = 1.0 - k
 		draw_arc(_to_mini(p.pos), 4.0 + k * 18.0, 0, TAU, 24, c, 2.0)
 	draw_rect(r, Art.BRASS_DARK, false, 2.0)
+
+## v2 Neon Mast: a diamond in its owner's colour (pale violet when neutral) with a dark
+## outline, plus the capture progress as an arc in the capturer's colour.
+func _draw_mast(v: EntityVisual, p: Vector2, s: Vector2) -> void:
+	var r := maxf(4.0, s.x * 1.8)
+	var pts := PackedVector2Array([p + Vector2(0, -r), p + Vector2(r, 0), p + Vector2(0, r), p + Vector2(-r, 0)])
+	var out := PackedVector2Array([p + Vector2(0, -r - 1.5), p + Vector2(r + 1.5, 0), p + Vector2(0, r + 1.5), p + Vector2(-r - 1.5, 0)])
+	draw_colored_polygon(out, Color(0, 0, 0, 0.8))
+	draw_colored_polygon(pts, v.mast_color())
+	pts.append(pts[0])
+	draw_polyline(pts, Color(1, 1, 1, 0.75), 1.0)
+	var prog := v.mast_progress()
+	if prog > 0.0 and prog < 1.0:
+		var cap := v.mast_capturer()
+		var cc := Art.team_color(cap) if cap >= 0 else Color(1, 1, 1)
+		draw_arc(p, r + 3.0, -PI / 2.0, -PI / 2.0 + TAU * prog, 20, cc, 2.0)
 
 func _fog_overlay(src: Image) -> Image:
 	var img := Image.create(map_w, map_h, false, Image.FORMAT_RGBA8)

@@ -11,7 +11,10 @@ extends Node
 ## Feed it events with on_events() and call update(delta) every frame (GameScreen does both).
 
 const WEIGHTS := {"shot": 1.0, "hit": 0.4, "death": 4.0, "ability": 3.0, "build_done": 1.0,
-	"hq_destroyed": 30.0, "build_start": 0.6}
+	"hq_destroyed": 30.0, "build_start": 0.6,
+	# ruleset v2 (events v1 never emits): a jam happens beside the jammed building, a sweep at
+	# the swept spot, a capture at its mast. mast_victory (map centre) ends the match: no heat.
+	"jam": 2.5, "sweep": 1.5, "mast_capture": 4.0}
 const DECAY_TICKS := 80.0
 const CLUSTER_R := 7.0
 
@@ -52,8 +55,10 @@ func on_events(evs: Array, tick: int) -> void:
 			continue
 		var ut := str(ev.get("unit_type", ""))
 		if str(ev.type) == "death":
-			if ut in ["hq", "barracks", "factory"]:
+			if ut in ["hq", "barracks", "factory", "depot", "lab"]:
 				w = 12.0
+			elif ut == "turret":
+				w = 8.0
 			elif ut == "worker":
 				w = 2.0
 		_points.append([Vector2(float(ev.get("x", 0)), float(ev.get("y", 0))), w, int(ev.get("tick", tick))])
