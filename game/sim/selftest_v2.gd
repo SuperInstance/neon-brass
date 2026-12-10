@@ -357,7 +357,7 @@ func test_yield() -> void:
 		if e.gphase == SimScript.G_TO_DROP:
 			got = e.carrying
 			break
-	check(got == 8 * 150 / 100, "a trip from a 150%% node carries carry*150/100 (%d)" % got)
+	check(got == s_carry("hackers") * 150 / 100, "a trip from a 150%% node carries carry*150/100 (%d)" % got)
 	check(s.observe(0)["visible_resources"][0].get("yield_pct", 0) == 150, "observe reports yield_pct on rich nodes")
 
 
@@ -750,7 +750,7 @@ func test_research_effects() -> void:
 	grant(s, 0, "armor")
 	check(s.debug_ent(inf0).armor == int(s.udata["infantry"]["hackers"]["armor"]) + 1, "armor +1")
 	grant(s, 0, "logistics")
-	check(s.debug_ent(w0).carry_cap == 8 + 2, "logistics: worker carry 8 -> %d" % s.debug_ent(w0).carry_cap)
+	check(s.debug_ent(w0).carry_cap == s_carry("hackers") + 2, "logistics: worker carry %d -> %d" % [s_carry("hackers"), s.debug_ent(w0).carry_cap])
 	grant(s, 0, "mobility")
 	check(s.debug_ent(tank0).speed == (130 * 112 + 50) / 100, "mobility: tank speed -> %d" % s.debug_ent(tank0).speed)
 	check(s.debug_ent(w0).speed == 135, "mobility does not touch workers")

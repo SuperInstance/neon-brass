@@ -60,6 +60,22 @@ class ValidateTraceTest(unittest.TestCase):
         errs, _ = self.check(rows)
         self.assertTrue(any("match_id changes" in e for e in errs))
 
+    def test_lean_trace_may_drop_obs_of_unrecorded_turns(self):
+        # config "trace_lean": a decision with no prompt_meta.system_prompt is written without obs
+        rows = make_trace()
+        rows[0]["config"]["trace_lean"] = True
+        del rows[1]["obs"]
+        errs, _ = self.check(rows)
+        self.assertEqual(errs, [])
+        rows[2]["prompt_meta"]["system_prompt"] = "rules"      # a recorded turn must keep its obs
+        del rows[2]["obs"]
+        errs, _ = self.check(rows)
+        self.assertTrue(any("missing 'obs'" in e for e in errs))
+        rows = make_trace()                                     # not lean: obs is required
+        del rows[1]["obs"]
+        errs, _ = self.check(rows)
+        self.assertTrue(any("missing 'obs'" in e for e in errs))
+
     def test_missing_last_decision(self):
         rows = make_trace()
         del rows[1]["obs"]["last_decision"]

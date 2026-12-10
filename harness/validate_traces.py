@@ -62,10 +62,15 @@ def _check_fields(obj: dict, spec: dict, where: str, errs: list) -> None:
 
 
 def validate_decision(d: dict, where: str, errs: list, warns: list, match_ticks: int | None = None,
-                      ruleset: str = "v1") -> None:
+                      ruleset: str = "v1", lean: bool = False) -> None:
+    """lean: the match ran with config "trace_lean", so a decision that recorded no prompt (no
+    prompt_meta.system_prompt) is written without its observation (game/runner/trace_writer.gd)."""
     tools = TOOLS_BY_RULESET.get(ruleset, TOOLS)
     enums = ruleset_enums(ruleset) if ruleset != "v1" else {}
-    _check_fields(d, DECISION, where, errs)
+    pm = d.get("prompt_meta")
+    obs_dropped = lean and "obs" not in d and not (isinstance(pm, dict) and "system_prompt" in pm)
+    spec = {k: t for k, t in DECISION.items() if k != "obs"} if obs_dropped else DECISION
+    _check_fields(d, spec, where, errs)
     if errs and errs[-1].startswith(where + ": missing"):
         return
     if d.get("player") not in (0, 1):
@@ -101,7 +106,7 @@ def validate_decision(d: dict, where: str, errs: list, warns: list, match_ticks:
             elif r.get("error") == "pending":
                 errs.append(f"{where}: results[{i}] still pending (never applied/closed)")
     obs = d.get("obs", {})
-    if d.get("controller") != "human" and isinstance(obs, dict):
+    if d.get("controller") != "human" and isinstance(obs, dict) and not obs_dropped:
         for k in OBS_KEYS:
             if k not in obs:
                 warns.append(f"{where}: obs missing '{k}'")
@@ -142,6 +147,7 @@ def validate_trace(path: str | Path) -> tuple[list[str], list[str], dict]:
         end_ticks = rows[-1][1].get("ticks")
     first = rows[0][1] if isinstance(rows[0][1], dict) else {}
     ruleset = trace_ruleset(first) if first.get("type") == "match_start" else "v1"
+    lean = first.get("type") == "match_start" and bool((first.get("config") or {}).get("trace_lean"))
     if ruleset not in RULESETS:
         errs.append(f"{path}:{rows[0][0]}: unknown ruleset {ruleset!r}")
     mid = None
@@ -175,7 +181,7 @@ def validate_trace(path: str | Path) -> tuple[list[str], list[str], dict]:
                 errs.append(f"{where}: controllers must have 2 entries")
         elif t == "decision":
             info["decisions"] += 1
-            validate_decision(d, where, errs, warns, end_ticks, ruleset)
+            validate_decision(d, where, errs, warns, end_ticks, ruleset, lean)
             if d.get("player") in (0, 1):
                 decisions_per_player[d["player"]] += 1
                 if isinstance(d.get("reward"), dict) and _isnum(d["reward"].get("step")):
