@@ -272,17 +272,19 @@ func run(t) -> bool:
 	var om := obs_mid("hackers")
 	var bm = BotV2.new(0, {"level": "hard"}, "hackers")
 	var dm: Dictionary = await bm.decide(om, CTX)
-	# the natural site (26,7) on district_two puts node (24,4) in a ring trap; the trap-free spot next to it is (26,8)
-	t.check(not first(dm, func(c): return c.tool == "build" and c.building == "depot" and c.x == 26 and c.y == 8).is_empty(),
-		"hard expands to the natural, one tile off the site (26,7) to avoid a ring trap: " + dm.thinking)
-	t.check(bm._ring_trap(Vector2i(26, 7), Vector2i(3, 3)), "ring trap: a depot at the natural site (26,7) traps node (24,4)")
-	t.check(not bm._ring_trap(Vector2i(26, 8), Vector2i(3, 3)), "ring trap: none at (26,8)")
-	t.check(bm._ring_trap(Vector2i(43, 62), Vector2i(3, 3)) and not bm._ring_trap(Vector2i(43, 61), Vector2i(3, 3)),
-		"ring trap: the mirrored natural (43,62) traps, (43,61) does not")
-	t.check(not bm._ring_trap(Vector2i(8, 14), Vector2i(4, 4)), "ring trap: none at the home hq")
+	# the sim fixed the ring trap, so the depot goes on the natural site (26,7) itself
+	t.check(not first(dm, func(c): return c.tool == "build" and c.building == "depot" and c.x == 26 and c.y == 7).is_empty(),
+		"hard expands to the natural site (26,7): " + dm.thinking)
+	t.eq(bm._exp_tl({"x": 26, "y": 7, "kind": "natural"}), Vector2i(26, 7), "the site's own spot while it has not failed")
 	var bm1 = BotV2.new(1, {"level": "hard"}, "hackers")
 	bm1._begin(om, CTX)
-	t.eq(bm1._exp_tl({"x": 43, "y": 62, "kind": "natural"}), Vector2i(43, 61), "player 1 shifts the mirrored natural the mirrored way")
+	bm1._bad_spots[bm1._spot_key("depot", Vector2i(43, 62))] = true
+	var alt: Vector2i = bm1._exp_tl({"x": 43, "y": 62, "kind": "natural"})
+	t.check(alt.x >= 41 and alt.x <= 45 and alt.y >= 60 and alt.y <= 64 and alt != Vector2i(43, 62),
+		"a failed site spot moves to an open spot within two tiles: %s" % str(alt))
+	bm._bad_spots[bm._spot_key("depot", Vector2i(26, 7))] = true
+	var alt0: Vector2i = bm._exp_tl({"x": 26, "y": 7, "kind": "natural"})
+	t.eq(alt0 - Vector2i(26, 7), -(alt - Vector2i(43, 62)), "player 1 shifts the mirrored natural the mirrored way")
 	t.check(tools_of(dm, "research").size() == 1, "hard researches at the idle lab")
 	var dr: Dictionary = await BotV2.new(0, {"level": "normal", "preset": "overclock"}, "hackers").decide(obs_mid("hackers"), CTX)
 	t.check(not first(dr, func(c): return c.tool == "research" and c.tech == "overclock").is_empty(), "overclock preset researches overclock")
@@ -386,6 +388,100 @@ func run(t) -> bool:
 			t.check(ds2.thinking.contains("site 90 (depot) lost its builder 999 -> written off"), "write-off reason: " + ds2.thinking)
 		else:
 			t.check(not ds2.thinking.contains("site 90 (depot) lost its builder"), "a site with its builder is left alone")
+	# with the sim's `builder` field: a site nobody builds (builder null) is resumed by a free worker after LOST_TICKS
+	# even when its old builder is alive (taken for something else); a site with a builder is left alone; with enemy
+	# army at it the site is written off once, then resumed when the enemy has gone; at most MAX_RESUMES times
+	for case in ["null", "attended"]:
+		var bst = BotV2.new(0, {"level": "normal", "tune": {"expand_at": -1}}, "hackers")
+		var st_obs := func(tick: int, enemy: bool = false) -> Dictionary:
+			var o := obs_mid("hackers", tick)
+			o.own.buildings.append(bld(91, "depot", 27.5, 9.5, false, {"tile": [26, 8], "progress": 20,
+				"builder": null if case == "null" else 100}))
+			if case == "attended":
+				o.own.units[0]["orders"] = "build"
+				o.own.units[0]["state"] = "building"
+			if enemy:
+				o.visible_enemies.append({"id": 941, "type": "infantry", "x": 30.0, "y": 11.0, "hp": 105, "max_hp": 105, "owner": 1})
+			return o
+		await bst.decide(st_obs.call(6000), CTX)
+		var d_early: Dictionary = await bst.decide(st_obs.call(6000 + BotV2.LOST_TICKS - 1), CTX)
+		t.check(first(d_early, func(c): return c.tool == "build" and c.x == 26 and c.y == 8).is_empty(), "no resume before LOST_TICKS (%s)" % case)
+		var o_st: Dictionary = st_obs.call(6000 + BotV2.LOST_TICKS)
+		var d_st: Dictionary = await bst.decide(o_st, CTX)
+		var kick := first(d_st, func(c): return c.tool == "build" and c.building == "depot" and c.x == 26 and c.y == 8)
+		if case == "attended":
+			t.check(kick.is_empty() and not bst._abandoned.has(91), "a site with a builder is left alone: " + d_st.thinking)
+			continue
+		check_commands(t, o_st, d_st, "unattended site")
+		t.check(not kick.is_empty() and d_st.thinking.contains("site 91 (depot) lost its builder -1 -> worker %d resumes it" % int(kick.get("unit", -1))),
+			"a site nobody builds is resumed: " + d_st.thinking)
+		# the resume did not take (still null, no progress): after another LOST_TICKS, with enemy army at it -> written off once
+		var d_en: Dictionary = await bst.decide(st_obs.call(6000 + 2 * BotV2.LOST_TICKS, true), CTX)
+		t.check(bst._abandoned.has(91) and d_en.thinking.contains("site 91 (depot) lost its builder"), "enemy at the site -> written off: " + d_en.thinking)
+		var d_en2: Dictionary = await bst.decide(st_obs.call(6020 + 2 * BotV2.LOST_TICKS, true), CTX)
+		t.check(not d_en2.thinking.contains("site 91"), "written off once, not every decision: " + d_en2.thinking)
+		var d_back: Dictionary = await bst.decide(st_obs.call(6040 + 2 * BotV2.LOST_TICKS), CTX)
+		t.check(not first(d_back, func(c): return c.tool == "build" and c.x == 26 and c.y == 8).is_empty() and not bst._abandoned.has(91),
+			"the enemy gone, the written-off site is resumed: " + d_back.thinking)
+		var tk := 6040 + 2 * BotV2.LOST_TICKS
+		for i in 4:
+			tk += BotV2.LOST_TICKS
+			await bst.decide(st_obs.call(tk), CTX)
+		t.eq(int(bst._site_resumes.get(91, 0)), BotV2.MAX_RESUMES, "at most MAX_RESUMES resume orders per site")
+		t.check(bst._abandoned.has(91), "then it is written off for good")
+
+	# --- supply never blocks on placement --------------------------------------------------------------------------
+	# a crowded base: every ring candidate and sim suggestion has failed (bad spots), so the depot for supply comes
+	# from the full tile scan around home, on a seen, open tile
+	var bcr = BotV2.new(0, {"level": "normal", "tune": {"expand_at": -1}}, "hackers")
+	var ocr := obs_mid("hackers", 6000)
+	ocr.resources.pop = 34
+	bcr._begin(ocr, CTX)
+	var fpd := Vector2i(3, 3)
+	var dvec: Vector2 = bcr._estart - bcr._home
+	for r in [5.0, 6.5, 8.0, 9.0, 10.5, 12.0]:
+		for a in [0.0, 0.5, -0.5, 1.0, -1.0, 1.5, -1.5, 2.1, -2.1, 2.7, -2.7, 3.14]:
+			var cand: Vector2 = bcr._home + Vector2.from_angle(dvec.angle() + float(a)) * float(r)
+			bcr._bad_spots[bcr._spot_key("depot", Vector2i(roundi(cand.x - 1.5), roundi(cand.y - 1.5)))] = true
+	for s in ocr.available.build_spots["3x3"]:
+		bcr._bad_spots[bcr._spot_key("depot", Vector2i(s[0], s[1]))] = true
+	var bad_n: int = bcr._bad_spots.size()
+	var dcr: Dictionary = await bcr.decide(ocr, CTX)
+	check_commands(t, ocr, dcr, "crowded base")
+	var cdep := first(dcr, func(c): return c.tool == "build" and c.building == "depot")
+	t.check(not cdep.is_empty() and dcr.thinking.contains("build depot for supply"), "a crowded base still builds its supply depot: " + dcr.thinking)
+	if not cdep.is_empty():
+		var tlc := Vector2i(int(cdep.x), int(cdep.y))
+		bcr._pending.clear()   # the order itself is pending now; check the spot against the rest
+		t.check(not bcr._bad_spots.has(bcr._spot_key("depot", tlc)) and bcr._spot_ok(tlc, fpd, 1.0, false), "on an open, untried tile %s" % str(tlc))
+		t.check(Vector2(tlc.x + 1.5, tlc.y + 1.5).distance_to(bcr._home) <= BotV2.CROWD_R + 1.0, "within CROWD_R of home")
+	t.eq(bcr._bad_spots.size(), bad_n, "no spot was marked bad on the way")
+	t.check(not dcr.thinking.contains("no spot or builder"), "no placement failure reported")
+	# nothing anywhere: the failure is reported (not silent) and the scan rests for CROWD_RETRY ticks
+	var bnone = BotV2.new(0, {"level": "normal", "tune": {"expand_at": -1}}, "hackers")
+	var onone := obs_mid("hackers", 6000)
+	onone.resources.pop = 34
+	onone.available.build_spots = {}
+	bnone._begin(onone, CTX)
+	for y in range(0, 72):
+		for x in range(0, 72):
+			bnone._bad_spots[bnone._spot_key("depot", Vector2i(x, y))] = true
+	var dnone: Dictionary = await bnone.decide(onone, CTX)
+	t.check(first(dnone, func(c): return c.tool == "build" and c.building == "depot").is_empty(), "no depot without a spot")
+	t.check(dnone.thinking.contains("no spot or builder for a supply depot"), "the failure is reported: " + dnone.thinking)
+	t.check(int(bnone._crowd_retry.get("depot", -1)) == 6000 + BotV2.CROWD_RETRY, "and the scan rests for CROWD_RETRY ticks")
+	# supply never waits for an expansion: the natural is not explored yet, so a worker walks to look at it and the
+	# depot for supply goes up at home in the same decision
+	var bex = BotV2.new(0, {"level": "normal"}, "hackers")
+	var oex := obs_mid("hackers", 6000)
+	oex.resources.pop = 34
+	oex.available.expansions = []
+	var dex: Dictionary = await bex.decide(oex, CTX)
+	check_commands(t, oex, dex, "supply while expanding")
+	t.check(dex.thinking.contains("expand: worker") and dex.thinking.contains("looks at the"), "a worker goes to look at the site: " + dex.thinking)
+	var hdep := first(dex, func(c): return c.tool == "build" and c.building == "depot")
+	t.check(not hdep.is_empty() and Vector2(int(hdep.x) + 1.5, int(hdep.y) + 1.5).distance_to(bex._home) <= BotV2.CROWD_R + 1.0,
+		"and the supply depot goes up at home: " + dex.thinking)
 
 	# --- defence --------------------------------------------------------------------------------------------------
 	var odf := obs_mid("hackers", 6000)

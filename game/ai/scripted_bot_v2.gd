@@ -28,7 +28,8 @@ const DOCTRINE_SWAP := {"swarm": "drone_wing", "drone_wing": "swarm", "overclock
 const SITE_ORDER := {"natural": 0, "third": 1, "centre": 2, "home": 3}
 const BUILD_TIMEOUT := 200   # ticks for a build order to show its construction site
 const STALL_TICKS := 900     # an unfinished site whose progress has not moved for this long is abandoned
-const LOST_TICKS := 40       # ... or this long when its builder is no longer ours (dead or hijacked)
+const LOST_TICKS := 40       # ... or this long with nobody building it: resumed by a free worker, or written off
+const MAX_RESUMES := 3       # resume orders per construction site at most
 const EXP_WALK_TICKS := 1500 # a worker sent to explore an expansion site gets this long
 const MAST_COOL := 1500      # a mast where the squad lost a unit or fell back is left alone this long
 const ESCORT := 2            # army units that guard an expansion while it is scouted and built
@@ -37,9 +38,8 @@ const FOCUS_RADIUS := 7.5    # focus fire: armed enemies this close to the army'
 const FOCUS_TARGETS := 3     # focus fire: at most this many targets at once
 const FOCUS_EVERY := 40      # focus fire: re-issue at least this often while the targets live
 const CELL := 4              # explored-memory cell size in tiles
-## Ring trap margins (see _ring_trap): the sim's gather range is 1.3 tiles, deposit and build range 0.9.
-const TRAP_GATHER := 1.35
-const TRAP_REACH := 0.85
+const CROWD_R := 13          # a crowded base: tiles this far from each base centre are searched for a spot
+const CROWD_RETRY := 150     # ... and when none passes, the search waits this long before running again
 const TEACHER_PROMPT := {"native_tools": true, "plan": true, "max_commands": 12}
 
 ## Command priorities: when a decision has more than 11 commands, the highest numbers are dropped.
@@ -239,8 +239,11 @@ var _last_orders: Dictionary = {} # order key -> [tick, target, ids hash] (see _
 var _hijack_tries := 0
 var _terrain: Dictionary = {}
 var _map_sites: Array = []
-var _map_nodes: Array = []       # node tiles from the public map data (Vector2i), for _ring_trap
+var _map_nodes: Array = []       # node tiles from the public map data (Vector2i)
 var _site_builder: Dictionary = {} # construction site id -> the worker we sent to build it
+var _site_resumes: Dictionary = {} # construction site id -> resume orders sent for it
+var _crowd_retry: Dictionary = {} # building type -> tick before which the crowded-base search does not run again
+var _crowd_offs: Array = []      # tile offsets within CROWD_R, nearest first (built once)
 var _map_loaded := false
 var _explored := PackedByteArray()
 var _cw := 0
@@ -2047,17 +2050,24 @@ func _update_sites() -> void:
 			continue
 		var id := int(b.id)
 		var pr := int(b.get("progress", 0))
+		# the sim names the worker building (or ordered to build) a site, null when nobody is
+		var unattended := false
+		if b.has("builder"):
+			if b.builder != null:
+				_site_builder[id] = int(b.builder)
+			unattended = b.builder == null
+		else:
+			unattended = _builder_lost(id)
 		if not _site_seen.has(id) or int(_site_seen[id][0]) != pr:
 			_site_seen[id] = [pr, _t]
 			_abandoned.erase(id)
-		elif _t - int(_site_seen[id][1]) > STALL_TICKS:
-			_abandoned[id] = true
-		elif _t - int(_site_seen[id][1]) >= LOST_TICKS and _builder_lost(id):
-			# its builder died or was hijacked: another worker resumes the site (build of the same type at its
-			# top-left, free) unless enemy army stands at it or no worker is free; else write it off at once
-			# (stop counting it, its supply above all) instead of after STALL_TICKS
-			var lost := int(_site_builder[id])
-			var w := _resume_worker(b)
+		elif _t - int(_site_seen[id][1]) >= LOST_TICKS and unattended:
+			# nobody builds it (its builder died, was hijacked or was taken for something else): a free worker
+			# resumes it (build of the same type at its top-left, free) unless enemy army stands at it or no
+			# worker is free; else it is written off at once (stop counting it, its supply above all) and
+			# resumed later when that changes, at most MAX_RESUMES times per site
+			var lost := int(_site_builder.get(id, -1))
+			var w := _resume_worker(b) if int(_site_resumes.get(id, 0)) < MAX_RESUMES else -1
 			if w >= 0:
 				var tl := _tile_of(b)
 				_claim(w)
@@ -2066,20 +2076,13 @@ func _update_sites() -> void:
 					"site %d (%s) lost its builder %d -> worker %d resumes it" % [id, String(b.type), lost, w])
 				_site_builder[id] = w
 				_site_seen[id] = [pr, _t]
-			else:
+				_site_resumes[id] = int(_site_resumes.get(id, 0)) + 1
+				_abandoned.erase(id)
+			elif not _abandoned.has(id):
 				_abandoned[id] = true
 				_why.append("site %d (%s) lost its builder %d -> written off" % [id, String(b.type), lost])
-				_site_builder.erase(id)
-		elif _t - int(_site_seen[id][1]) > STALL_TICKS / 3 and _site_builder.has(id):
-			# its builder stands beside the site yet has not started: it is looping in a ring trap (re-pathing
-			# every tick, using the path budget), so send it back to mining. Needs per-unit positions.
-			var w := int(_site_builder[id])
-			var reach := _fp(String(b.type)).x / 2.0 + 1.6
-			if _workers.any(func(u): return int(u.id) == w and not u.has("grouped") and _v(u).distance_to(_v(b)) <= reach):
-				_site_builder.erase(id)
-				var nid := _pick_node(_base_nodes(), _v(b))
-				if nid >= 0:
-					_order(PR_GATHER, "gather", [w], {"node": nid}, "worker %d stuck beside site %d -> gather" % [w, id])
+		elif _t - int(_site_seen[id][1]) > STALL_TICKS:
+			_abandoned[id] = true
 	_builders = []
 	for p in _pending:
 		_builders.append(int(p.worker))
@@ -2184,7 +2187,7 @@ func _pick_site() -> Dictionary:
 		var slack := 1.0 if kind == "centre" else -1.0
 		if cp.distance_to(_home) > cp.distance_to(_estart) + slack:
 			continue
-		if _bad_spots.has(_spot_key("depot", Vector2i(c.x, c.y))):
+		if _exp_tl(c).x < 0:
 			continue
 		if _bld.any(func(b): return String(b.type) == "depot" and _v(b).distance_to(cp) < 6.0):
 			continue
@@ -2261,12 +2264,19 @@ func _build(essential: bool) -> void:
 				break
 			continue
 		var ok: bool = false
+		var supply: bool = bt == "depot" and typeof(item[3]) == TYPE_DICTIONARY and bool(item[3].get("supply", false))
 		if String(item[1]) == "expand":
 			ok = _expand()
+			if not ok and supply:
+				# supply never waits for an expansion: while its site is still being looked at (or has no
+				# builder) the depot goes up at home
+				ok = _place(bt, "home", {})
 		else:
 			ok = _place(bt, String(item[1]), item[3])
 		if ok:
 			_builds_issued += 1
+		elif supply or (bool(item[4]) and String(item[1]) != "expand"):
+			_why.append("no spot or builder for %s" % ("a supply depot" if supply else bt))
 
 
 ## Ordered wish list: [type, where ("home"|"expand"|"turret"|"sensor"), reserve brass?, extra, essential?].
@@ -2278,9 +2288,9 @@ func _build_plan(cnt: Dictionary, done: Dictionary) -> Array:
 	var exp_due := _expansion_due()
 	if fcap < _pop_max and fcap - _pop <= slack:
 		if exp_due and not _pick_site().is_empty():
-			plan.append(["depot", "expand", true, {}, true])
+			plan.append(["depot", "expand", true, {"supply": true}, true])
 		else:
-			plan.append(["depot", "home", true, {}, true])
+			plan.append(["depot", "home", true, {"supply": true}, true])
 	elif exp_due:
 		plan.append(["depot", "expand", true, {}, true])
 	if int(cnt.get("barracks", 0)) == 0 and (_workers.size() >= int(P.barracks_at) or _t >= 2400):
@@ -2337,14 +2347,14 @@ func _build_plan(cnt: Dictionary, done: Dictionary) -> Array:
 	return plan
 
 
-## The depot spot for an expansion site: the site itself unless a depot there makes a ring trap with one of
-## its nodes (every natural and third site on the v2 maps does), else the trap-free spot within two tiles
-## with the shortest total walk to the site's nodes. Player 1 scans mirrored offsets so ties resolve the
-## same way for both sides on point-symmetric maps. (-1, -1) when there is none.
+## The depot spot for an expansion site: the site itself (the map's own depot spot) unless a placement there
+## failed, else the open spot within two tiles with the shortest total walk to the site's nodes. Player 1
+## scans mirrored offsets so ties resolve the same way for both sides on point-symmetric maps. (-1, -1)
+## when there is none.
 func _exp_tl(site: Dictionary) -> Vector2i:
 	var tl0 := Vector2i(int(site.x), int(site.y))
 	var fp := _fp("depot")
-	if not _ring_trap(tl0, fp):
+	if not _bad_spots.has(_spot_key("depot", tl0)):
 		return tl0
 	var cp := Vector2(tl0.x + fp.x / 2.0, tl0.y + fp.y / 2.0)
 	var near: Array = _map_nodes.filter(func(n): return Vector2(n.x + 0.5, n.y + 0.5).distance_to(cp) < 7.5)
@@ -2365,9 +2375,9 @@ func _exp_tl(site: Dictionary) -> Vector2i:
 	return best
 
 
-## A drop-off footprint near an expansion site: on the map, on open ground, not touching a node, clear of
-## buildings, and no ring trap. (No explored check: the site itself is explored, our cell memory is coarser
-## than the sim's, and a rejected spot is marked bad so the next one is tried.)
+## A drop-off footprint near an expansion site: on the map, on open ground, not touching a node and clear
+## of buildings. (No explored check: the site itself is explored, our cell memory is coarser than the
+## sim's, and a rejected spot is marked bad so the next one is tried.)
 func _drop_spot_ok(tl: Vector2i, fp: Vector2i) -> bool:
 	if tl.x < 1 or tl.y < 1 or tl.x + fp.x > _mw - 1 or tl.y + fp.y > _mh - 1:
 		return false
@@ -2385,7 +2395,7 @@ func _drop_spot_ok(tl: Vector2i, fp: Vector2i) -> bool:
 		for xx in range(tl.x, tl.x + fp.x):
 			if not _terrain.is_empty() and _Rules.tile_blocked(_terrain, xx, yy):
 				return false
-	return not _ring_trap(tl, fp)
+	return true
 
 
 ## A depot at the chosen expansion site, or a worker sent to look at it first.
@@ -2399,7 +2409,7 @@ func _expand() -> bool:
 		tl = _exp_tl(site)
 		if tl.x < 0:
 			_bad_spots[_spot_key("depot", Vector2i(int(site.x), int(site.y)))] = true
-			_why.append("expand: no trap-free depot spot at the %s site (%d,%d)" % [site.kind, int(site.x), int(site.y)])
+			_why.append("expand: no open depot spot at the %s site (%d,%d)" % [site.kind, int(site.x), int(site.y)])
 			return false
 		# the worker that went to look builds it; else the nearest free one
 		var w := _exp_worker if _exp_worker >= 0 and not _claimed.has(_exp_worker) else -1
@@ -2482,49 +2492,6 @@ static func _rect_d(px: float, py: float, x0: float, y0: float, x1: float, y1: f
 	return Vector2(clampf(px, x0, x1) - px, clampf(py, y0, y1) - py).length()
 
 
-## Ring trap. A worker mines from the first point within gather range of a node and waits for a slot
-## there. If that point lies in the one-tile goal ring the sim walks workers to around a drop-off (or a
-## site being built) yet beyond deposit/build range, the sim finds an empty path (the worker already
-## stands in its goal ring), fails the range check, and re-paths it every tick without moving it. A few
-## such workers use a player's whole path budget (4 searches a tick, lowest ids first), which freezes
-## the army. True when some point within TRAP_GATHER of a map node tile lies in the ring of a footprint
-## at tl and farther than TRAP_REACH from it, or (the trip back to the node) a point within deposit range
-## of the footprint lies on a tile next to the node yet out of gather range.
-func _ring_trap(tl: Vector2i, fp: Vector2i) -> bool:
-	var fx0 := float(tl.x)
-	var fy0 := float(tl.y)
-	var fx1 := float(tl.x + fp.x)
-	var fy1 := float(tl.y + fp.y)
-	for n: Vector2i in _map_nodes:
-		var gx := maxf(0.0, maxf(fx0 - (n.x + 1), n.x - fx1))
-		var gy := maxf(0.0, maxf(fy0 - (n.y + 1), n.y - fy1))
-		if gx * gx + gy * gy > (TRAP_GATHER + 1.5) * (TRAP_GATHER + 1.5):
-			continue
-		# sample the part of the ring within reach of the node tile on a 0.1-tile grid
-		var x0 := maxf(fx0 - 1.0, n.x - TRAP_GATHER)
-		var x1 := minf(fx1 + 0.999, n.x + 1.0 + TRAP_GATHER)
-		var y0 := maxf(fy0 - 1.0, n.y - TRAP_GATHER)
-		var y1 := minf(fy1 + 0.999, n.y + 1.0 + TRAP_GATHER)
-		var px := x0
-		while px <= x1:
-			var py := y0
-			while py <= y1:
-				var inside := px >= fx0 and px < fx1 and py >= fy0 and py < fy1
-				if not inside:
-					var dn := _rect_d(px, py, n.x, n.y, n.x + 1.0, n.y + 1.0)
-					var df := _rect_d(px, py, fx0, fy0, fx1, fy1)
-					if dn <= TRAP_GATHER and df > TRAP_REACH:
-						return true
-					# the trip back: deposited on a tile inside the node's goal rect yet out of gather range
-					var tx := floori(px)
-					var ty := floori(py)
-					if df <= 0.95 and dn > 1.25 and tx >= n.x - 1 and tx <= n.x + 1 and ty >= n.y - 1 and ty <= n.y + 1:
-						return true
-				py += 0.1
-			px += 0.1
-	return false
-
-
 func _spot_ok(tl: Vector2i, fp: Vector2i, gap: float, lanes: bool) -> bool:
 	if tl.x < 1 or tl.y < 1 or tl.x + fp.x > _mw - 1 or tl.y + fp.y > _mh - 1:
 		return false
@@ -2560,11 +2527,11 @@ func _spot_ok(tl: Vector2i, fp: Vector2i, gap: float, lanes: bool) -> bool:
 		for xx in range(tl.x, tl.x + fp.x):
 			if not _terrain.is_empty() and _Rules.tile_blocked(_terrain, xx, yy):
 				return false
-	return not _ring_trap(tl, fp)
+	return true
 
 
 ## A 3x3 spot at home: the sim's suggestions when they keep the mining lanes clear, else a ring search
-## fanning out from the direction of the enemy.
+## fanning out from the direction of the enemy, else (a crowded base) _crowded_spot.
 func _home_spot(bt: String) -> Vector2i:
 	var fp := _fp(bt)
 	# Gaps of 1.5+ tiles between footprints: two aligned buildings then leave a corridor at least 2
@@ -2596,7 +2563,76 @@ func _home_spot(bt: String) -> Vector2i:
 				continue
 			if _spot_ok(tl2, fp, 2.0 if r <= 9.0 else 1.5, true):
 				return tl2
-	return fallback
+	return _crowded_spot(bt, fallback)
+
+
+## A crowded base, where the fixed ring of candidates above is used up (hq, two or three depots, barracks,
+## factory and lab fill it): every tile within CROWD_R of home, then of each expansion, nearest first, in
+## falling quality: a 1.5-tile gap with the mining lanes clear, a 1-tile gap with the lanes clear, the
+## sim's own suggestion (`sim_fallback`), a 1-tile gap anywhere. Tiles must be seen (placement needs
+## explored tiles): by our cell memory or inside the vision of one of our buildings. When nothing passes,
+## the search rests for CROWD_RETRY ticks. Player 1 scans mirrored offsets (symmetric maps, same choices).
+func _crowded_spot(bt: String, sim_fallback: Vector2i) -> Vector2i:
+	if _t < int(_crowd_retry.get(bt, -1)):
+		return sim_fallback
+	if _crowd_offs.is_empty():
+		for dy in range(-CROWD_R, CROWD_R + 1):
+			for dx in range(-CROWD_R, CROWD_R + 1):
+				if dx * dx + dy * dy <= CROWD_R * CROWD_R:
+					_crowd_offs.append(Vector2i(dx, dy))
+		_crowd_offs.sort_custom(func(a: Vector2i, b: Vector2i):
+			var la := a.length_squared()
+			var lb := b.length_squared()
+			if la != lb:
+				return la < lb
+			return a.y < b.y or (a.y == b.y and a.x < b.x))
+	var fp := _fp(bt)
+	var centres: Array = [_home]
+	for B in _bases:
+		if B.type != "hq" and B.nodes.size() >= 2 and Vector2(B.pos).distance_to(_home) > 8.0:
+			centres.append(B.pos)
+	var eyes: Array = []
+	for b in _bld:
+		if bool(b.get("done", true)):
+			var vis := _Rules.stat(String(b.type), faction, "vision", 0.0, RS) / 1000.0
+			if vis > 1.0:
+				eyes.append([_v(b), vis - 0.75])
+	var sgn := -1 if player == 1 else 1
+	var second := Vector2i(-1, -1)
+	var last := Vector2i(-1, -1)
+	for cp in centres:
+		var base_tl := Vector2i(roundi(cp.x - fp.x / 2.0), roundi(cp.y - fp.y / 2.0))
+		for off: Vector2i in _crowd_offs:
+			var tl := base_tl + off * sgn
+			if _bad_spots.has(_spot_key(bt, tl)) or _pending.any(func(p): return p.tl == tl):
+				continue
+			if not (_seen_tile(tl.x, tl.y, eyes) and _seen_tile(tl.x + fp.x - 1, tl.y, eyes) \
+					and _seen_tile(tl.x, tl.y + fp.y - 1, eyes) and _seen_tile(tl.x + fp.x - 1, tl.y + fp.y - 1, eyes)):
+				continue
+			if _spot_ok(tl, fp, 1.5, true):
+				return tl
+			if second.x < 0 and _spot_ok(tl, fp, 1.0, true):
+				second = tl
+			elif last.x < 0 and second.x < 0 and _spot_ok(tl, fp, 1.0, false):
+				last = tl
+	if second.x >= 0:
+		return second
+	if sim_fallback.x >= 0:
+		return sim_fallback
+	if last.x < 0:
+		_crowd_retry[bt] = _t + CROWD_RETRY
+	return last
+
+
+## Tile (x, y) seen: by our explored-cell memory or within the vision of one of our buildings ([pos, r]).
+func _seen_tile(x: int, y: int, eyes: Array) -> bool:
+	if _is_explored(x, y):
+		return true
+	var c := Vector2(x + 0.5, y + 0.5)
+	for e in eyes:
+		if c.distance_to(e[0]) <= float(e[1]):
+			return true
+	return false
 
 
 ## A turret spot within the anchor radius of base B, toward the enemy.
