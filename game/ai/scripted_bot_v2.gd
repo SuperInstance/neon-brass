@@ -31,6 +31,7 @@ const STALL_TICKS := 900     # an unfinished site whose progress has not moved f
 const LOST_TICKS := 40       # ... or this long when its builder is no longer ours (dead or hijacked)
 const EXP_WALK_TICKS := 1500 # a worker sent to explore an expansion site gets this long
 const MAST_COOL := 1500      # a mast where the squad lost a unit or fell back is left alone this long
+const ESCORT := 2            # army units that guard an expansion while it is scouted and built
 const FLOAT_TICKS := 300     # brass floating this long with all production busy buys extra production
 const FOCUS_RADIUS := 7.5    # focus fire: armed enemies this close to the army's body are targets
 const FOCUS_TARGETS := 3     # focus fire: at most this many targets at once
@@ -74,7 +75,7 @@ const DEFAULTS := {
 	# army (the v1 knobs)
 	"attack_after": 4800, "first_wave": 14, "wave_growth": 3, "advantage": 1.3, "retreat_frac": 0.3,
 	"target": "hq", "harass": 0, "harass_at": 2400, "regroup": true, "focus_hq": true, "stage_fwd": 7.0,
-	"all_in": false, "hijack": true, "value_compare": true,
+	"all_in": false, "hijack": true, "value_compare": true, "counter_attack": false,
 	# micro
 	"focus_fire": false,
 }
@@ -90,9 +91,12 @@ const LEVELS := {
 	"normal": {},
 	# Measured against normal: pop is capped at 60, so workers past two saturated bases shrink the maxed
 	# army, early tech delays it, and deciding every 10 ticks lost to every 20. Hard wins by expanding
-	# sooner, teching later, taking masts sooner, scouting and countering more and re-issuing faster.
+	# sooner, teching later, taking masts sooner, scouting and countering more, re-issuing faster, reading
+	# the enemy plan (adaptive) and hitting back when an attack breaks on its defence. As Hackers it scouts
+	# later with infantry instead of a worker, so the scout can hijack the enemy's expansion builder.
 	"hard": {"reissue": 60, "expand_at": 2400, "turret_at": 3600, "lab_at": 7200, "doctrine_at": 8400,
-		"counter": 0.6, "mast_squad": 3, "mast_at": 3000, "scout_at": 1200, "rescout": 2400},
+		"counter": 0.6, "mast_squad": 3, "mast_at": 3000, "scout_at": 1200, "rescout": 2400,
+		"adaptive": true, "counter_attack": true, "hackers": {"scout_at": 2400}},
 }
 
 ## Style overlays on a level: {"level": "hard", "preset": "turtle"}. Each one leans on one mechanic.
@@ -134,6 +138,7 @@ const PRESETS := {
 var level: String = "normal"
 var preset: String = ""
 var P: Dictionary = {}
+var _cfg: Dictionary = {}
 var _base_P: Dictionary = {}   # P after faction overrides, before adaptive overlays
 var _tuned := false
 var _doctrine := ""            # the doctrine this bot will research ("" = none)
@@ -206,11 +211,15 @@ var _mast_ids: Array = []
 var _mast_target := -1
 var _last_mast_order := -100000
 var _mast_hot: Dictionary = {}   # mast id -> tick until which the squad leaves it alone (it lost units there)
+var _def_peak := 0.0       # value of the largest enemy attack in the defence going on (0 = none)
+var _def_start_val := 0.0  # our defenders' value when that defence started
 var _harass_ids: Array = []
 var _harass_refill := 0
 var _last_harass_order := -100000
 var _guard_ids: Array = []
 var _last_guard_order := -100000
+var _escort_ids: Array = []      # units guarding an expansion until its depot is up
+var _exp_site_pt := Vector2(-1, -1)
 var _scout_id := -1
 var _scout_wps: Array = []
 var _scout_wp_until := 0
@@ -243,7 +252,8 @@ func _init(p_player: int = 0, p_config: Dictionary = {}, p_faction: String = "")
 	level = String(p_config.get("level", "normal"))
 	if not LEVELS.has(level):
 		level = "normal"
-	P = config_for(level, p_config)
+	_cfg = p_config
+	P = config_for(level, p_config, faction)
 	preset = String(P.get("_preset", ""))
 	P.erase("_preset")
 	_wave_size = int(P.first_wave)
@@ -256,19 +266,37 @@ func _init(p_player: int = 0, p_config: Dictionary = {}, p_faction: String = "")
 
 ## The knob dict for a level and controller config: DEFAULTS, then the level, then the preset
 ## (config "preset", or "preset" inside "tune"), then "tune". "_preset" carries the preset name.
-static func config_for(lvl: String, cfg: Dictionary) -> Dictionary:
-	var p: Dictionary = DEFAULTS.duplicate(true)
-	p.merge(LEVELS.get(lvl, {}).duplicate(true), true)
+## Any layer may hold per-faction overrides under "hackers" / "suits". With `fac` given, each layer's
+## override for that faction applies right after the layer itself (so a later layer beats an earlier
+## override); without it the overrides of all layers are merged key by key and kept under the faction
+## keys, for the bot to apply once it learns its faction.
+static func config_for(lvl: String, cfg: Dictionary, fac: String = "") -> Dictionary:
 	var tune: Dictionary = {}
 	if typeof(cfg.get("tune")) == TYPE_DICTIONARY:
 		tune = cfg.tune
 	var pr := String(cfg.get("preset", tune.get("preset", "")))
+	var layers: Array = [DEFAULTS, LEVELS.get(lvl, {})]
 	if PRESETS.has(pr):
-		p.merge(PRESETS[pr].duplicate(true), true)
+		layers.append(PRESETS[pr])
 	else:
 		pr = ""
 	if not tune.is_empty():
-		p.merge(tune.duplicate(true), true)
+		layers.append(tune)
+	var p: Dictionary = {}
+	for layer in layers:
+		var top: Dictionary = layer.duplicate(true)
+		top.erase("hackers")
+		top.erase("suits")
+		p.merge(top, true)
+		for f in ["hackers", "suits"]:
+			if typeof(layer.get(f)) != TYPE_DICTIONARY:
+				continue
+			if fac == "":
+				var d: Dictionary = p.get(f, {}) if typeof(p.get(f)) == TYPE_DICTIONARY else {}
+				d.merge(layer[f].duplicate(true), true)
+				p[f] = d
+			elif f == fac:
+				p.merge(layer[f].duplicate(true), true)
 	p.erase("preset")
 	p["_preset"] = pr
 	return p
@@ -531,6 +559,7 @@ func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:
 	_mast_squad()
 	_harass()
 	_home_guard()
+	_escort()
 	_drones()
 	_scout()
 	_army()
@@ -553,8 +582,10 @@ func _begin(obs: Dictionary, ctx: Dictionary) -> void:
 		faction = String(obs.get("faction", "hackers"))
 	if not _tuned:
 		_tuned = true
-		if typeof(P.get(faction)) == TYPE_DICTIONARY:
-			P.merge(P[faction], true)
+		if P.has("hackers") or P.has("suits"):
+			# the faction was not known at creation: layer the per-faction overrides properly now
+			P = config_for(level, _cfg, faction)
+			P.erase("_preset")
 		P.erase("hackers")
 		P.erase("suits")
 		_doctrine = _doctrine_for(String(P.get("doctrine", "none")))
@@ -980,6 +1011,7 @@ func _roles() -> void:
 	_mast_ids = _mast_ids.filter(func(id): return alive.has(int(id)))
 	_harass_ids = _harass_ids.filter(func(id): return alive.has(int(id)))
 	_guard_ids = _guard_ids.filter(func(id): return alive.has(int(id)))
+	_escort_ids = _escort_ids.filter(func(id): return alive.has(int(id)))
 	if _scout_id >= 0 and not alive.has(_scout_id):
 		_scout_id = -1
 		_scout_wps = []
@@ -990,7 +1022,8 @@ func _roles() -> void:
 
 
 func _in_squad(id: int) -> bool:
-	return _mast_ids.has(id) or _harass_ids.has(id) or _guard_ids.has(id) or id == _scout_id or id == _drone_scout
+	return _mast_ids.has(id) or _harass_ids.has(id) or _guard_ids.has(id) or _escort_ids.has(id) or id == _scout_id \
+			or id == _drone_scout
 
 
 ## Army units not in a squad and not yet ordered this decision.
@@ -1040,6 +1073,11 @@ func _defend() -> void:
 	var picked: Array = []
 	var pv := 0.0
 	var all_in := tval >= 0.5 * _value(pool, faction)
+	if all_in:
+		# a real attack: remember its size and our army at its start (counter_attack)
+		if _def_peak <= 0.0:
+			_def_start_val = _value(pool, faction)
+		_def_peak = maxf(_def_peak, tval)
 	for u in pool:
 		if not all_in and pv >= 2.0 * tval and picked.size() >= 2:
 			break
@@ -1368,6 +1406,42 @@ func _home_guard() -> void:
 	_order(PR_SQUAD, "attack_move", _guard_ids, _sp(spot), "guard: %d infantry with the workers" % _guard_ids.size())
 
 
+## A lone expansion builder is easy prey (Hackers infantry hijack it, and no command resumes the site), so a
+## few army units guard the expansion from the scouting walk until its depot is up.
+func _escort() -> void:
+	var pt := _escort_point()
+	if pt.x < 0 or level == "easy":
+		_escort_ids = []
+		return
+	if _escort_ids.size() < ESCORT:
+		var pool: Array = _main_army().filter(func(u): return String(u.type) != "siege")
+		pool.sort_custom(func(a, b): return _speed_rank(a) < _speed_rank(b) if _speed_rank(a) != _speed_rank(b) \
+				else _v(a).distance_to(pt) < _v(b).distance_to(pt))
+		for u in pool.slice(0, ESCORT - _escort_ids.size()):
+			_escort_ids.append(int(u.id))
+	var es: Array = _army_all.filter(func(u): return _escort_ids.has(int(u.id)) and not _claimed.has(int(u.id)))
+	if es.is_empty():
+		return
+	# stand off the depot footprint, on the side the enemy comes from
+	var gp := pt + (_center - pt).normalized() * 4.0 if pt.distance_to(_center) > 6.0 else pt
+	if _fresh("escort", gp, _ids(es), int(P.reissue) * 3):
+		_order(PR_SQUAD, "attack_move", _ids(es), _sp(gp), "escort: %d units guard the expansion at (%d,%d)" % [es.size(), pt.x, pt.y])
+
+
+## Where an expansion is being scouted, ordered or built, else (-1, -1).
+func _escort_point() -> Vector2:
+	for p in _pending:
+		if bool(p.get("exp", false)):
+			return Vector2(p.tl.x + 1.5, p.tl.y + 1.5)
+	for b in _bld:
+		if String(b.type) == "depot" and not bool(b.get("done", true)) and not _abandoned.has(int(b.id)) \
+				and _v(b).distance_to(_home) >= 8.0 and _nodes.filter(func(n): return _v(n).distance_to(_v(b)) <= 10.0).size() >= 2:
+			return _v(b)
+	if _exp_worker >= 0:
+		return _exp_site_pt
+	return Vector2(-1, -1)
+
+
 ## Suits drones: one patrols the enemy side (start, sites, masts) as a scout.
 func _drones() -> void:
 	var drones: Array = _army_all.filter(func(u): return String(u.type) == "drone")
@@ -1470,7 +1544,16 @@ func _army() -> void:
 		var prior := 0.4 * my_val if _t >= 3600 else 0.0
 		var def := _static_def(_wave_target(_body_center(army)), 10.0)
 		strong = my_val >= (maxf(e_val, prior) + def) * float(P.advantage)
-	if not _attack_active and not _defending and _t >= int(P.attack_after) and ((army.size() >= _wave_size and strong) or maxed):
+	# counter_attack: a real enemy attack just broke on our defence and we kept most of our army, so their
+	# army is spent and ours goes now, whatever its size
+	var counter := false
+	if not _defending and _def_peak > 0.0:
+		if _knob_bool("counter_attack") and not _attack_active and _def_peak >= 3.0 * _ecost("infantry") \
+				and army.size() >= 4 and my_val >= 0.6 * _def_start_val:
+			counter = true
+			_why.append("counter-attack: their attack (%.0f) broke, we kept %.0f of %.0f" % [_def_peak, my_val, _def_start_val])
+		_def_peak = 0.0
+	if not _attack_active and not _defending and _t >= int(P.attack_after) and ((army.size() >= _wave_size and strong) or maxed or counter):
 		_attack_active = true
 		_eco_done = false
 		_waves_sent += 1
@@ -2315,6 +2398,7 @@ func _expand() -> bool:
 		return false
 	_exp_worker = w2
 	_exp_until = _t + EXP_WALK_TICKS
+	_exp_site_pt = cp
 	_order(PR_BUILD, "move", [w2], _sp(cp), "expand: worker %d looks at the %s site (%d,%d)" % [w2, site.kind, tl.x, tl.y])
 	_builders.append(w2)
 	return false

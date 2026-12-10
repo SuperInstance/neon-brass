@@ -164,7 +164,28 @@ func run(t) -> bool:
 			t.check(BotV2.DEFAULTS.has(k), "preset %s knob %s is a known knob" % [pr, k])
 	for lvl in BotV2.LEVELS:
 		for k in BotV2.LEVELS[lvl]:
+			if k == "hackers" or k == "suits":
+				for fk in BotV2.LEVELS[lvl][k]:
+					t.check(BotV2.DEFAULTS.has(fk), "level %s %s knob %s is a known knob" % [lvl, k, fk])
+				continue
 			t.check(BotV2.DEFAULTS.has(k), "level %s knob %s is a known knob" % [lvl, k])
+	# per-faction overrides: each layer's override applies right after that layer, so a later layer wins
+	t.eq(int(BotV2.config_for("hard", {}, "hackers").scout_at), 2400, "hard Hackers scout later (level override)")
+	t.eq(int(BotV2.config_for("hard", {}, "suits").scout_at), 1200, "hard Suits keep the level value")
+	t.eq(int(BotV2.config_for("hard", {"tune": {"scout_at": 600}}, "hackers").scout_at), 600, "tune beats a level faction override")
+	var pf := BotV2.config_for("hard", {"tune": {"hackers": {"workers": 14}}}, "hackers")
+	t.eq(int(pf.workers), 14, "tune faction override applies")
+	t.eq(int(pf.scout_at), 2400, "tune faction override merges with the level's instead of replacing it")
+	t.check(not pf.has("hackers") and not pf.has("suits"), "faction keys resolved when the faction is known")
+	var pu := BotV2.config_for("hard", {"tune": {"hackers": {"workers": 14}}})
+	t.eq(int(pu.hackers.scout_at), 2400, "faction unknown: overrides of all layers kept together")
+	t.eq(int(pu.hackers.workers), 14, "faction unknown: tune override kept")
+	var blate = BotV2.new(0, {"level": "hard"})
+	await blate.decide(obs_v2("hackers", 0), CTX)
+	t.eq(int(blate.P.scout_at), 2400, "a bot that learns its faction from the observation applies the override")
+	var blate_s = BotV2.new(0, {"level": "hard"})
+	await blate_s.decide(obs_v2("suits", 0), CTX)
+	t.eq(int(blate_s.P.scout_at), 1200, "... and only for its own faction")
 	t.eq(BotV2.new(0, {"level": "hard", "preset": "boom"}).describe(), "scripted:hard:boom", "describe names level and preset")
 	t.eq(BotV2.new(0, {"level": "bogus"}).level, "normal", "unknown level -> normal")
 
@@ -322,6 +343,22 @@ func run(t) -> bool:
 		var mh2 := rxm.search(dh2.thinking)
 		t.check(mh2 == null or int(mh2.get_string(1)) != hot_id, "the squad does not go back to mast %d: %s" % [hot_id, dh2.thinking])
 
+	# --- expansion escort -----------------------------------------------------------------------------------------
+	var besc = BotV2.new(0, {"level": "normal", "tune": {"mast_squad": 0, "scout_at": -1}}, "hackers")
+	var de1: Dictionary = await besc.decide(obs_mid("hackers", 6000), CTX)
+	t.check(de1.thinking.contains("expand: "), "mid game expands: " + de1.thinking)
+	var oe2 := obs_mid("hackers", 6021)
+	var de2: Dictionary = await besc.decide(oe2, CTX)
+	check_commands(t, oe2, de2, "expansion escort")
+	t.check(de2.thinking.contains("escort: 2 units guard the expansion"), "two units guard the expansion: " + de2.thinking)
+	var esc := first(de2, func(c): return c.tool == "attack_move" and c.units.size() == 2 and besc._escort_ids.has(int(c.units[0])))
+	t.check(not esc.is_empty(), "escort order for the escort ids %s" % [besc._escort_ids])
+	t.check(besc._escort_ids.all(func(id): return id >= 200 and id != 207), "escorts are army units, not siege: %s" % [besc._escort_ids])
+	var besy = BotV2.new(0, {"level": "easy"}, "hackers")
+	await besy.decide(obs_mid("hackers", 6000), CTX)
+	var dy2: Dictionary = await besy.decide(obs_mid("hackers", 6021), CTX)
+	t.check(not dy2.thinking.contains("escort:") and besy._escort_ids.is_empty(), "easy never escorts: " + dy2.thinking)
+
 	# --- construction sites ---------------------------------------------------------------------------------------
 	# no command resumes a site, so one whose builder is gone (dead or hijacked) is written off at once
 	for gone in [true, false]:
@@ -404,7 +441,7 @@ func run(t) -> bool:
 		{"id": 982, "type": "tank", "x": 26.0, "y": 23.0, "hp": 200, "max_hp": 200, "owner": 1},
 		{"id": 983, "type": "antiarmor", "x": 25.5, "y": 24.0, "hp": 30, "max_hp": 70, "owner": 1}]
 	for fl in [true, false]:
-		var bff = BotV2.new(0, {"level": "normal", "tune": {"focus_fire": fl, "mast_squad": 0, "scout_at": -1}}, "hackers")
+		var bff = BotV2.new(0, {"level": "normal", "tune": {"focus_fire": fl, "mast_squad": 0, "scout_at": -1, "expand_at": -1}}, "hackers")
 		await bff.decide(obs_mid("hackers", 8990), CTX)
 		bff._attack_active = true
 		bff._regroup_until = -1
