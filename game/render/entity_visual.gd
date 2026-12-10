@@ -61,13 +61,19 @@ func setup(e: Dictionary, fac: String, fp: float) -> void:
 	add_child(_model_root)
 	match kind:
 		"unit":
-			if not _build_unit_model():
+			if type in V2_UNITS:
+				_build_v2_unit()
+			elif not _build_unit_model():
 				if not (Art.use_unit_sprites and _build_unit_sprite()):
 					_build_unit()
 		"building":
-			if not _build_building_model():
+			if type in V2_BUILDINGS:
+				_build_v2_building()
+			elif not _build_building_model():
 				_build_building()
 			_build_scaffold()
+		"mast":
+			_build_mast()
 		_:
 			if not _build_resource_model():
 				if not _build_resource_sprite():
@@ -110,6 +116,10 @@ func update_from(e: Dictionary) -> void:
 		var bp := _scaffold.get_node_or_null("buildplane")
 		if bp:
 			bp.position.y = 0.1 + height * clampf(0.15 + 0.85 * p, 0.15, 1.0)
+	if kind == "mast":
+		_update_mast()
+	if kind == "building" and e.has("jammed"):
+		jammed = bool(e.jammed)
 	if kind == "resource":
 		var amt := float(e.get("amount", 3000))
 		if has_meta("sprite"):
@@ -130,11 +140,14 @@ func interpolate(alpha: float, delta: float, target_pos: Variant) -> void:
 		var st := str(data.get("state", "idle"))
 		if _anim:
 			_animate(st)
+		elif flying:
+			_fly(delta)
 		elif _body:
 			var bob := 0.0
 			var moving := _prev.distance_squared_to(_cur) > 0.0001
+			var heavy := type == "tank" or type == "siege"
 			if moving and (st == "moving" or st == "gathering"):
-				bob = abs(sin(_t * (14.0 if type != "tank" else 6.0))) * (0.05 if type != "tank" else 0.02)
+				bob = abs(sin(_t * (14.0 if not heavy else 6.0))) * (0.05 if not heavy else 0.02)
 			_body.position.y = bob
 			if type == "worker":
 				var nod := 0.0
@@ -154,6 +167,14 @@ func interpolate(alpha: float, delta: float, target_pos: Variant) -> void:
 			_recoil = maxf(0.0, _recoil - delta * 5.0)
 			if _body:
 				_body.position.x = -_recoil * 0.12
+	elif kind == "building" and _turret:
+		_aim_turret(delta, target_pos)
+	if kind == "building" and (jammed or _jam_shown):
+		_jam_flicker()
+	if _cap_mat:
+		_mast_pulse()
+	if _ping:
+		_sensor_tick()
 	if _ring:
 		_ring.visible = selected
 		if selected:
@@ -188,6 +209,10 @@ func on_fire() -> void:
 		_anim.play(_clips.attack)
 
 func muzzle_world() -> Vector3:
+	if _tip and is_instance_valid(_tip) and _tip.is_inside_tree():
+		return _tip.global_position   # v2 weapons: launcher / mortar / turret tip marker
+	if flying:
+		return global_position + Vector3(0, FLY_ALT - 0.1, 0)
 	match type:
 		"tank":
 			if _turret and _muzzle is Vector3:
@@ -200,6 +225,14 @@ func muzzle_world() -> Vector3:
 			var fwd2 := _model_root.global_transform.basis.x.normalized()
 			return global_position + Vector3(0, height * 0.55, 0) + fwd2 * footprint * 0.62
 		_: return global_position + Vector3(0, height * 0.45, 0)
+
+## Where shots land and clicks pick: mid-body, or the hull of a flying unit at altitude.
+func aim_world() -> Vector3:
+	return global_position + Vector3(0, FLY_ALT if flying else height * 0.45, 0)
+
+## Screen-pick anchor height (WorldView.entity_at_screen / entities_in_rect).
+func pick_height(ground: float) -> float:
+	return FLY_ALT if flying else ground
 
 func set_last_known(v: bool) -> void:
 	if v == last_known:
@@ -369,8 +402,10 @@ func _build_resource_sprite() -> bool:
 const MODEL_FOOTPRINT := {"worker": 0.95, "infantry": 1.0, "tank": 1.9}
 
 ## Unit from a manifest model: skinned character (workers, infantry) or vehicle + turret (tanks).
-func _build_unit_model() -> bool:
-	var e := Models.first(["model.unit.%s.%s" % [type, faction], "model.unit." + type])
+## `as_type` draws another type's model (v2 anti-armour on the faction's rifleman).
+func _build_unit_model(as_type := "") -> bool:
+	var mt := as_type if as_type != "" else type
+	var e := Models.first(["model.unit.%s.%s" % [mt, faction], "model.unit." + mt])
 	if e.is_empty():
 		return false
 	var h := float(e.get("height", 1.0))
@@ -384,7 +419,7 @@ func _build_unit_model() -> bool:
 	_body.add_child(m)
 	_glow_surfs = Models.paint(m, e, _team)
 	height = h
-	footprint = float(e.get("footprint", MODEL_FOOTPRINT.get(type, 1.0)))
+	footprint = float(e.get("footprint", MODEL_FOOTPRINT.get(mt, 1.0)))
 	if e.get("turret") is Dictionary and e.turret.has("node"):
 		# turret = a named node of the unit's own scene: it moves under a pivot at its origin,
 		# so the code-driven yaw / recoil / bob act on it like on a separate turret model
@@ -432,7 +467,7 @@ func _build_unit_model() -> bool:
 		if _clips.has("idle"):
 			_anim.play(_clips.idle)
 			_anim.seek(fmod(id * 0.37, _anim.current_animation_length))   # not in lockstep
-	if type == "worker":
+	if mt == "worker":
 		var cp := Models.v3(e.get("carry"), Vector3(-0.25, 0.8, 0)) * h
 		_carry = _box(_body, Vector3(0.26, 0.2, 0.26), Mats.glow(CARRY_COL, CARRY_ENERGY), cp, true)
 	_model_shading(true, e.get("rim", {}))
@@ -628,7 +663,8 @@ const UNIT_SCALE := {"worker": 1.35, "infantry": 1.75, "tank": 1.4}
 
 ## Procedural 3D units: distinct silhouettes (short worker with pack, tall rifleman, wide tank
 ## with a rotating turret), team-coloured fresnel outline + neon ground ring.
-func _build_unit() -> void:
+func _build_unit(as_type := "") -> void:
+	var mt := as_type if as_type != "" else type
 	_body = Node3D.new()
 	_model_root.add_child(_body)
 	var hack := faction == "hackers"
@@ -639,7 +675,7 @@ func _build_unit() -> void:
 	var cloth := Mats.matte(Color(0.03, 0.13, 0.19), 0.55) if hack else Mats.matte(Color(0.26, 0.25, 0.28))
 	var team_glow := Mats.glow(_team, 2.6)
 	var acc := Mats.glow(Art.faction_accent(faction), 2.2)
-	match type:
+	match mt:
 		"worker":
 			height = 0.75
 			footprint = 0.7
@@ -728,7 +764,7 @@ func _build_unit() -> void:
 		_:
 			height = 0.6
 			_sphere(_body, 0.25, team_glow, Vector3(0, 0.3, 0), true)
-	var sc := float(UNIT_SCALE.get(type, 1.5))
+	var sc := float(UNIT_SCALE.get(mt, 1.5))
 	_body.scale = Vector3.ONE * sc
 	height *= sc
 	footprint *= sc
@@ -968,3 +1004,558 @@ func _build_ring() -> void:
 func set_ring_color(c: Color) -> void:
 	if _ring:
 		_ring.material_override = Mats.glow(c, 3.2)
+
+# --------------------------------------------------------------- ruleset v2 (#50)
+## Types only ruleset v2 fields (docs/spec-v2.md §2). v1 entities never reach these builders,
+## so v1 matches draw exactly as before. Kenney kit pieces come from art_manifest.json
+## ("model.unit.siege.*", "model.part.*"); every one has a procedural fallback.
+const V2_UNITS := ["antiarmor", "siege", "drone"]
+const V2_BUILDINGS := ["depot", "turret", "lab", "sensor"]
+const GROUND_RING := preload("res://render/shaders/ground_ring.gdshader")
+## Drone flight height (tiles) above the street; it bobs a little around it.
+const FLY_ALT := 1.7
+## Unowned mast neon: pale violet-white, apart from both team colours and the brass amber.
+const MAST_NEUTRAL := Color(0.8, 0.76, 1.0)
+## Anti-armour charge glow (launcher mouth, its shots): hot orange, apart from brass amber.
+const CHARGE_COL := Color(1.0, 0.4, 0.1)
+
+var flying := false
+## Jammed building (Hackers tank `jam`): its neon stutters and its head twitches. WorldView
+## sets it from jam events (or a view `jammed` flag) and adds the static sparks.
+var jammed := false
+var cloaked := false
+var _jam_shown := false
+var _jam_t := 0.0
+var _glow_nodes: Array = []    # a building's glow meshes, cached on its first jam
+var _rotors: Array = []
+var _tip: Node3D               # weapon tip marker: launcher, mortar, turret head
+var _cap_mat: ShaderMaterial   # mast capture ring
+var _orb: MeshInstance3D       # mast crown / sensor light
+var _ping: MeshInstance3D      # sensor listening ring
+
+## Cylinder from a to b (lattice legs, braces, gun tubes) in `parent` space; `r_top` at b.
+func _strut(parent: Node3D, a: Vector3, b: Vector3, r: float, mat: Material, r_top := -1.0, sides := 6) -> MeshInstance3D:
+	var d := b - a
+	var mi := _cyl(parent, r if r_top < 0.0 else r_top, r, d.length(), mat, (a + b) * 0.5, Vector3.ZERO, sides)
+	var y := d.normalized()
+	var x := y.cross(Vector3.FORWARD if absf(y.z) < 0.9 else Vector3.RIGHT).normalized()
+	mi.basis = Basis(x, y, x.cross(y))
+	return mi
+
+## A manifest model part (Kenney kit piece) under `parent`, painted from its entry; null when
+## the model is missing or models are off (the caller then draws a procedural stand-in).
+func _part(id: String, parent: Node3D, fit: float, pos: Vector3, yaw := 0.0) -> Node3D:
+	var e := Models.first(["%s.%s" % [id, faction], id])
+	if e.is_empty():
+		return null
+	var m := Models.placed(str(e.path), 0.0, fit, yaw + float(e.get("yaw", 0.0)))
+	if m == null:
+		return null
+	m.position = pos
+	parent.add_child(m)
+	_glow_surfs.append_array(Models.paint(m, e, _team))
+	return m
+
+## Attach `prop` to a skinned model's bone (else to _body), placed at `xf` in _body space from
+## the rest pose, so it sits right before the first animation frame and then follows the bone.
+func _ride_bone(bone: String, prop: Node3D, xf: Transform3D) -> void:
+	for n in _body.find_children("*", "Skeleton3D", true, false):
+		var sk: Skeleton3D = n
+		var bi := sk.find_bone(bone)
+		if bi < 0:
+			continue
+		var ba := BoneAttachment3D.new()
+		ba.bone_name = bone
+		sk.add_child(ba)
+		ba.add_child(prop)
+		prop.transform = sk.get_bone_global_rest(bi).affine_inverse() * Models._rel(sk, _body).affine_inverse() * xf
+		return
+	_body.add_child(prop)
+	prop.transform = xf
+
+func _no_shadows(n: Node) -> void:
+	for gi in n.find_children("*", "GeometryInstance3D", true, false):
+		(gi as GeometryInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+# ---- units
+func _build_v2_unit() -> void:
+	match type:
+		"antiarmor":
+			_build_antiarmor()
+		"siege":
+			_build_siege()
+		"drone":
+			_build_drone()
+
+## Spanner / Liquidator: the faction's rifleman a size up, with a charge launcher over the left
+## shoulder (brass tube, the hot orange charge in its mouth) and a charge pack on the back.
+func _build_antiarmor() -> void:
+	if not _build_unit_model("infantry"):
+		_build_unit("infantry")
+	var hb := height / maxf(_body.scale.y, 0.01)    # unit height in _body space
+	var brass := Mats.metal(Art.BRASS, 0.35, 0.9)
+	var dark := Mats.metal(Color(0.2, 0.21, 0.25), 0.5, 0.6)
+	var charge := Mats.glow(CHARGE_COL, 2.6)
+	# launcher: a tube along +x (the facing) resting on the left shoulder (-z)
+	var rig := Node3D.new()
+	_cyl(rig, 0.065 * hb, 0.065 * hb, 0.64 * hb, brass, Vector3(0.04 * hb, 0, 0), Vector3(0, 0, PI / 2), 10)
+	_cyl(rig, 0.085 * hb, 0.08 * hb, 0.08 * hb, dark, Vector3(0.35 * hb, 0, 0), Vector3(0, 0, PI / 2), 10)   # mouth collar
+	_cyl(rig, 0.08 * hb, 0.075 * hb, 0.07 * hb, dark, Vector3(-0.27 * hb, 0, 0), Vector3(0, 0, PI / 2), 10)  # breech
+	_sphere(rig, 0.06 * hb, charge, Vector3(0.39 * hb, 0, 0), true)                                         # the charge
+	_box(rig, Vector3(0.05, 0.09, 0.03) * hb, dark, Vector3(0.02 * hb, -0.09 * hb, 0))                      # grip
+	_tip = Node3D.new()
+	_tip.position = Vector3(0.44 * hb, 0, 0)
+	rig.add_child(_tip)
+	_ride_bone("torso", rig, Transform3D(Basis(), Vector3(0.02, 0.74, -0.21) * hb))
+	# charge pack: a squat canister on the back with a glowing gauge
+	var pack := Node3D.new()
+	_box(pack, Vector3(0.16, 0.26, 0.26) * hb, dark, Vector3.ZERO)
+	_cyl(pack, 0.055 * hb, 0.055 * hb, 0.3 * hb, brass, Vector3(-0.04 * hb, 0.0, 0.0), Vector3(PI / 2, 0, 0), 8)
+	_box(pack, Vector3(0.02, 0.14, 0.1) * hb, charge, Vector3(-0.09 * hb, 0.02 * hb, 0), true)
+	_ride_bone("torso", pack, Transform3D(Basis(), Vector3(-0.17, 0.57, 0.0) * hb))
+	_no_shadows(rig)
+	_no_shadows(pack)
+	# a size up from the rifleman, so the two read apart in a crowd
+	_body.scale *= 1.12
+	height *= 1.12
+
+## Pipe Mortar / Auditor: a low hover hauler (Kenney craft_cargoB / A in copper / steel, manifest
+## model.unit.siege.*) carrying a stubby mortar cocked at 50 degrees on a turntable. The
+## turntable turns to the target, the tube recoils, the shell leaves its mouth (_tip).
+func _build_siege() -> void:
+	if not _build_unit_model():
+		_build_siege_hull()
+	var hack := faction == "hackers"
+	var tube := Mats.metal(Art.BRASS, 0.35, 0.9) if hack else Mats.metal(Color(0.24, 0.25, 0.3), 0.4, 0.75)
+	var base := Mats.metal(Art.BRASS_DARK, 0.4, 0.85) if hack else Mats.metal(Color(0.45, 0.47, 0.53), 0.4, 0.6)
+	var ring := Mats.glow(Art.LIME if hack else Art.AMBER, 2.4)
+	_turret = Node3D.new()
+	_turret.position = Vector3(-0.12, height * 0.9, 0)
+	_body.add_child(_turret)
+	_cyl(_turret, 0.3, 0.34, 0.12, base, Vector3(0, 0.06, 0), Vector3.ZERO, 14)          # turntable
+	for side in [-1, 1]:
+		_box(_turret, Vector3(0.2, 0.3, 0.07), base, Vector3(0, 0.25, side * 0.2))       # trunnion cheeks
+	var el := deg_to_rad(50.0)
+	var dir := Vector3(cos(el), sin(el), 0)
+	var pivot := Vector3(0, 0.3, 0)
+	_strut(_turret, pivot - dir * 0.2, pivot + dir * 0.62, 0.13, tube, 0.155, 12)
+	_sphere(_turret, 0.15, base, pivot)                                                   # breech
+	_torus(_turret, 0.13, 0.19, ring, pivot + dir * 0.58, Vector3(0, 0, el - PI / 2))     # muzzle band
+	_box(_turret, Vector3(0.05, 0.06, 0.2), Mats.glow(_team, 2.4), Vector3(-0.2, 0.2, 0), true)   # team sight
+	_tip = Node3D.new()
+	_tip.position = pivot + dir * 0.72
+	_turret.add_child(_tip)
+	height = maxf(height, _turret.position.y + _tip.position.y)
+	_no_shadows(_turret)
+
+## Procedural siege hull when the kit model is missing (models off).
+func _build_siege_hull() -> void:
+	_body = Node3D.new()
+	_model_root.add_child(_body)
+	var hack := faction == "hackers"
+	var hull := Mats.metal(Color(0.42, 0.28, 0.16), 0.6, 0.5) if hack else Mats.metal(Color(0.45, 0.47, 0.53), 0.4, 0.6)
+	var dark := Mats.metal(Color(0.2, 0.21, 0.25), 0.5, 0.6)
+	var team_glow := Mats.glow(_team, 2.6)
+	_box(_body, Vector3(1.4, 0.3, 0.9), hull, Vector3(0, 0.3, 0))
+	for side in [-1, 1]:
+		_box(_body, Vector3(1.5, 0.22, 0.22), dark, Vector3(0, 0.13, side * 0.46))           # treads
+		_box(_body, Vector3(1.42, 0.04, 0.04), team_glow, Vector3(0, 0.46, side * 0.45), true)
+	height = 0.5
+	footprint = 1.75
+	_team_base(footprint)
+
+## Gyro Drone (Suits, flying): a brass gyro hull with a team-lit band, a red eye and a nose gun,
+## four arms with spinning rotor discs. It hovers at FLY_ALT over its shadow and team ring.
+func _build_drone() -> void:
+	flying = true
+	_body = Node3D.new()
+	_model_root.add_child(_body)
+	_body.position.y = FLY_ALT
+	var brass := Mats.metal(Art.BRASS, 0.35, 0.9)
+	var steel := Mats.metal(Color(0.5, 0.52, 0.6), 0.35, 0.75)
+	var dark := Mats.metal(Color(0.16, 0.17, 0.2), 0.5, 0.6)
+	var hull := _sphere(_body, 0.27, brass, Vector3.ZERO)
+	hull.scale = Vector3(1.3, 0.62, 1.0)
+	_torus(_body, 0.31, 0.36, Mats.glow(_team, 2.4), Vector3.ZERO)                          # team band
+	var dome := _sphere(_body, 0.17, steel, Vector3(0, 0.11, 0))
+	dome.scale = Vector3(1.0, 0.65, 1.0)
+	_sphere(_body, 0.075, Mats.glow(Color(1.0, 0.22, 0.12), 2.8), Vector3(0.34, -0.01, 0), true)   # eye
+	_cyl(_body, 0.025, 0.025, 0.34, dark, Vector3(0.22, -0.14, 0), Vector3(0, 0, PI / 2), 6)        # nose gun
+	var disc := Mats.additive(Color(_team.r, _team.g, _team.b, 0.32))
+	for i in 4:
+		var a := PI * 0.25 + i * PI * 0.5
+		var d := Vector3(cos(a), 0, sin(a))
+		var hub := d * 0.62 + Vector3(0, 0.05, 0)
+		_strut(_body, d * 0.2, hub, 0.03, steel)
+		_cyl(_body, 0.05, 0.055, 0.1, dark, hub, Vector3.ZERO, 8)
+		var rotor := Node3D.new()
+		rotor.position = hub + Vector3(0, 0.07, 0)
+		rotor.rotation.y = i * 0.7
+		_body.add_child(rotor)
+		_cyl(rotor, 0.25, 0.25, 0.01, disc, Vector3.ZERO, Vector3.ZERO, 18, true)
+		_box(rotor, Vector3(0.48, 0.012, 0.05), dark, Vector3.ZERO)
+		_rotors.append(rotor)
+	height = FLY_ALT + 0.35
+	footprint = 1.1
+	_team_base(footprint)
+	if not Look.on("discs"):
+		# ground shadow under the hover (the discs look's unit base already carries one)
+		var pm := PlaneMesh.new()
+		pm.size = Vector2(1.3, 1.3)
+		_mesh(_model_root, pm, Mats.unit_base(Color.BLACK, 0.0, 0.6), Vector3(0, 0.025, 0), Vector3.ZERO, true)
+
+## Hover: bob around FLY_ALT, lean into the flight direction, spin the rotors.
+func _fly(delta: float) -> void:
+	var speed := _prev.distance_to(_cur) * Sim.TICKS_PER_SEC
+	_body.position.y = FLY_ALT + sin(_t * 2.3 + id * 0.7) * 0.07
+	_body.rotation.z = lerpf(_body.rotation.z, -clampf(speed * 0.06, 0.0, 0.3), minf(1.0, delta * 4.0))
+	for i in _rotors.size():
+		(_rotors[i] as Node3D).rotation.y += delta * (38.0 if i % 2 == 0 else -38.0)
+
+# ---- buildings
+func _build_v2_building() -> void:
+	_body = _model_root
+	var s := footprint
+	var discs := Look.on("discs")
+	if type != "sensor":
+		_box(_model_root, Vector3(s * 0.98, 0.16, s * 0.98), Mats.matte(Color(0.3, 0.29, 0.32), 0.85), Vector3(0, 0.08, 0))
+		_trim(0.17, s * 0.98, s * 0.98, Mats.glow(_team, 1.5 if discs else 2.6), 0.045 if discs else 0.06)
+	match type:
+		"depot":
+			_build_depot(s)
+		"turret":
+			_build_turret(s)
+		"lab":
+			_build_lab(s)
+		"sensor":
+			_build_sensor(s)
+	# shadow budget: small parts don't cast
+	var biggest := 0.0
+	var vols := {}
+	for c in _model_root.find_children("*", "MeshInstance3D", true, false):
+		if c.has_meta("glow"):
+			continue
+		var sz: Vector3 = (c as MeshInstance3D).get_aabb().size * (c as Node3D).global_transform.basis.get_scale()
+		vols[c] = sz.x * sz.y * sz.z
+		biggest = maxf(biggest, vols[c])
+	for c in vols:
+		if vols[c] / maxf(biggest, 1e-6) < 0.05:
+			(c as MeshInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+## Relay Shack / Branch Office (drop-off, +10 pop): a tall brass hopper silo with an amber
+## intake ring (brass goes in here) beside a low shack (Hackers, lattice relay mast) or a
+## glass-fronted office (Suits, vault dome), crates of brass by the door.
+func _build_depot(s: float) -> void:
+	var hack := faction == "hackers"
+	var brass := Mats.metal(Art.BRASS, 0.3, 0.9)
+	var brass_d := Mats.metal(Art.BRASS_DARK, 0.4, 0.85)
+	var iron := Mats.metal(Color(0.24, 0.25, 0.29), 0.5, 0.6)
+	var wall := Mats.metal(Color(0.4, 0.29, 0.2), 0.75, 0.35) if hack else Mats.matte(Color(0.42, 0.42, 0.48), 0.45)
+	var roof := Mats.metal(Color(0.2, 0.21, 0.25), 0.6, 0.5)
+	var team_glow := Mats.glow(_team, 2.6)
+	var amber := Mats.glow(Art.AMBER, 2.2)
+	# silo (back right) with bands, hopper cone and intake ring
+	var sp := Vector3(s * 0.2, 0.16, -s * 0.17)
+	var sr := s * 0.2
+	_cyl(_model_root, sr, sr, 1.5, brass_d if hack else iron, sp + Vector3(0, 0.75, 0), Vector3.ZERO, 14)
+	for y in [0.35, 0.85, 1.35]:
+		_cyl(_model_root, sr * 1.06, sr * 1.06, 0.07, brass, sp + Vector3(0, y, 0), Vector3.ZERO, 14)
+	_cyl(_model_root, sr * 1.25, sr * 0.95, 0.45, brass, sp + Vector3(0, 1.72, 0), Vector3.ZERO, 14)   # hopper
+	_torus(_model_root, sr * 1.15, sr * 1.3, amber, sp + Vector3(0, 1.96, 0))                         # intake
+	vents.append(sp + Vector3(0, 2.0, 0))
+	# chute from the silo down to the yard
+	var ch := _box(_model_root, Vector3(0.22, 0.08, 1.0), iron, sp + Vector3(-sr * 0.9, 0.75, sr * 0.9))
+	ch.rotation = Vector3(0.6, -0.8, 0)
+	if hack:
+		# corrugated shack (front left) + lattice relay mast with a lime light
+		_box(_model_root, Vector3(s * 0.48, 0.8, s * 0.42), wall, Vector3(-s * 0.2, 0.56, s * 0.17))
+		var r := _box(_model_root, Vector3(s * 0.52, 0.06, s * 0.48), roof, Vector3(-s * 0.2, 1.0, s * 0.17))
+		r.rotation.x = 0.12
+		_trim(0.97, s * 0.48, s * 0.42, team_glow, 0.04)
+		_box(_model_root, Vector3(0.5, 0.55, 0.04), Mats.emissive(_team, 1.4), Vector3(-s * 0.2, 0.46, s * 0.385), true)   # lit door
+		for cx in [-1, 1]:
+			_strut(_model_root, Vector3(-s * 0.36 + cx * 0.12, 1.0, -s * 0.05), Vector3(-s * 0.36, 2.4, -s * 0.05), 0.025, brass)
+		_box(_model_root, Vector3(0.4, 0.03, 0.03), brass, Vector3(-s * 0.36, 1.7, -s * 0.05))
+		_sphere(_model_root, 0.08, Mats.glow(Art.LIME, 2.6), Vector3(-s * 0.36, 2.45, -s * 0.05), true)
+	else:
+		# glass-fronted office (front left) with a vault dome over the silo
+		_box(_model_root, Vector3(s * 0.5, 1.0, s * 0.42), wall, Vector3(-s * 0.2, 0.66, s * 0.17))
+		_box(_model_root, Vector3(s * 0.46, 0.7, 0.05), Mats.windows(_team), Vector3(-s * 0.2, 0.7, s * 0.385), true)
+		_box(_model_root, Vector3(s * 0.52, 0.08, s * 0.44), brass, Vector3(-s * 0.2, 1.2, s * 0.17))
+		_trim(1.25, s * 0.5, s * 0.42, team_glow, 0.04)
+		var dome := SphereMesh.new()
+		dome.radius = sr
+		dome.height = sr
+		dome.is_hemisphere = true
+		_mesh(_model_root, dome, brass, sp + Vector3(0, 1.95, 0))
+		_sign(Vector3(-s * 0.2, 1.42, s * 0.2), Vector2(1.0, 0.24), amber)
+	# brass crates by the door
+	for i in 3:
+		var cp := Vector3(s * 0.12 + i * 0.32, 0.3, s * 0.36)
+		_box(_model_root, Vector3(0.26, 0.26, 0.26), brass_d, cp)
+		_box(_model_root, Vector3(0.2, 0.03, 0.2), amber, cp + Vector3(0, 0.145, 0), true)
+	height = 2.1
+
+## Spark Coil (Hackers): a copper drum and brass column under three lime coils and a glowing
+## crown, its emitter prong turning to the target. Sentry Post (Suits): a concrete pedestal
+## carrying a steel twin-gun head (Kenney turret_double). Both 2x2, fire like the HQ turret.
+func _build_turret(s: float) -> void:
+	var hack := faction == "hackers"
+	var brass := Mats.metal(Art.BRASS, 0.3, 0.9)
+	var brass_d := Mats.metal(Art.BRASS_DARK, 0.4, 0.85)
+	var iron := Mats.metal(Color(0.24, 0.25, 0.29), 0.5, 0.6)
+	var concrete := Mats.matte(Color(0.34, 0.33, 0.36), 0.85)
+	var team_glow := Mats.glow(_team, 2.6)
+	_turret = Node3D.new()
+	if hack:
+		var copper := Mats.metal(Color(0.6, 0.36, 0.2), 0.45, 0.8)
+		var lime := Mats.glow(Art.LIME, 2.4)
+		_cyl(_model_root, s * 0.3, s * 0.34, 0.36, copper, Vector3(0, 0.34, 0), Vector3.ZERO, 14)
+		_cyl(_model_root, s * 0.31, s * 0.31, 0.05, team_glow, Vector3(0, 0.5, 0), Vector3.ZERO, 14, true)
+		_cyl(_model_root, 0.11, 0.14, 1.1, brass_d, Vector3(0, 1.05, 0), Vector3.ZERO, 10)
+		for c in [[0.95, 0.3], [1.22, 0.26], [1.48, 0.22]]:
+			_torus(_model_root, float(c[1]) - 0.05, float(c[1]), lime, Vector3(0, float(c[0]), 0))
+		for side in [-1, 1]:
+			_cyl(_model_root, 0.05, 0.06, 0.6, iron, Vector3(side * s * 0.33, 0.46, side * s * 0.12), Vector3.ZERO, 6)
+			_sphere(_model_root, 0.06, lime, Vector3(side * s * 0.33, 0.8, side * s * 0.12), true)
+		_turret.position = Vector3(0, 1.72, 0)
+		_model_root.add_child(_turret)
+		_sphere(_turret, 0.19, Mats.glow(Art.LIME, 2.8), Vector3.ZERO, true)
+		_box(_turret, Vector3(0.42, 0.05, 0.05), brass, Vector3(0.24, 0, 0))                # emitter prong
+		_sphere(_turret, 0.05, lime, Vector3(0.46, 0, 0), true)
+		_tip = Node3D.new()
+		_tip.position = Vector3(0.46, 0, 0)
+		_turret.add_child(_tip)
+		height = 2.0
+	else:
+		_cyl(_model_root, s * 0.27, s * 0.33, 0.5, concrete, Vector3(0, 0.41, 0), Vector3.ZERO, 8)
+		_cyl(_model_root, s * 0.28, s * 0.28, 0.05, team_glow, Vector3(0, 0.63, 0), Vector3.ZERO, 8, true)
+		_turret.position = Vector3(0, 0.66, 0)
+		_model_root.add_child(_turret)
+		if _part("model.part.turret_head", _turret, s * 0.62, Vector3.ZERO, -90.0) == null:
+			_box(_turret, Vector3(0.6, 0.3, 0.55), iron, Vector3(0, 0.17, 0))
+			for side in [-1, 1]:
+				_cyl(_turret, 0.05, 0.05, 0.7, brass_d, Vector3(0.5, 0.2, side * 0.13), Vector3(0, 0, PI / 2), 8)
+			_box(_turret, Vector3(0.05, 0.08, 0.4), team_glow, Vector3(-0.31, 0.22, 0), true)
+		_tip = Node3D.new()
+		_tip.position = Vector3(s * 0.36, 0.2, 0)
+		_turret.add_child(_tip)
+		_cyl(_model_root, 0.02, 0.03, 0.5, brass, Vector3(-s * 0.3, 0.9, -s * 0.3))          # aerial
+		_sphere(_model_root, 0.05, Mats.glow(Color(1, 0.15, 0.1), 3.0), Vector3(-s * 0.3, 1.17, -s * 0.3), true)
+		height = 1.35
+
+## Building turret head: turn to the building's target, else scan slowly; a jammed head
+## twitches. Buildings don't rotate, so the yaw is in world space.
+func _aim_turret(delta: float, target_pos: Variant) -> void:
+	if last_known or float(data.get("progress", 1.0)) < 1.0:
+		return
+	if jammed:
+		_turret.rotation.y += sin(_t * 41.0) * delta * 4.0
+	elif target_pos is Vector3:
+		var d: Vector3 = target_pos - global_position
+		if Vector2(d.x, d.z).length() > 0.1:
+			_turret.rotation.y = lerp_angle(_turret.rotation.y, atan2(-d.z, d.x), minf(1.0, delta * 8.0))
+	else:
+		_turret.rotation.y += delta * 0.35
+
+## Back Room / R&D Floor (research): a glass dome lit research-violet (Kenney hangar_roundGlass)
+## under a turning brass orrery, a dish on the corner; the Suits annex has a lit glass front.
+func _build_lab(s: float) -> void:
+	var hack := faction == "hackers"
+	var brass := Mats.metal(Art.BRASS, 0.3, 0.9)
+	var brass_d := Mats.metal(Art.BRASS_DARK, 0.4, 0.85)
+	var violet := Mats.glow(Art.VIOLET, 2.6)
+	var top := 1.1
+	if _part("model.part.lab_dome", _model_root, s * 0.74, Vector3(0, 0.16, 0)) == null:
+		_cyl(_model_root, s * 0.36, s * 0.38, 0.4, brass_d, Vector3(0, 0.36, 0), Vector3.ZERO, 16)
+		var hm := SphereMesh.new()
+		hm.radius = s * 0.34
+		hm.height = s * 0.34
+		hm.is_hemisphere = true
+		hm.radial_segments = 16
+		hm.rings = 6
+		_mesh(_model_root, hm, Mats.emissive(Art.VIOLET, 0.7, Color(0.03, 0.03, 0.06)), Vector3(0, 0.56, 0), Vector3.ZERO, true)
+		top = 0.56 + s * 0.34
+	else:
+		top = Models.bounds(_model_root).end.y
+	# orrery: two brass rings about a violet core, turning (_spin)
+	_cyl(_model_root, 0.03, 0.05, 0.5, brass, Vector3(0, top + 0.2, 0))
+	_spin = Node3D.new()
+	_spin.position = Vector3(0, top + 0.6, 0)
+	_model_root.add_child(_spin)
+	_torus(_spin, 0.36, 0.41, brass, Vector3.ZERO, Vector3(0.5, 0, 0), false)
+	_torus(_spin, 0.26, 0.3, brass_d, Vector3.ZERO, Vector3(-0.6, 0, 0.9), false)
+	_sphere(_spin, 0.12, violet, Vector3.ZERO, true)
+	if _part("model.part.lab_dish", _model_root, s * (0.24 if hack else 0.3), Vector3(s * 0.34, 0.16, -s * 0.32), 200.0) == null:
+		_cyl(_model_root, 0.42, 0.05, 0.16, brass_d, Vector3(s * 0.34, 0.7, -s * 0.32), Vector3(0.7, 0, 0.5))
+	if hack:
+		_stack(Vector3(-s * 0.36, 0.16, -s * 0.3), 0.1, 0.9, brass, Mats.metal(Color(0.24, 0.25, 0.29), 0.5, 0.6))
+		_sign(Vector3(-s * 0.25, 0.5, s * 0.47), Vector2(0.7, 0.24), Mats.glow(Art.LIME, 2.2))
+	else:
+		_box(_model_root, Vector3(s * 0.3, 0.7, s * 0.22), Mats.matte(Color(0.42, 0.42, 0.48), 0.45), Vector3(-s * 0.3, 0.51, s * 0.3))
+		_box(_model_root, Vector3(s * 0.28, 0.45, 0.04), Mats.windows(_team), Vector3(-s * 0.3, 0.55, s * 0.41), true)
+	var l := OmniLight3D.new()
+	l.light_color = Art.VIOLET
+	l.light_energy = 0.8
+	l.omni_range = 4.0
+	l.position = Vector3(0, top + 0.4, 0)
+	_model_root.add_child(l)
+	height = top + 1.0
+
+## Wiretap (Hackers sensor, 1x1, stealthy): a squat dark listening box (Kenney machine_wireless)
+## with a thin aerial and a lime light, and a faint listening ring on the street. Its owner sees
+## it cloaked (see-through, set_cloak); the enemy sees it only when the sim reports it.
+func _build_sensor(s: float) -> void:
+	var dark := Mats.metal(Color(0.12, 0.13, 0.16), 0.6, 0.5)
+	var brass := Mats.metal(Art.BRASS_DARK, 0.4, 0.85)
+	_cyl(_model_root, s * 0.36, s * 0.4, 0.06, dark, Vector3(0, 0.03, 0), Vector3.ZERO, 10)
+	if _part("model.part.sensor", _model_root, s * 0.62, Vector3(0, 0.06, 0)) == null:
+		_box(_model_root, Vector3(0.42, 0.28, 0.32), dark, Vector3(0, 0.2, 0))
+		_cyl(_model_root, 0.16, 0.03, 0.08, brass, Vector3(0.05, 0.42, 0), Vector3(0.6, 0, 0.3))
+	_cyl(_model_root, 0.012, 0.02, 0.8, brass, Vector3(-0.14, 0.6, -0.1), Vector3.ZERO, 5)
+	_orb = _sphere(_model_root, 0.045, Mats.glow(Art.LIME, 2.8), Vector3(-0.14, 1.02, -0.1), true)
+	var pm := PlaneMesh.new()
+	pm.size = Vector2(1.6, 1.6)
+	_ping = _mesh(_model_root, pm, ring_material(Art.LIME, 0.5, 0.05), Vector3(0, 0.035, 0), Vector3.ZERO, true)
+	height = 1.05
+
+## Shared static ground-ring material (ground_ring.gdshader): ring colour + alpha, width.
+static func ring_material(c: Color, a: float, width: float) -> ShaderMaterial:
+	var key := "ring%s%.2f%.3f" % [c.to_html(), a, width]
+	if not Mats._cache.has(key):
+		var m := ShaderMaterial.new()
+		m.shader = GROUND_RING
+		m.set_shader_parameter("base", Color(c.r, c.g, c.b, a))
+		m.set_shader_parameter("width", width)
+		Mats._cache[key] = m
+	return Mats._cache[key]
+
+## Own / spectated sensor: drawn see-through, so its owner knows it is hidden.
+func set_cloak(on: bool) -> void:
+	if on == cloaked:
+		return
+	cloaked = on
+	for gi in _model_root.find_children("*", "GeometryInstance3D", true, false):
+		if gi != _ping:
+			(gi as GeometryInstance3D).transparency = 0.55 if on else 0.0
+
+## Jam: the neon stutters while `jammed`; the steady state comes back when it ends.
+func _jam_flicker() -> void:
+	if not jammed:
+		_jam_shown = false
+		_apply_glow()
+		return
+	if _glow_nodes.is_empty():
+		for c in _model_root.find_children("*", "MeshInstance3D", true, false):
+			if c.has_meta("glow"):
+				_glow_nodes.append(c)
+	_jam_shown = true
+	_jam_t -= get_process_delta_time()
+	if _jam_t > 0.0:
+		return
+	_jam_t = randf_range(0.04, 0.16)
+	var on := _lit and not last_known and randf() < 0.45
+	for g in _glow_nodes:
+		(g as MeshInstance3D).visible = on
+	for gs in _glow_surfs:
+		(gs[0] as MeshInstance3D).set_surface_override_material(gs[1], gs[2] if on else _dim_glow())
+
+## Sensor light blink and listening ring (cheap: one scale + one transparency per frame).
+func _sensor_tick() -> void:
+	var k := fmod(_t * 0.5 + id * 0.13, 1.0)
+	_ping.scale = Vector3.ONE * (0.35 + k * 0.9)
+	_ping.transparency = k
+	if _orb:
+		_orb.visible = fmod(_t + id * 0.3, 1.6) < 0.2 and not last_known
+
+# ---- masts
+## Neon Mast (spec-v2 §6; neutral, public): an iron lattice pylon whose neon crown burns in the
+## owner's team colour (pale violet-white while unowned), over a ring on the street at the
+## capture radius whose arc fills with the capture progress in the capturer's colour.
+func _build_mast() -> void:
+	_body = _model_root
+	height = 3.4
+	footprint = 1.0
+	var col := mast_color()
+	var iron := Mats.metal(Color(0.2, 0.21, 0.25), 0.5, 0.7)
+	var brass := Mats.metal(Art.BRASS, 0.35, 0.9)
+	var neon := Mats.glow(col, 2.6)
+	_box(_model_root, Vector3(0.95, 0.12, 0.95), Mats.matte(Color(0.3, 0.29, 0.32), 0.85), Vector3(0, 0.06, 0))
+	var top := 2.9
+	var corners := [Vector2(-1, -1), Vector2(1, -1), Vector2(1, 1), Vector2(-1, 1)]
+	var legs: Array = []
+	for c in corners:
+		legs.append(_strut(_model_root, Vector3(c.x * 0.4, 0.1, c.y * 0.4), Vector3(c.x * 0.1, top, c.y * 0.1), 0.045, iron, 0.03))
+	for y in [0.9, 1.75]:
+		var hw := lerpf(0.4, 0.1, (y - 0.1) / (top - 0.1))
+		for i in 4:
+			var a: Vector2 = corners[i] * hw
+			var b: Vector2 = corners[(i + 1) % 4] * hw
+			_strut(_model_root, Vector3(a.x, y, a.y), Vector3(b.x, y, b.y), 0.022, iron)
+	var hw9 := lerpf(0.4, 0.1, 0.8 / (top - 0.1))
+	for i in 4:
+		var a: Vector2 = corners[i] * 0.4
+		var b: Vector2 = corners[(i + 1) % 4] * hw9
+		_strut(_model_root, Vector3(a.x, 0.1, a.y), Vector3(b.x, 0.9, b.y), 0.018, iron)
+	# crown: insulator, neon halos, spire and the light
+	_cyl(_model_root, 0.16, 0.12, 0.12, brass, Vector3(0, top + 0.02, 0), Vector3.ZERO, 10)
+	_torus(_model_root, 0.36, 0.42, neon, Vector3(0, top - 0.3, 0))
+	_torus(_model_root, 0.22, 0.26, neon, Vector3(0, top + 0.12, 0))
+	_cyl(_model_root, 0.015, 0.035, 0.5, brass, Vector3(0, top + 0.3, 0), Vector3.ZERO, 6)
+	_orb = _sphere(_model_root, 0.17, Mats.glow(col, 3.0), Vector3(0, top + 0.62, 0), true)
+	_box(_model_root, Vector3(0.03, 1.4, 0.03), neon, Vector3(0.24, 1.0, 0.27), true)        # neon strip up a face
+	# only the four legs cast the moon shadow
+	_no_shadows(_model_root)
+	for leg in legs:
+		(leg as MeshInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	var r := float(GameData.mast_rules().get("capture_radius", 3000)) / 1000.0
+	var pm := PlaneMesh.new()
+	pm.size = Vector2(r * 2.0, r * 2.0)
+	_cap_mat = ShaderMaterial.new()
+	_cap_mat.shader = GROUND_RING
+	_cap_mat.set_shader_parameter("base", Color(col.r, col.g, col.b, 0.4))
+	_cap_mat.set_shader_parameter("width", 0.035)
+	_cap_mat.set_shader_parameter("fill", 0.08)
+	_cap_mat.set_shader_parameter("dashes", 32.0 if owner_id < 0 else 0.0)
+	_mesh(_model_root, pm, _cap_mat, Vector3(0, 0.04, 0), Vector3.ZERO, true)
+
+func mast_color() -> Color:
+	return Art.team_color(owner_id) if owner_id >= 0 else MAST_NEUTRAL
+
+## Capture progress 0..1 (see mast_fraction).
+func mast_progress() -> float:
+	return mast_fraction(data.get("progress", 0.0))
+
+## A mast `progress` value as 0..1: view() may give a fraction, observe's percent or raw ticks
+## of rules.mast.capture_ticks; all three read the same here.
+static func mast_fraction(v: Variant) -> float:
+	var p := float(v) if (v is int or v is float) else 0.0
+	if p <= 1.0:
+		return maxf(p, 0.0)
+	if p <= 100.0:
+		return p / 100.0
+	return clampf(p / float(GameData.mast_rules().get("capture_ticks", 300)), 0.0, 1.0)
+
+## Player whose capture is under way (-1 none / unknown): the view's `capturer` / `capturing`
+## when it has one, else the side that doesn't own the mast.
+func mast_capturer() -> int:
+	for k in ["capturer", "capturing"]:
+		var v: Variant = data.get(k)
+		if v is int or v is float:
+			return int(v)
+	if mast_progress() > 0.0 and owner_id >= 0:
+		return 1 - owner_id
+	return -1
+
+func _update_mast() -> void:
+	if _cap_mat == null:
+		return
+	var who := mast_capturer()
+	var c := Art.team_color(who) if who >= 0 else Color(1, 1, 1)
+	_cap_mat.set_shader_parameter("progress", mast_progress())
+	_cap_mat.set_shader_parameter("arc", Color(c.r, c.g, c.b, 0.95))
+
+func _mast_pulse() -> void:
+	if _orb:
+		var busy := mast_progress() > 0.0
+		_orb.scale = Vector3.ONE * (1.0 + (0.22 if busy else 0.1) * sin(_t * (7.0 if busy else 2.0)))
