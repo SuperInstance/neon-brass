@@ -149,6 +149,27 @@ def solve_nash(names: list[str], m, min_games: int, iters: int = 20000, eta: flo
     return {nm: avg[i] for i, nm in enumerate(names)}, gap
 
 
+def counter_pick_value(m, strategies: list[str], nash: dict, min_games: int) -> dict | None:
+    """Value of knowing the opponent's strategy, from the win matrix alone (independent of how well any bot
+    adapts): the opponent draws a strategy from the equilibrium mix, and a player who knows it picks the strategy
+    with the highest observed rate against it. Returns that expected rate minus 0.5 (the equilibrium value) over
+    the opponents with at least one counter of >= min_games. The max over noisy cells biases it upward a little."""
+    num = den = 0.0
+    picks = {}
+    for i in strategies:
+        q = nash.get(i, 0.0)
+        best = max(((j, rate(m, j, i, min_games)) for j in strategies if j != i), key=lambda c: c[1] or -1.0,
+                   default=(None, None))
+        if q <= 0.0 or best[1] is None:
+            continue
+        num += q * best[1]
+        den += q
+        picks[i] = [best[0], round(best[1], 3)]
+    if den <= 0.0:
+        return None
+    return {"value": round(num / den - 0.5, 3), "covered_weight": round(den, 3), "picks": picks}
+
+
 def _score(g: dict, seat: int) -> float:
     return 1.0 if g["winner"] == seat else 0.0 if g["winner"] == 1 - seat else 0.5
 
@@ -263,6 +284,7 @@ def report(games: list[dict], min_games: int = 20, support_min: float = 0.05, co
         "nash_gap_with_anchors": round(gap_a, 4),
         "best_vs_field": {"group": top[0]["group"], "rate": top[0]["vs_field"]} if top else None,
         "uncountered": [r["group"] for r in top[:10] if (r["counter_rate"] or 0) < counter_min],
+        "counter_pick": counter_pick_value(m, strategies, nash_s, min_games),
         "groups": rows,
         "matrix": {f"{a}|{b}": [round(s, 1), int(n)] for (a, b), (s, n) in sorted(m.items())},
     }
@@ -276,6 +298,10 @@ def print_report(r: dict, matrix: bool, m=None, min_games: int = 20) -> None:
     print(f"default scripts' share of the equilibrium when they join: {r['anchor_share_with_anchors']}  "
           f"(gap {r['nash_gap_with_anchors']})")
     print(f"best vs field: {r['best_vs_field']}   no counter >= 60% among the top 10: {r['uncountered']}")
+    cp = r.get("counter_pick")
+    if cp:
+        print(f"counter-pick value (knowing the opponent's equilibrium draw and picking its best counter): "
+              f"{100 * cp['value']:+.1f} points over 50% (opponent weight covered {cp['covered_weight']:.0%})")
     print(f"\n{'group':10} {'games':>6} {'vs field':>8} {'nash':>6} {'+anchors':>8}  best counter")
     for g in sorted(r["groups"], key=lambda g: -(g["vs_field"] or 0)):
         c = f"{g['best_counter']} {g['counter_rate']:.0%}" if g["best_counter"] else "-"

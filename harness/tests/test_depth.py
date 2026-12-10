@@ -32,6 +32,15 @@ class DepthReportTest(unittest.TestCase):
         self.assertEqual(r["best_vs_field"]["group"], "rush")
         self.assertIn("rush", r["uncountered"])
 
+    def test_counter_pick_value(self):
+        # rock-paper-scissors at 75%: knowing the opponent's draw and countering wins 75%, +25 points over even
+        r = dr.report(games([("rush", "boom", 30, 10), ("boom", "turtle", 30, 10), ("turtle", "rush", 30, 10)]))
+        self.assertAlmostEqual(r["counter_pick"]["value"], 0.25, places=2)
+        self.assertEqual(r["counter_pick"]["picks"]["boom"], ["rush", 0.75])
+        # a dominant strategy has no counter: the equilibrium is pure rush and its best counter wins 25%
+        r = dr.report(games([("rush", "boom", 30, 10), ("rush", "turtle", 30, 10), ("boom", "turtle", 20, 20)]))
+        self.assertAlmostEqual(r["counter_pick"]["value"], -0.25, places=2)
+
     def test_anchor_share(self):
         g = games([("rush", "boom", 20, 20), ("hard", "rush", 36, 4), ("hard", "boom", 38, 2)])
         r = dr.report(g, min_games=20)

@@ -204,6 +204,7 @@ A match config's `"ruleset"` picks the rules (docs/spec-v2.md §1). A missing ke
   - `minutes_by_map`;
   - `voi.adaptive`: the adaptive group's mean win rate against the fixed archetypes, each weighing the same, minus the best fixed archetype's mean against the other fixed archetypes. Anchors are out of both, so the VOI schedule cannot tilt it. docs/depth.md target: ≥ +10 points.
   - `voi.omniscient`: the twin's mean score omniscient minus fogged over paired games, overall, fixed vs adaptive, and per group. Target: ≥ 10 points.
+- `counter_pick` (both rulesets): for each strategy in the equilibrium mix, the best observed counter's rate against it, weighted by the mix, minus 0.5. It reads only the win matrix, so it measures whether knowing the opponent's plan pays even when no bot adapts well. docs/depth.md target: ≥ +10 points.
 - Every other metric uses fogged games only.
 
 A full v2 league with value of information (paced variants' rows become SFT data; at most 3 parallel Godot processes on a shared machine):

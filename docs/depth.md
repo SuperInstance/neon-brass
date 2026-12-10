@@ -120,11 +120,12 @@ Expected effect: boom and turtle archetypes enter the equilibrium, while a rush 
 | Top-10 strategies without a counter that wins ≥ 60 % (`uncountered`) | hard, normal | none |
 | **Value of information:** an adaptive bot (scouts, then picks the counter-archetype) minus the best fixed archetype | not measured; expected ≈ 0 | ≥ +10 points |
 | The same bot with fog versus omniscient | not measured | ≥ 10 points apart |
+| **Counter-pick value** (`counter_pick`): knowing which strategy the opponent drew from the equilibrium mix and picking its best observed counter, minus 50 % | not measured | ≥ +10 points |
 | Median game length | 6.7 min | 10–15 min |
 | Suits share of wins at normal | 54.6 % | 45–55 % |
 | Rules prompt | ≈ 1,040 tokens | ≤ 2,500 |
 
-The adaptive-bot test is the one that matters most. If a script that reads the opponent and switches plans cannot beat fixed scripts, the game still does not reward responding to information, and no model can learn to. The two "not measured" rows need that bot, plus an omniscient flag for the scripted bot. Phase A builds both, so v1 gets measured on them too.
+The counter-pick value is the bot-independent version: it reads only the win matrix, so it says whether the game rewards knowing the opponent's plan even when no scripted bot reacts well. It collapses toward zero or below when an uncountered strategy holds equilibrium weight. The adaptive-bot test is the one that matters most. If a script that reads the opponent and switches plans cannot beat fixed scripts, the game still does not reward responding to information, and no model can learn to. The two "not measured" rows need that bot, plus an omniscient flag for the scripted bot. Phase A builds both, so v1 gets measured on them too.
 
 ## 6. Work plan
 
