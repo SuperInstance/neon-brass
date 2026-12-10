@@ -6,8 +6,10 @@ extends SceneTree
 ##   godot --headless --path game -s res://ui/dev/audio_audit.gd
 ## Prints one JSON line {"audio_audit": "pass"|"fail", ...}; exit 1 on a missing/unloadable id.
 
-const EVENTS := ["shot", "hit", "death", "build_start", "build_done", "train_done", "gather", "deposit", "ability", "hq_destroyed", "alert"]
-const UNIT_TYPES := ["worker", "infantry", "tank", "hq", "barracks", "factory"]
+const EVENTS := ["shot", "hit", "death", "build_start", "build_done", "train_done", "gather", "deposit", "ability", "hq_destroyed", "alert",
+	"jam", "sweep", "mast_capture", "mast_victory", "research_done"]   # last row: ruleset v2
+const UNIT_TYPES := ["worker", "infantry", "tank", "hq", "barracks", "factory",
+	"antiarmor", "siege", "drone", "depot", "turret", "lab", "sensor"]   # last row: ruleset v2
 const PLAYLISTS := ["menu", "battle", "spectate", "victory", "defeat"]
 const AMBIENCE := ["city"]   # game_screen + main_menu (rain / neon_buzz beds removed, #33)
 

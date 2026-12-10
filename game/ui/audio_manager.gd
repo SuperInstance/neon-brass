@@ -195,7 +195,7 @@ static func on_events(events: Array, listener: Vector2, factions: Array = [], he
 			continue
 		var t := str(ev.get("type", ""))
 		var d := listener.distance_to(Vector2(float(ev.get("x", 0)), float(ev.get("y", 0))))
-		if d > hear_radius and t != "hq_destroyed" and t != "alert":
+		if d > hear_radius and t != "hq_destroyed" and t != "alert" and not t in MAP_WIDE_V2:
 			continue
 		if (t == "gather" or t == "deposit") and d > hear_radius * 0.4:
 			continue   # constant economy loop; only audible close to the camera
@@ -204,9 +204,15 @@ static func on_events(events: Array, listener: Vector2, factions: Array = [], he
 			vol -= 8.0
 		elif t == "shot":
 			vol -= 4.0   # the most frequent sound; keep it under deaths and voices
+		if t in MAP_WIDE_V2:
+			vol = -4.0   # public map events: heard everywhere, not by distance
 		_inst._play_sfx(id, vol, 0.1)
-		if t == "hq_destroyed" or (id == "sfx.explosion_big" and d < hear_radius * 0.5):
-			duck(9.0 if t == "hq_destroyed" else 5.0, 2.5 if t == "hq_destroyed" else 0.8)
+		var ends := t == "hq_destroyed" or t == "mast_victory"
+		if ends or (id == "sfx.explosion_big" and d < hear_radius * 0.5):
+			duck(9.0 if ends else 5.0, 2.5 if ends else 0.8)
+
+## Ruleset v2 events heard at any distance (mast state is public, spec-v2 §6).
+const MAP_WIDE_V2 := ["mast_capture", "mast_victory"]
 
 static func event_sfx(ev: Dictionary, factions: Array) -> String:
 	var t := str(ev.get("type", ""))
@@ -218,13 +224,20 @@ static func event_sfx(ev: Dictionary, factions: Array) -> String:
 			match ut:
 				"tank": return "sfx.emp" if fac == "hackers" else "sfx.cannon"
 				"worker": return ""
+				"siege": return "sfx.cannon_heavy"   # v2 types below; v1 never fires them
+				"antiarmor": return "sfx.bang"
 				_: return "sfx.laser" if fac == "hackers" else "sfx.gunfire"
 		# sfx.cannon_hit has 3-5 s tails that pile up in the pool; hit_heavy is ~0.4 s
-		"hit": return "sfx.hit_heavy" if ut == "tank" else "sfx.hit_metal"
+		"hit": return "sfx.hit_heavy" if ut in ["tank", "siege", "antiarmor"] else "sfx.hit_metal"
 		"death":
-			if ut in ["hq", "barracks", "factory", "tank"]:
+			if ut in ["hq", "barracks", "factory", "tank", "depot", "lab", "turret", "siege"]:
 				return "sfx.explosion_big"
 			return "sfx.explosion"
+		# ruleset v2 (research_done has no world sound: GameScreen toasts it for its owner)
+		"jam": return "sfx.emp"
+		"sweep": return "sfx.alert"
+		"mast_capture": return "sfx.steam_whistle"
+		"mast_victory": return "sfx.alarm"
 		"build_start": return "sfx.construction"
 		"build_done": return "sfx.build_done"
 		"train_done": return "sfx.train_done"
