@@ -86,6 +86,9 @@ var _harass_refill := 0
 var _last_harass_order := -100000
 var _eco_done := false
 var _target_kind := "hq"
+## Ruleset v2 (docs/spec-v2.md §10): observations with "ruleset": "v2" go to scripted_bot_v2.gd, created on
+## the first one with this controller's config. Loaded at run time (not preloaded) so v1 never parses it.
+var _v2: RefCounted = null
 
 
 func _init(p_player: int = 0, p_config: Dictionary = {}, p_faction: String = "") -> void:
@@ -269,6 +272,12 @@ func _train(cmds: Array, b: Dictionary, unit_t: String, brass: int, tick: int) -
 # ---------------------------------------------------------------------------
 
 func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:
+	if String(obs.get("ruleset", "")) == "v2":
+		if _v2 == null:
+			_v2 = load("res://ai/scripted_bot_v2.gd").new(player, config, faction)
+		var d2: Dictionary = _v2.decide(obs, ctx)
+		decision_made.emit(player, d2)
+		return d2
 	if faction == "":
 		faction = String(obs.get("faction", "hackers"))
 	if not _faction_tuned:

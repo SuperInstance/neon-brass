@@ -1,0 +1,484 @@
+extends RefCounted
+## Scripted bot, ruleset v2 (game/ai/scripted_bot_v2.gd, docs/spec-v2.md §10): config layering, delegation from
+## ScriptedBot, command validity against the v2 schema and the fog, determinism, and each mechanic on a small
+## hand-built observation of district_two (player 0, hq at 10,10). Strength is measured with real matches, not here.
+
+const Bot = preload("res://ai/scripted_bot.gd")
+const BotV2 = preload("res://ai/scripted_bot_v2.gd")
+const Tools = preload("res://ai/tools.gd")
+const Rules = preload("res://ai/game_rules.gd")
+const Prompt = preload("res://ai/prompt.gd")
+const Fixtures = preload("res://ai/dev/fixtures.gd")
+
+const CTX := {"tick": 0, "last_cost": {"ms": 0, "ticks": 0}, "time_mode": "fixed"}
+
+
+static func known_ids(obs: Dictionary) -> Dictionary:
+	var ids := {}
+	var own: Dictionary = obs.own
+	if own.hq != null:
+		ids[int(own.hq.id)] = "own"
+	for b in own.buildings:
+		ids[int(b.id)] = "own"
+	for u in own.units:
+		if u.has("ids"):
+			for id in u.ids:
+				ids[int(id)] = "own"
+		else:
+			ids[int(u.id)] = "own"
+	for e in obs.get("visible_enemies", []):
+		ids[int(e.id)] = "enemy"
+	for r in obs.get("visible_resources", []):
+		ids[int(r.id)] = "res"
+	return ids
+
+
+## Every command is valid v2 (and already normalised), references only own or visible ids, orders each unit at
+## most once, and the decision ends with a wait inside the 12-command limit.
+static func check_commands(t, obs: Dictionary, d: Dictionary, label: String) -> void:
+	var ids := known_ids(obs)
+	var mw := int(obs.map.w)
+	var mh := int(obs.map.h)
+	t.check(d.commands.size() <= Tools.MAX_COMMANDS, label + ": at most 12 commands including the wait")
+	t.check(not d.commands.is_empty() and d.commands.back().tool == "wait", label + ": ends with wait")
+	var ordered := {}
+	for c in d.commands:
+		var v := Tools.validate(c, mw, mh, "v2")
+		t.check(v.ok and v.cmd == c, label + ": valid normalised v2 command: " + str(c))
+		var us: Array = c.get("units", [])
+		if c.has("unit") and typeof(c.unit) == TYPE_INT:
+			us = us + [c.unit]
+		for id in us:
+			t.check(ids.get(int(id), "") == "own", label + ": unit %d is own" % id)
+			t.check(not ordered.has(int(id)), label + ": unit %d ordered once" % id)
+			ordered[int(id)] = true
+		if c.has("building"):
+			if typeof(c.building) == TYPE_INT:
+				t.check(ids.get(int(c.building), "") == "own", label + ": building %d is own" % c.building)
+		if c.has("target"):
+			t.check(ids.get(int(c.target), "") == "enemy", label + ": target %d is a visible enemy" % c.target)
+		if c.has("node"):
+			t.check(ids.get(int(c.node), "") == "res", label + ": node %d is visible" % c.node)
+	t.check(d.thinking != "", label + ": has thinking text")
+	t.eq(d.latency_ms, 0, label + ": scripted latency 0")
+
+
+static func tools_of(d: Dictionary, tool_name: String) -> Array:
+	return d.commands.filter(func(c): return c.tool == tool_name)
+
+
+static func node(id: int, x: float, y: float, amount: int = 1000) -> Dictionary:
+	return {"id": id, "type": "brass_node", "x": x, "y": y, "amount": amount}
+
+
+static func unit(id: int, type: String, x: float, y: float, extra: Dictionary = {}) -> Dictionary:
+	var u := {"id": id, "type": type, "x": x, "y": y, "hp": 50, "max_hp": 50, "state": "idle", "orders": "idle"}
+	u.merge(extra, true)
+	return u
+
+
+static func bld(id: int, type: String, x: float, y: float, done: bool = true, extra: Dictionary = {}) -> Dictionary:
+	var b := {"id": id, "type": type, "x": x, "y": y, "hp": 400, "max_hp": 400, "done": done, "queue": []}
+	b.merge(extra, true)
+	return b
+
+
+## A small v2 observation on district_two for player 0 (home nodes and sites as in the map file).
+static func obs_v2(faction: String = "hackers", tick: int = 0) -> Dictionary:
+	var nodes := [node(11, 3.5, 11.5), node(13, 3.5, 7.5), node(15, 5.5, 5.5), node(17, 7.5, 3.5), node(19, 11.5, 3.5)]
+	var workers := []
+	for i in 4:
+		workers.append(unit(100 + i, "worker", 10.0 + i, 13.0, {"hp": 40, "max_hp": 40, "carrying": 0}))
+	return {
+		"ruleset": "v2", "tick": tick, "you": 0, "faction": faction,
+		"map": {"name": "district_two", "w": 72, "h": 72, "your_start": [10, 10], "enemy_start": [62, 62]},
+		"resources": {"brass": 500, "pop": 4, "pop_cap": 15, "pop_max": 60},
+		"tech": {"done": [], "researching": [], "doctrine": null},
+		"own": {"hq": {"id": 1, "x": 10.0, "y": 10.0, "tile": [8, 8], "hp": 2000, "max_hp": 2000, "queue": []},
+			"buildings": [], "units": workers},
+		"visible_enemies": [], "visible_resources": nodes, "known_enemy_buildings": [],
+		"masts": [{"id": 3, "x": 27.0, "y": 44.0, "owner": "none", "progress": 0, "capturing": null, "contested": false},
+			{"id": 4, "x": 44.0, "y": 27.0, "owner": "none", "progress": 0, "capturing": null, "contested": false},
+			{"id": 5, "x": 56.0, "y": 15.0, "owner": "none", "progress": 0, "capturing": null, "contested": false},
+			{"id": 6, "x": 15.0, "y": 56.0, "owner": "none", "progress": 0, "capturing": null, "contested": false}],
+		"mast_hold": {"you": 0, "enemy": 0, "need": 3600, "majority": 3},
+		"bases": [{"id": 1, "type": "hq", "x": 10.0, "y": 10.0, "nodes": 5, "brass_left": 5000, "miners": 0, "waiting": 0}],
+		"summary": {"own_army_supply": 0, "idle_workers": [100, 101, 102, 103], "idle_buildings": [1], "threats_near_hq": 0, "waiting_workers": 0},
+		"available": {"train": {"1": ["worker"]}, "build": ["barracks", "depot", "sensor"] if faction == "hackers" else ["barracks", "depot"],
+			"build_spots": {"3x3": [[13, 5], [5, 13], [14, 14]], "2x2": [[14, 9], [9, 14], [15, 15]]},
+			"research": {}, "expansions": [{"x": 8, "y": 14, "kind": "home", "nodes": 2, "brass_left": 2000, "taken": "you"}]},
+		"events": [],
+	}
+
+
+## Mid game on the same map: barracks, factory, lab, a depot, workers mining, an army at staging.
+static func obs_mid(faction: String = "hackers", tick: int = 6000) -> Dictionary:
+	var o := obs_v2(faction, tick)
+	o.resources = {"brass": 900, "pop": 30, "pop_cap": 25, "pop_max": 60}
+	o.resources.pop_cap = 35
+	o.own.buildings = [bld(40, "barracks", 14.5, 14.5, true, {"tile": [13, 13]}), bld(44, "factory", 16.5, 9.5, true, {"tile": [15, 8]}),
+		bld(48, "lab", 6.5, 15.5, true, {"tile": [5, 14]}), bld(52, "depot", 9.5, 15.5, true, {"tile": [8, 14]})]
+	var units: Array = []
+	var nids := [11, 13, 15, 17, 19]
+	for i in 10:
+		units.append(unit(100 + i, "worker", 6.0 + i * 0.5, 7.0, {"hp": 40, "max_hp": 40, "state": "gathering", "orders": "gather",
+			"target": nids[i % 5], "carrying": 0}))
+	var types := ["infantry", "infantry", "infantry", "antiarmor", "tank", "infantry", "infantry", "siege"]
+	for i in types.size():
+		var ex := {}
+		if types[i] == "infantry" and faction == "hackers":
+			ex = {"ability": "hijack", "ability_ready_in": 0}
+		units.append(unit(200 + i, types[i], 20.0 + (i % 3), 20.0 + i / 3, ex))
+	o.own.units = units
+	o.summary.idle_workers = []
+	o.bases = [{"id": 1, "type": "hq", "x": 10.0, "y": 10.0, "nodes": 5, "brass_left": 4500, "miners": 5, "waiting": 5}]
+	o.available.train = {"1": ["worker"], "40": ["infantry", "antiarmor"], "44": ["tank", "siege"]}
+	o.available.build = ["barracks", "factory", "depot", "turret", "lab"] + (["sensor"] if faction == "hackers" else [])
+	o.available.research = {"48": ["weapons", "armor", "logistics", "mobility"] + (["swarm", "overclock"] if faction == "hackers" else ["fortress", "drone_wing"])}
+	o.available.expansions = [{"x": 26, "y": 7, "kind": "natural", "nodes": 4, "brass_left": 6000, "taken": null}]
+	o.visible_resources = o.visible_resources + [node(21, 22.5, 6.5, 1500), node(23, 24.5, 4.5, 1500), node(25, 27.5, 3.5, 1500), node(27, 31.5, 4.5, 1500)]
+	return o
+
+
+static func first(d: Dictionary, pred: Callable) -> Dictionary:
+	for c in d.commands:
+		if pred.call(c):
+			return c
+	return {}
+
+
+func run(t) -> bool:
+	# --- config layering ------------------------------------------------------------------------------------------
+	var p := BotV2.config_for("hard", {"preset": "turtle", "tune": {"turrets": 5}})
+	t.eq(int(p.turrets), 5, "tune overrides the preset")
+	t.eq(String(p.doctrine), "fortress", "preset overlays the level")
+	t.eq(int(p.scout_at), 1200, "level value kept where the preset is silent")
+	t.eq(String(p._preset), "turtle", "preset name carried")
+	t.eq(String(BotV2.config_for("normal", {"tune": {"preset": "rush"}})._preset), "rush", "preset inside tune")
+	t.eq(String(BotV2.config_for("normal", {"preset": "bogus"})._preset), "", "unknown preset ignored")
+	for k in BotV2.DEFAULTS:
+		for lvl in BotV2.LEVELS:
+			t.check(BotV2.config_for(lvl, {}).has(k), "%s has knob %s" % [lvl, k])
+	for pr in BotV2.PRESETS:
+		for k in BotV2.PRESETS[pr]:
+			t.check(BotV2.DEFAULTS.has(k), "preset %s knob %s is a known knob" % [pr, k])
+	for lvl in BotV2.LEVELS:
+		for k in BotV2.LEVELS[lvl]:
+			if k == "hackers" or k == "suits":
+				for fk in BotV2.LEVELS[lvl][k]:
+					t.check(BotV2.DEFAULTS.has(fk), "level %s %s knob %s is a known knob" % [lvl, k, fk])
+				continue
+			t.check(BotV2.DEFAULTS.has(k), "level %s knob %s is a known knob" % [lvl, k])
+	# per-faction overrides: each layer's override applies right after that layer, so a later layer wins
+	t.eq(int(BotV2.config_for("hard", {}, "hackers").scout_at), 2400, "hard Hackers scout later (level override)")
+	t.eq(int(BotV2.config_for("hard", {}, "suits").scout_at), 1200, "hard Suits keep the level value")
+	t.eq(int(BotV2.config_for("hard", {"tune": {"scout_at": 600}}, "hackers").scout_at), 600, "tune beats a level faction override")
+	var pf := BotV2.config_for("hard", {"tune": {"hackers": {"workers": 14}}}, "hackers")
+	t.eq(int(pf.workers), 14, "tune faction override applies")
+	t.eq(int(pf.scout_at), 2400, "tune faction override merges with the level's instead of replacing it")
+	t.check(not pf.has("hackers") and not pf.has("suits"), "faction keys resolved when the faction is known")
+	var pu := BotV2.config_for("hard", {"tune": {"hackers": {"workers": 14}}})
+	t.eq(int(pu.hackers.scout_at), 2400, "faction unknown: overrides of all layers kept together")
+	t.eq(int(pu.hackers.workers), 14, "faction unknown: tune override kept")
+	var blate = BotV2.new(0, {"level": "hard"})
+	await blate.decide(obs_v2("hackers", 0), CTX)
+	t.eq(int(blate.P.scout_at), 2400, "a bot that learns its faction from the observation applies the override")
+	var blate_s = BotV2.new(0, {"level": "hard"})
+	await blate_s.decide(obs_v2("suits", 0), CTX)
+	t.eq(int(blate_s.P.scout_at), 1200, "... and only for its own faction")
+	t.eq(BotV2.new(0, {"level": "hard", "preset": "boom"}).describe(), "scripted:hard:boom", "describe names level and preset")
+	t.eq(BotV2.new(0, {"level": "bogus"}).level, "normal", "unknown level -> normal")
+
+	# --- doctrine resolution ---------------------------------------------------------------------------------------
+	var cases := [["hackers", "fortress", "overclock"], ["hackers", "drone_wing", "swarm"], ["suits", "swarm", "drone_wing"],
+		["suits", "overclock", "fortress"], ["suits", "fortress", "fortress"], ["hackers", "none", ""], ["hackers", "swarm", "swarm"]]
+	for c in cases:
+		var b = BotV2.new(0, {"level": "normal", "tune": {"doctrine": c[1]}}, c[0])
+		await b.decide(obs_v2(c[0]), CTX)
+		t.eq(b._doctrine, c[2], "%s asked for %s -> %s" % c)
+
+	# --- delegation from ScriptedBot -----------------------------------------------------------------------------
+	var o0 := obs_v2()
+	var wrapper = Bot.new(0, {"type": "scripted", "level": "hard"}, "hackers")
+	var got := []
+	wrapper.decision_made.connect(func(pl, dd): got.append(dd))
+	var dw: Dictionary = await wrapper.decide(o0, CTX)
+	t.check(wrapper._v2 != null, "v2 observation creates the v2 bot")
+	t.eq(String(dw.prompt_meta.get("ruleset", "")), "v2", "v2 decision prompt_meta")
+	t.eq(got.size(), 1, "wrapper emits decision_made once")
+	var dd2: Dictionary = await BotV2.new(0, {"type": "scripted", "level": "hard"}, "hackers").decide(obs_v2(), CTX)
+	t.eq(JSON.stringify(dw.commands), JSON.stringify(dd2.commands), "wrapper decision == direct v2 bot decision")
+	var v1obs: Dictionary = Fixtures.load_fixture("early_game")
+	var w1 = Bot.new(0, {"type": "scripted", "level": "hard"}, "hackers")
+	await w1.decide(v1obs, CTX)
+	t.check(w1._v2 == null, "v1 observation never creates the v2 bot")
+
+	# --- opening: gather, train, rally ----------------------------------------------------------------------------
+	for lvl in ["easy", "normal", "hard"]:
+		var o := obs_v2()
+		var d: Dictionary = await BotV2.new(0, {"level": lvl}, "hackers").decide(o, CTX)
+		check_commands(t, o, d, "open/" + lvl)
+		var gathered := []
+		for c in tools_of(d, "gather"):
+			gathered.append_array(c.units)
+		gathered.sort()
+		t.eq(gathered, [100, 101, 102, 103], "open/%s: idle workers gather" % lvl)
+		t.eq(tools_of(d, "gather").size() >= 2, true, "open/%s: workers spread over nodes" % lvl)
+		t.check(tools_of(d, "train").any(func(c): return c.unit == "worker"), "open/%s: trains a worker" % lvl)
+		t.check(tools_of(d, "set_rally").any(func(c): return c.building == 1 and c.has("node")), "open/%s: hq rally on a node" % lvl)
+		var again: Dictionary = await BotV2.new(0, {"level": lvl}, "hackers").decide(obs_v2(), CTX)
+		t.eq(JSON.stringify(again.commands), JSON.stringify(d.commands), "open/%s: deterministic" % lvl)
+
+	# --- supply depot before the cap ------------------------------------------------------------------------------
+	var os := obs_v2("hackers", 900)
+	os.resources = {"brass": 300, "pop": 12, "pop_cap": 15, "pop_max": 60}
+	os.summary.idle_workers = []
+	var ds: Dictionary = await BotV2.new(0, {"level": "normal"}, "hackers").decide(os, CTX)
+	check_commands(t, os, ds, "supply")
+	var dep := first(ds, func(c): return c.tool == "build" and c.building == "depot")
+	t.check(not dep.is_empty(), "supply: builds a depot at pop 12/15: " + ds.thinking)
+	t.check(ds.thinking.contains("depot for supply"), "supply: says why")
+	# a rejected placement is not retried
+	var bs = BotV2.new(0, {"level": "normal"}, "hackers")
+	var d1: Dictionary = await bs.decide(os, CTX)
+	var b1 := first(d1, func(c): return c.tool == "build")
+	var ctx2 := CTX.duplicate()
+	ctx2["last_results"] = [{"cmd": b1, "result": {"ok": false, "error": "bad_placement", "detail": "blocked"}}]
+	var os2 := os.duplicate(true)
+	os2.tick = 920
+	var d2: Dictionary = await bs.decide(os2, ctx2)
+	var b2 := first(d2, func(c): return c.tool == "build")
+	t.check(not b2.is_empty() and (b2.x != b1.x or b2.y != b1.y), "supply: a bad placement moves to another spot (%s then %s)" % [str(b1), str(b2)])
+
+	# --- mid game: every level and preset stays valid -------------------------------------------------------------
+	for fac in ["hackers", "suits"]:
+		for lvl in ["easy", "normal", "hard"]:
+			var o := obs_mid(fac)
+			var d: Dictionary = await BotV2.new(0, {"level": lvl}, fac).decide(o, CTX)
+			check_commands(t, o, d, "mid/%s/%s" % [fac, lvl])
+		for pr in BotV2.PRESETS:
+			var o := obs_mid(fac)
+			var b = BotV2.new(0, {"level": "normal", "preset": pr}, fac)
+			var d: Dictionary = await b.decide(o, CTX)
+			check_commands(t, o, d, "mid/%s/%s" % [fac, pr])
+			var d_again: Dictionary = await BotV2.new(0, {"level": "normal", "preset": pr}, fac).decide(obs_mid(fac), CTX)
+			t.eq(JSON.stringify(d_again.commands), JSON.stringify(d.commands), "mid/%s/%s: deterministic" % [fac, pr])
+	var fx: Dictionary = Fixtures.load_fixture("v2_mid_game")
+	for lvl in ["easy", "normal", "hard"]:
+		var d: Dictionary = await BotV2.new(0, {"level": lvl}, "hackers").decide(fx, CTX)
+		check_commands(t, fx, d, "fixture/" + lvl)
+
+	# --- expansion, research, production --------------------------------------------------------------------------
+	var om := obs_mid("hackers")
+	var bm = BotV2.new(0, {"level": "hard"}, "hackers")
+	var dm: Dictionary = await bm.decide(om, CTX)
+	# the natural site (26,7) on district_two puts node (24,4) in a ring trap; the trap-free spot next to it is (26,8)
+	t.check(not first(dm, func(c): return c.tool == "build" and c.building == "depot" and c.x == 26 and c.y == 8).is_empty(),
+		"hard expands to the natural, one tile off the site (26,7) to avoid a ring trap: " + dm.thinking)
+	t.check(bm._ring_trap(Vector2i(26, 7), Vector2i(3, 3)), "ring trap: a depot at the natural site (26,7) traps node (24,4)")
+	t.check(not bm._ring_trap(Vector2i(26, 8), Vector2i(3, 3)), "ring trap: none at (26,8)")
+	t.check(bm._ring_trap(Vector2i(43, 62), Vector2i(3, 3)) and not bm._ring_trap(Vector2i(43, 61), Vector2i(3, 3)),
+		"ring trap: the mirrored natural (43,62) traps, (43,61) does not")
+	t.check(not bm._ring_trap(Vector2i(8, 14), Vector2i(4, 4)), "ring trap: none at the home hq")
+	var bm1 = BotV2.new(1, {"level": "hard"}, "hackers")
+	bm1._begin(om, CTX)
+	t.eq(bm1._exp_tl({"x": 43, "y": 62, "kind": "natural"}), Vector2i(43, 61), "player 1 shifts the mirrored natural the mirrored way")
+	t.check(tools_of(dm, "research").size() == 1, "hard researches at the idle lab")
+	var dr: Dictionary = await BotV2.new(0, {"level": "normal", "preset": "overclock"}, "hackers").decide(obs_mid("hackers"), CTX)
+	t.check(not first(dr, func(c): return c.tool == "research" and c.tech == "overclock").is_empty(), "overclock preset researches overclock")
+	var dr2: Dictionary = await BotV2.new(0, {"level": "normal", "preset": "turtle"}, "suits").decide(obs_mid("suits"), CTX)
+	t.check(not first(dr2, func(c): return c.tool == "research" and c.tech == "fortress").is_empty(), "turtle Suits research fortress")
+	var od := obs_mid("hackers")
+	od.tech = {"done": [], "researching": [{"tech": "swarm", "building": 48, "left_ticks": 600}], "doctrine": "swarm"}
+	od.own.buildings[2]["researching"] = {"tech": "swarm", "left_ticks": 600}
+	var dd: Dictionary = await BotV2.new(0, {"level": "normal", "preset": "overclock"}, "hackers").decide(od, CTX)
+	t.eq(tools_of(dd, "research").size(), 0, "a researching lab gets no second research")
+	var units_trained := {}
+	for c in tools_of(dm, "train"):
+		units_trained[c.unit] = true
+	t.check(units_trained.has("worker") or units_trained.size() >= 1, "hard keeps training")
+	var trained_at := {}
+	for c in tools_of(dm, "train"):
+		t.check(c.unit in Array(om.available.train.get(str(c.building), [])), "train %s at %d is listed in available.train" % [c.unit, c.building])
+		trained_at[c.building] = true
+	var drush: Dictionary = await BotV2.new(0, {"level": "normal", "preset": "rush"}, "hackers").decide(obs_mid("hackers"), CTX)
+	t.check(tools_of(drush, "train").all(func(c): return c.unit in ["worker", "infantry", "antiarmor"]), "rush trains no tanks or siege")
+	t.eq(tools_of(drush, "research").size(), 0, "rush researches nothing")
+
+	# --- turrets at a base ---------------------------------------------------------------------------------------
+	var ot := obs_mid("hackers", 6000)
+	var dt: Dictionary = await BotV2.new(0, {"level": "normal", "preset": "turtle"}, "hackers").decide(ot, CTX)
+	var tur := first(dt, func(c): return c.tool == "build" and c.building == "turret")
+	t.check(not tur.is_empty(), "turtle builds a turret: " + dt.thinking)
+	if not tur.is_empty():
+		t.check(Vector2(tur.x + 1.0, tur.y + 1.0).distance_to(Vector2(10, 10)) <= 8.0, "turret within 8 tiles of the hq")
+
+	# --- masts ----------------------------------------------------------------------------------------------------
+	var omast := obs_mid("hackers", 6000)
+	var dmast: Dictionary = await BotV2.new(0, {"level": "normal", "preset": "mast"}, "hackers").decide(omast, CTX)
+	t.check(dmast.thinking.contains("mast: "), "mast preset sends a squad: " + dmast.thinking)
+	var oal := obs_mid("hackers", 6000)
+	oal.masts[0].owner = "enemy"
+	oal.masts[1].owner = "enemy"
+	oal.masts[2].owner = "enemy"
+	oal.mast_hold = {"you": 0, "enemy": 900, "need": 3600, "majority": 3}
+	var dal: Dictionary = await BotV2.new(0, {"level": "normal"}, "hackers").decide(oal, CTX)
+	check_commands(t, oal, dal, "mast alarm")
+	t.check(dal.thinking.contains("contest enemy majority"), "enemy majority: the army contests a mast: " + dal.thinking)
+	# a squad that loses a unit leaves that mast alone for MAST_COOL ticks instead of feeding it
+	var rxm := RegEx.new()
+	rxm.compile("mast: \\d+ units -> mast (\\d+)")
+	var bhot = BotV2.new(0, {"level": "normal", "preset": "mast"}, "hackers")
+	var dh1: Dictionary = await bhot.decide(obs_mid("hackers", 6000), CTX)
+	var mh1 := rxm.search(dh1.thinking)
+	t.check(mh1 != null and not bhot._mast_ids.is_empty(), "mast squad formed: " + dh1.thinking)
+	if mh1 != null and not bhot._mast_ids.is_empty():
+		var hot_id := int(mh1.get_string(1))
+		var lost_id := int(bhot._mast_ids[0])
+		var oh2 := obs_mid("hackers", 6021)
+		oh2.own.units = oh2.own.units.filter(func(u): return int(u.id) != lost_id)
+		var dh2: Dictionary = await bhot.decide(oh2, CTX)
+		check_commands(t, oh2, dh2, "mast squad after a loss")
+		t.eq(int(bhot._mast_hot.get(hot_id, -1)), 6021 + BotV2.MAST_COOL, "a loss marks mast %d hot" % hot_id)
+		var mh2 := rxm.search(dh2.thinking)
+		t.check(mh2 == null or int(mh2.get_string(1)) != hot_id, "the squad does not go back to mast %d: %s" % [hot_id, dh2.thinking])
+
+	# --- expansion escort -----------------------------------------------------------------------------------------
+	var besc = BotV2.new(0, {"level": "normal", "tune": {"mast_squad": 0, "scout_at": -1}}, "hackers")
+	var de1: Dictionary = await besc.decide(obs_mid("hackers", 6000), CTX)
+	t.check(de1.thinking.contains("expand: "), "mid game expands: " + de1.thinking)
+	var oe2 := obs_mid("hackers", 6021)
+	var de2: Dictionary = await besc.decide(oe2, CTX)
+	check_commands(t, oe2, de2, "expansion escort")
+	t.check(de2.thinking.contains("escort: 2 units guard the expansion"), "two units guard the expansion: " + de2.thinking)
+	var esc := first(de2, func(c): return c.tool == "attack_move" and c.units.size() == 2 and besc._escort_ids.has(int(c.units[0])))
+	t.check(not esc.is_empty(), "escort order for the escort ids %s" % [besc._escort_ids])
+	t.check(besc._escort_ids.all(func(id): return id >= 200 and id != 207), "escorts are army units, not siege: %s" % [besc._escort_ids])
+	var besy = BotV2.new(0, {"level": "easy"}, "hackers")
+	await besy.decide(obs_mid("hackers", 6000), CTX)
+	var dy2: Dictionary = await besy.decide(obs_mid("hackers", 6021), CTX)
+	t.check(not dy2.thinking.contains("escort:") and besy._escort_ids.is_empty(), "easy never escorts: " + dy2.thinking)
+
+	# --- construction sites ---------------------------------------------------------------------------------------
+	# no command resumes a site, so one whose builder is gone (dead or hijacked) is written off at once
+	for gone in [true, false]:
+		var bsite = BotV2.new(0, {"level": "normal"}, "hackers")
+		var osite1 := obs_mid("hackers", 6000)
+		osite1.own.buildings.append(bld(90, "depot", 27.5, 9.5, false, {"tile": [26, 8], "progress": 11}))
+		await bsite.decide(osite1, CTX)
+		bsite._site_builder[90] = 999 if gone else 100
+		var osite2 := obs_mid("hackers", 6060)
+		osite2.own.buildings.append(bld(90, "depot", 27.5, 9.5, false, {"tile": [26, 8], "progress": 11}))
+		var ds2: Dictionary = await bsite.decide(osite2, CTX)
+		check_commands(t, osite2, ds2, "site builder gone=%s" % gone)
+		t.eq(bsite._abandoned.has(90), gone, "site 90 written off when its builder is gone=%s" % gone)
+		t.eq(ds2.thinking.contains("site 90 (depot) lost its builder 999"), gone, "write-off reason (gone=%s): %s" % [gone, ds2.thinking])
+
+	# --- defence --------------------------------------------------------------------------------------------------
+	var odf := obs_mid("hackers", 6000)
+	odf.visible_enemies = [{"id": 900, "type": "infantry", "x": 13.0, "y": 12.0, "hp": 105, "max_hp": 105, "owner": 1},
+		{"id": 901, "type": "tank", "x": 14.0, "y": 12.0, "hp": 420, "max_hp": 420, "owner": 1}]
+	var ddf: Dictionary = await BotV2.new(0, {"level": "normal"}, "hackers").decide(odf, CTX)
+	check_commands(t, odf, ddf, "defend")
+	t.check(ddf.thinking.contains("defend: 2 enemies near base"), "defends against units at the base: " + ddf.thinking)
+
+	# --- abilities ------------------------------------------------------------------------------------------------
+	var oh := obs_mid("hackers", 6000)
+	oh.visible_enemies = [{"id": 950, "type": "worker", "x": 22.0, "y": 22.0, "hp": 50, "max_hp": 50, "owner": 1}]
+	var dh: Dictionary = await BotV2.new(0, {"level": "normal"}, "hackers").decide(oh, CTX)
+	t.check(not first(dh, func(c): return c.tool == "use_ability" and c.ability == "hijack" and c.target == 950).is_empty(), "hijacks a worker in range")
+	var oj := obs_mid("hackers", 6000)
+	oj.tech = {"done": ["overclock"], "researching": [], "doctrine": "overclock"}
+	for u in oj.own.units:
+		if u.type == "tank":
+			u["ability"] = "jam"
+			u["ability_ready_in"] = 0
+	oj.visible_enemies = [{"id": 960, "type": "turret", "kind": "building", "x": 26.0, "y": 24.0, "hp": 400, "max_hp": 400, "owner": 1}]
+	oj.known_enemy_buildings = [{"id": 960, "type": "turret", "x": 26.0, "y": 24.0, "last_seen_tick": 6000}]
+	var dj: Dictionary = await BotV2.new(0, {"level": "normal"}, "hackers").decide(oj, CTX)
+	check_commands(t, oj, dj, "jam")
+	t.check(not first(dj, func(c): return c.tool == "use_ability" and c.ability == "jam" and c.target == 960 and c.unit == 204).is_empty(),
+		"overclock tank jams the turret: " + dj.thinking)
+	var osw := obs_mid("suits", 6000)
+	osw.own.hq["ability"] = "sweep"
+	osw.own.hq["ability_ready_in"] = 0
+	var dsw: Dictionary = await BotV2.new(0, {"level": "normal"}, "suits").decide(osw, CTX)
+	check_commands(t, osw, dsw, "sweep")
+	t.check(not first(dsw, func(c): return c.tool == "use_ability" and c.ability == "sweep" and c.unit == 1 and c.has("x")).is_empty(),
+		"Suits sweep the enemy: " + dsw.thinking)
+	osw.own.hq["ability_ready_in"] = 300
+	var dsw2: Dictionary = await BotV2.new(0, {"level": "normal"}, "suits").decide(osw, CTX)
+	t.eq(tools_of(dsw2, "use_ability").filter(func(c): return c.ability == "sweep").size(), 0, "no sweep while it cools down")
+	var osn := obs_mid("hackers", 6000)
+	osn.own.units[0]["state"] = "idle"
+	osn.own.units[0]["orders"] = "idle"
+	osn.own.units[0]["x"] = 19.0
+	osn.own.units[0]["y"] = 24.0
+	var dsn: Dictionary = await BotV2.new(0, {"level": "hard", "tune": {"expand_at": -1, "turrets": 0, "lab_at": -1}}, "hackers").decide(osn, CTX)
+	t.check(not first(dsn, func(c): return c.tool == "build" and c.building == "sensor").is_empty(), "Hackers place a sensor: " + dsn.thinking)
+
+	# --- siege push against a turret ------------------------------------------------------------------------------
+	var osg := obs_mid("hackers", 9000)
+	osg.visible_enemies = [{"id": 970, "type": "turret", "kind": "building", "x": 30.0, "y": 30.0, "hp": 400, "max_hp": 400, "owner": 1}]
+	osg.known_enemy_buildings = [{"id": 970, "type": "turret", "x": 30.0, "y": 30.0, "last_seen_tick": 9000},
+		{"id": 2, "type": "hq", "x": 62.0, "y": 62.0, "last_seen_tick": 3000}]
+	var bsg = BotV2.new(0, {"level": "normal"}, "hackers")
+	await bsg.decide(obs_mid("hackers", 8990), CTX)
+	bsg._attack_active = true
+	bsg._regroup_until = -1
+	bsg._last_attack_order = -100000
+	var dsg: Dictionary = await bsg.decide(osg, CTX)
+	check_commands(t, osg, dsg, "siege")
+	t.check(not first(dsg, func(c): return c.tool == "attack" and c.target == 970 and c.units == [207]).is_empty(),
+		"siege shells the turret: " + dsg.thinking)
+	t.check(dsg.thinking.contains("siege: 1 siege shell turret 970"), "says why")
+
+	# --- focus fire ------------------------------------------------------------------------------------------------
+	var off := obs_mid("hackers", 9000)
+	off.visible_enemies = [
+		{"id": 980, "type": "infantry", "x": 25.0, "y": 22.0, "hp": 50, "max_hp": 50, "owner": 1},
+		{"id": 981, "type": "infantry", "x": 26.0, "y": 21.0, "hp": 12, "max_hp": 50, "owner": 1},
+		{"id": 982, "type": "tank", "x": 26.0, "y": 23.0, "hp": 200, "max_hp": 200, "owner": 1},
+		{"id": 983, "type": "antiarmor", "x": 25.5, "y": 24.0, "hp": 30, "max_hp": 70, "owner": 1}]
+	for fl in [true, false]:
+		var bff = BotV2.new(0, {"level": "normal", "tune": {"focus_fire": fl, "mast_squad": 0, "scout_at": -1, "expand_at": -1}}, "hackers")
+		await bff.decide(obs_mid("hackers", 8990), CTX)
+		bff._attack_active = true
+		bff._regroup_until = -1
+		bff._last_attack_order = -100000
+		var dff: Dictionary = await bff.decide(off, CTX)
+		check_commands(t, off, dff, "focus fire %s" % str(fl))
+		var att: Array = tools_of(dff, "attack").filter(func(c): return [980, 981, 982, 983].has(int(c.target)))
+		if fl:
+			var by_t := {}
+			var shooters: Array = []
+			for c in att:
+				by_t[int(c.target)] = c.units.size()
+				shooters.append_array(c.units)
+			t.eq(by_t, {981: 1, 983: 2, 980: 4}, "focus fire: the three weakest, shooters in proportion to hp: " + dff.thinking)
+			shooters.sort()
+			t.eq(shooters, [200, 201, 202, 203, 204, 205, 206], "focus fire: every shooter once, the siege left alone")
+			t.check(dff.thinking.contains("focus fire: 1 units on infantry 981 (hp 12)"), "focus fire says why")
+		else:
+			t.eq(att.size(), 0, "no focus fire unless the knob is on: " + dff.thinking)
+
+	# --- grouped own units (more than 30) -------------------------------------------------------------------------
+	var og := obs_mid("suits", 8000)
+	og.own.units = [{"type": "worker", "count": 20, "ids": range(100, 120), "center": [7.0, 7.0], "hp_pct": 100, "states": {"gathering": 20}},
+		{"type": "infantry", "count": 14, "ids": range(200, 214), "center": [20.0, 20.0], "hp_pct": 100, "states": {"idle": 14}}]
+	var dg: Dictionary = await BotV2.new(0, {"level": "hard"}, "suits").decide(og, CTX)
+	check_commands(t, og, dg, "grouped")
+
+	# --- teacher mode ---------------------------------------------------------------------------------------------
+	var bt = BotV2.new(0, {"level": "hard", "record_prompt": true}, "hackers")
+	var dtch: Dictionary = await bt.decide(obs_mid("hackers"), CTX)
+	t.eq(bool(dtch.prompt_meta.get("teacher", false)), true, "teacher prompt recorded")
+	t.eq(String(dtch.prompt_meta.system_prompt), Prompt.system_prompt_rules(true, false, 12, true, "v2"), "teacher system prompt is the v2 rules prompt")
+	t.check(String(dtch.raw.get("plan", "")) != "", "teacher PLAN line: " + String(dtch.raw.get("plan", "")))
+	t.check(not String(dtch.raw.plan).contains("wave size"), "PLAN line has no private knobs")
+	t.eq(BotV2.plan_text(["expand: depot at (26,7) natural with worker 101"], []), "Expand with a depot at (26,7).", "PLAN: expand")
+	t.eq(BotV2.plan_text(["siege: 2 siege shell turret 9 at (30,31), 6 units hold at (25,26)"], []),
+		"Siege shells the turret at (30,31) from range while 6 units hold at (25,26).", "PLAN: siege")
+	t.eq(BotV2.plan_text(["wave 2: attacking with 14 units (enemy est 9)", "doctrine overclock at lab 48"], []),
+		"Attack now with 14 units (about 9 enemy units seen). Research the overclock doctrine.", "PLAN: v1 pattern + doctrine")
+	return true
