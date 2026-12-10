@@ -45,11 +45,11 @@ In short, the diagnosis holds. v1 has one good plan: mine at home, build an army
 
 ## 4. Mechanics, in phases
 
-Each phase ends with a league round (about 3,000 games) and must move the §5 metrics before the next phase starts. Names are placeholders in our own setting, and every number is a first guess for balance work.
+Each phase ends with a league round (about 3,000 games) and must move the §5 metrics before the next phase starts. Names are placeholders in our own setting. The binding interface and the current numbers are in `docs/spec-v2.md` and `game/data/v2/*.json`; where this section differs, they win.
 
 ### Phase A: greed versus safety (economy and defence; causes 1, 4, 6)
 
-- **A1. Node saturation.** At most 2 workers mine a node at once; extra workers wait their turn. Income per base caps at about 8 workers, so growth needs more bases.
+- **A1. Node saturation.** One worker mines a node at a time; others wait or move to a free node nearby. A 5-node base saturates at about 10 workers, so growth needs more bases.
 - **A2. Depot** (Hackers *Relay Shack*, Suits *Branch Office*). A 3×3 building costing about 150 brass that accepts brass and adds +10 pop. The pop cap becomes 10 from the HQ plus 10 per depot, up to 60. Expansion and supply are the same building, so every depot is a choice between army now and economy later.
 - **A3. Map rework** (`gen_maps.py`).
   - Home nodes hold about 7,000 in total and run dry at around 6–7 minutes at saturation.
