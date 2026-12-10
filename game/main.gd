@@ -18,6 +18,7 @@ extends Node
 ##   --perf[=<secs>] [--perf-label=x] [--perf-exp=a,b]  DEV: frame-time profile, one JSON line
 ##                                    (toggles and scenarios: ui/dev/perf_run.gd)
 ##   --hotseat-check[=dir]            DEV: --play --p1=human, F4 handover through real input (#20)
+##   --v2-ui-check[=dir]              DEV: --play --ruleset=v2 [--f0=suits]: v2 HUD through real input
 ##   --panel-fit[=png]                DEV: thinking cards stay on screen with worst-case text (#28)
 ##   --perf-census                    DEV: count meshes/casters/lights per entity type
 ##   --screenshot=<png> [--shot-after=<sec>] [--cam=x,y[,dist]]  save a frame and quit (verification)
@@ -92,6 +93,11 @@ func _ready() -> void:
 		if str(opts["hotseat-check"]) != "true":
 			hc.out_dir = str(opts["hotseat-check"])
 		add_child(hc)
+	if opts.has("v2-ui-check"):
+		var vc: Node = load("res://ui/dev/v2_ui_check.gd").new()
+		if str(opts["v2-ui-check"]) != "true":
+			vc.out_dir = str(opts["v2-ui-check"])
+		add_child(vc)
 	if opts.has("panel-fit"):
 		var pf: Node = load("res://ui/dev/panel_fit.gd").new()
 		if str(opts["panel-fit"]) != "true":
@@ -109,7 +115,7 @@ func _ready() -> void:
 ## HiDPI (#33): project.godot's 1600x900 is in physical pixels, so on a 2x Retina display the
 ## window would open at a quarter of the screen with half-size text. Interactive runs open at
 ## 1600x900 x screen scale, shrunk to fit the usable screen. Dev/capture runs keep 1600x900.
-const DEV_FLAGS := ["movie", "screenshot", "playtest", "ui-selftest", "panel-fit", "hotseat-check", "perf", "perf-census"]
+const DEV_FLAGS := ["movie", "screenshot", "playtest", "ui-selftest", "panel-fit", "hotseat-check", "perf", "perf-census", "v2-ui-check"]
 
 func _fit_window(opts: Dictionary) -> void:
 	for f in DEV_FLAGS:
