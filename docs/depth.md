@@ -1,0 +1,152 @@
+# Strategic depth: a proposal for ruleset v2
+
+Status: proposal (2026-12-09). Tracking issue: #50 (extends #19).
+
+The goal is a game in which the right next move is not obvious and several strategies can win. Then reading the opponent and planning ahead pay off, and a fixed script stops beating everything. That is the setting in which an LLM's planning should earn wins, and in which training can teach strategy rather than one build order.
+
+## 1. What 9,000 league games say about v1
+
+Source: league_v2a, league_v2b and league_v2c. That is 300 scripted variants in 10 archetypes plus the easy/normal/hard anchors, all on district_one. Every v1 number below can be reproduced with `harness/depth_report.py` (§5).
+
+| finding | number |
+|---|---|
+| The default scripts beat every strategy in the pool | Equilibrium of the archetype meta-game with the anchors included: **99 % normal + hard, 1 % for all 300 variants** |
+| `hard` has no counter | It wins 91 % against the field. Its worst matchup is rush, which still loses 68 % |
+| `normal` (same 20-tick cadence as the fastest variants) | 73 % vs the field, 68 % vs variants that decide just as often |
+| Reacting more slowly barely matters | `normal` wins 68 % vs variants deciding every 20 ticks and 79 % vs every 120 ticks: 6× slower costs about 10 points |
+| Without the anchors, only aggression is in the equilibrium | tank 36 %, rush 36 %, all-in 22 %, hunter 5 %. **Boom, turtle, harasser, raider and forward: 0 %** |
+| Greed loses | boom wins 38 % vs the field and beats only turtle and wild |
+| The knobs barely matter | No strategy knob correlates with rating beyond \|r\| = 0.26; the strongest is harass at −0.26, so raiding hurts |
+| Games are short and end at the HQ | median 6.7 min; 73 % end with an HQ kill |
+| Most home brass goes unused | median brass gathered per player is 4,664, against the 12,000 at the four home nodes; only 10 % of players gather more than that |
+| Faction balance | Suits win 54.6 % of decisive games |
+
+In short, the diagnosis holds. v1 has one good plan: mine at home, build an army and walk it to the HQ. The best way to execute that plan is a fixed script. No information changes the plan, and no investment pays off later than the next fight.
+
+## 2. Why: structural causes in the v1 rules
+
+1. **The economy has one dial.** Only the HQ accepts brass, and any number of workers can share a node. The home nodes outlast a 7-minute game, so expanding gains nothing that stacking workers at home doesn't. There is no greed-versus-safety decision.
+2. **There are no counters.** Each faction has three units, all with range 5 or 5.5, and there are no damage classes. The better army is simply the one with more value, so composition is not a reason to scout.
+3. **There are no commitments.** With no tech, upgrades or exclusive choices, the opponent has no hidden plan to discover. Scouting is worth nothing, and "respond to new information" has nothing to respond to.
+4. **Defence is weak.** The only static defence is the HQ turret, at 10 damage per second. A defender cannot trade efficiently, so attacking first is always right and turtling never pays.
+5. **There is no map to fight over.** Apart from two contested nodes, nothing between the bases is worth holding. The only target is the HQ, so harassment and map control don't pay.
+6. **The pop cap is a flat 40.** There is no supply tax on production, and armies max out quickly.
+
+## 3. Design principles for v2
+
+- **P1. Trade-offs, not content.** Every mechanic must create a choice that one strategy wants and another doesn't. A new unit that is simply better adds nothing.
+- **P2. Reward planning at an LLM's pace, not reflexes.** Models decide every 1–5 s. Avoid mechanics won by actions per minute: dodging, frame-tight abilities, kiting. Favour decisions that pay off 30 s to 5 min later: what to build, where to expand, when to attack, what to research, and what the enemy is up to.
+- **P3. Hidden commitments plus scouting.** A big choice should take time and brass, and a scout should be able to see it. Reading the opponent should win games.
+- **P4. Non-transitive at the strategy level.** Rush beats greed, greed beats defence and tech, and defence beats rush. Unit counters sit on top of that.
+- **P5. Learnable by a 2B model.** The rules-only system prompt is about 1,040 tokens today; the v2 budget is 2,500 tokens. Observations stay under about 3k tokens. Prefer a few mechanics that interact deeply over many shallow ones.
+- **P6. One action space.** Reuse `build`, `train` and `use_ability`. The only new tool is `research` (the README already lists it).
+- **P7. Deterministic, integer-only sim,** as now.
+- **P8. Behind a flag.** Match config gets `"ruleset": "v2"`. v1 stays the default and frozen until the Halo submission is in (2026-12-13). Traces record the ruleset, and training sets never mix rulesets.
+
+## 4. Mechanics, in phases
+
+Each phase ends with a league round (about 3,000 games) and must move the §5 metrics before the next phase starts. Names are placeholders in our own setting, and every number is a first guess for balance work.
+
+### Phase A: greed versus safety (economy and defence; causes 1, 4, 6)
+
+- **A1. Node saturation.** At most 2 workers mine a node at once; extra workers wait their turn. Income per base caps at about 8 workers, so growth needs more bases.
+- **A2. Depot** (Hackers *Relay Shack*, Suits *Branch Office*). A 3×3 building costing about 150 brass that accepts brass and adds +10 pop. The pop cap becomes 10 from the HQ plus 10 per depot, up to 60. Expansion and supply are the same building, so every depot is a choice between army now and economy later.
+- **A3. Map rework** (`gen_maps.py`).
+  - Home nodes hold about 7,000 in total and run dry at around 6–7 minutes at saturation.
+  - A natural expansion of 3 nodes sits behind a choke.
+  - Two thirds sit in the open.
+  - A rich centre site holds 2 × 4,000.
+- **A4. Static defence** (Hackers *Spark Coil*, Suits *Sentry Post*).
+  - A 2×2 building costing about 100 brass, with about 400 hp, range 6 and about 12 damage per second. It requires a barracks.
+  - It can only be placed within 8 tiles of your HQ or a depot.
+  - It is efficient on defence and useless on offence, which makes turtling and holding an expansion viable.
+
+Expected effect: boom and turtle archetypes enter the equilibrium, while a rush still kills an undefended boom.
+
+### Phase B: composition counters (cause 2)
+
+- **B1. Armour classes** `light | armoured | structure`, and a damage table per weapon class in integer percent:
+
+  | weapon | light | armoured | structure |
+  |---|---|---|---|
+  | rifle | 100 | 50 | 50 |
+  | cannon | 75 | 125 | 150 |
+  | blast | 125 | 50 | 75 |
+  | charge | 50 | 175 | 150 |
+- **B2. One anti-armour infantry unit per faction**, trained at the barracks.
+  - Hackers *Spanner*: cheap, range 3.5, a slow magnetic charge.
+  - Suits *Liquidator*: rail rifle, range 6, slow.
+  - Both are strong against tanks and buildings and weak against infantry.
+- **B3. One siege unit per faction**, trained at the factory.
+  - Range 9, minimum range 2, fragile and slow.
+  - It outranges coils, posts and the HQ turret, which counters turtling. It dies to raids.
+- **The resulting cycle:**
+  - An infantry swarm loses to tank splash.
+  - Tanks lose to anti-armour.
+  - Anti-armour loses to infantry.
+  - Static defence loses to siege.
+  - Siege loses to fast raiders.
+
+### Phase C: commitments and hidden information (cause 3)
+
+- **C1. Tech building** (Hackers *Back Room*, Suits *R&D Floor*) and the `research` tool. A short list of upgrades: weapons +1, armour +1, gather speed +15 %, unit speed, depot +5 pop. They cost brass and time and give nothing now, which sets up the trade between army now and a stronger army later.
+- **C2. One exclusive doctrine per game,** chosen at the tech building. It takes 60 s, and a scout can see it as a lit sign on the building.
+  - Hackers *Swarm*: infantry −15 % cost, longer hijack range.
+  - Hackers *Overclock*: tanks +20 % damage, and an EMP jam that disables a Spark Coil or Sentry Post for 10 s.
+  - Suits *Fortress*: Sentry Posts +50 % hp and +2 range, and Enforcers gain armour.
+  - Suits *Drone Wing*: unlocks a fast, fragile drone that flies over terrain, for scouting and harassment.
+- **C3. Scouting you pay for.**
+  - Suits *survey sweep*: reveals a 10-tile circle for 8 s, from the HQ, with a 45 s cooldown.
+  - Hackers *tap*: a worker plants a hidden sensor that gives vision until an enemy unit stands next to it.
+
+### Phase D: map control and the map pool (cause 5)
+
+- **D1. Neon Masts.**
+  - 3 to 5 neutral points. Units next to a mast for 15 s capture it, and any enemy unit in range contests it.
+  - A held mast gives brass per minute and vision.
+  - This gives fights away from the bases and gives raids a target.
+- **D2. Optional second win condition:** hold a majority of the masts for 3 unbroken minutes. This rewards map control as its own plan, at the cost of more rules text. It is Akshay's decision; we can also try it as a league toggle and let the metrics decide.
+- **D3. Map pool.** Three maps drawn by seed (open, chokes, long rush distance), so a memorised build order fails.
+
+## 5. How we measure depth
+
+`harness/depth_report.py <batch> <trace_dir> ...` produces the following scorecard on any league batch. The "today" column comes from the v1 league; v2 must reach the targets.
+
+| metric | v1 today | v2 target |
+|---|---|---|
+| Archetypes with ≥ 5 % equilibrium weight (`nash_support`) | 3: tank, rush, all-in, all aggressive | ≥ 5, including at least one economic and one defensive archetype |
+| Default scripts' share of the equilibrium when they join (`anchor_share_with_anchors`) | 0.99 | ≤ 0.5 |
+| Best fixed strategy vs the field (`best_vs_field`) | hard 91 % | ≤ 65 % |
+| Top-10 strategies without a counter that wins ≥ 60 % (`uncountered`) | hard, normal | none |
+| **Value of information:** an adaptive bot (scouts, then picks the counter-archetype) minus the best fixed archetype | not measured; expected ≈ 0 | ≥ +10 points |
+| The same bot with fog versus omniscient | not measured | ≥ 10 points apart |
+| Median game length | 6.7 min | 10–15 min |
+| Suits share of wins at normal | 54.6 % | 45–55 % |
+| Rules prompt | ≈ 1,040 tokens | ≤ 2,500 |
+
+The adaptive-bot test is the one that matters most. If a script that reads the opponent and switches plans cannot beat fixed scripts, the game still does not reward responding to information, and no model can learn to. The two "not measured" rows need that bot, plus an omniscient flag for the scripted bot. Phase A builds both, so v1 gets measured on them too.
+
+## 6. Work plan
+
+| lane | Phase A work |
+|---|---|
+| sim | `ruleset` in config; saturation, depot, coil/post, pop cap from buildings; v2 data files (`game/data/v2/`); selftest cases; determinism kept |
+| data/map | `district_two` (v2 economy layout) in `gen_maps.py` |
+| ai | the scripted bot builds depots, expands and places coils; new archetypes (expand, turtle-expand, timing); the adaptive bot; omniscient debug flag; rules text and `tools.json` per ruleset |
+| harness | ruleset through batches and traces; league v2 batches; `depth_report.py` after each round |
+| ui/render | placeholder models (recoloured Kenney kits), build-menu entries, pop display |
+
+Rough size: Phase A takes about 3–4 agent-days including a league round. Phases B, C and D take about 2–3 each. A league round is about 3,000 games and 2–3 h of local CPU. Per the local-eval rule, it runs only when no Halo eval is running.
+
+## 7. Risks
+
+- **A small model may do worse before it does better.** More rules and a bigger state can lower Gemma E2B's win rate at first. Mitigations: gate each phase, hold to the prompt budget, and keep v1 as a curriculum stage (train on v1, then move to v2).
+- **The scripted bot is the bottleneck.** League data, SFT rows and opponents all come from it. If it plays v2 badly, the data is bad. Bot work is the largest cost in every phase.
+- **Balance will churn.** Every phase needs a balance round, and faction asymmetry multiplies the work.
+- **Halo:** nothing in v1 changes before 2026-12-13.
+
+## 8. Decisions for Akshay
+
+1. Start Phase A now in this lane (v2 behind the flag, league runs only when no Halo eval is running), or after 2026-12-13?
+2. Should the mast win condition (D2) be in or out, or tried as a league toggle and decided by the metrics?
+3. After Halo, does v2 become the default for new training, or stay a curriculum stage after v1?
