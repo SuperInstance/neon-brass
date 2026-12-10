@@ -252,6 +252,9 @@ func set_selection(info: Dictionary) -> void:
 			var ci := int(item.get("cancel", i))
 			var b := UiTheme.button(str(item.label), func(): action.emit("cancel", ci), str(item.get("tooltip", "Click to cancel (refund)")))
 			b.add_theme_font_size_override("font_size", UiTheme.FS_QUEUE)
+			# this panel is rebuilt every 0.2 s: act on press, or a press and release that straddle
+			# a rebuild land on two different buttons and the click is lost
+			b.action_mode = BaseButton.ACTION_MODE_BUTTON_PRESS
 			if (i == 0 or bool(item.get("show_frac", false))) and item.has("frac"):
 				b.text = "%s %d%%" % [item.label, int(float(item.frac) * 100)]
 			b.disabled = not bool(item.get("enabled", true))
@@ -262,33 +265,60 @@ func set_selection(info: Dictionary) -> void:
 		var gh := HFlowContainer.new()
 		for g in groups:
 			var b := UiTheme.button("%s ×%d" % [g.label, g.count], func(): action.emit("select_type", g.type), "Select only these")
+			b.action_mode = BaseButton.ACTION_MODE_BUTTON_PRESS   # rebuilt every 0.2 s (see the queue)
 			b.add_theme_color_override("font_color", g.get("color", Art.TEXT))
 			gh.add_child(b)
 		_sel_box.add_child(gh)
 
 ## Command card: [{id, label, hotkey, enabled, tooltip}]
+var commands: Array = []        # the card as last set (dev checks read it)
 func set_commands(title: String, cmds: Array) -> void:
+	commands = cmds
 	_cmd_title.text = title
 	for c in _cmd_grid.get_children():
 		c.queue_free()
-	# v2 cards can hold more than 9 commands (6 builds, 6 research, abilities): 4 smaller columns.
-	# Its buttons never grow with their text (long tech names wrap / clip). v1 is unchanged.
+	# v2 cards can hold up to 12 commands (6 builds, 6 research, abilities). The panel fits three
+	# rows of the normal 112x56 buttons, so past 6 commands v2 switches to 112x44 buttons with two
+	# fixed lines (name; cost or why it's disabled + hotkey), four rows of three. Lines never wrap
+	# (too long: "…"; the tooltip has the full text), so no row can grow. v1 is unchanged.
 	var v2 := GameData.is_v2()
-	var compact := v2 and cmds.size() > 9
-	_cmd_grid.columns = 4 if compact else 3
+	var compact := v2 and cmds.size() > 6
 	for c in cmds:
-		var txt := "%s\n[%s]" % [c.label, c.hotkey] if str(c.get("hotkey", "")) != "" else str(c.label)
+		var hk := str(c.get("hotkey", ""))
+		var on := bool(c.get("enabled", true))
+		var txt := "%s\n[%s]" % [c.label, hk] if hk != "" else str(c.label)
+		var b := UiTheme.button("" if compact else txt, func(): action.emit(str(c.id), c.get("arg", null)), str(c.get("tooltip", "")))
+		b.disabled = not on
 		if compact:
-			txt = str(c.label).replace("\n", " ") + ("  [%s]" % c.hotkey if str(c.get("hotkey", "")) != "" else "")
-		var b := UiTheme.button(txt, func(): action.emit(str(c.id), c.get("arg", null)), str(c.get("tooltip", "")))
-		b.custom_minimum_size = Vector2(84, 44) if compact else Vector2(112, 56)
-		b.add_theme_font_size_override("font_size", UiTheme.FS_CMD - 3 if compact else UiTheme.FS_CMD)
-		if v2:
-			b.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-			b.clip_text = true
-			b.size = b.custom_minimum_size
-		b.disabled = not bool(c.get("enabled", true))
+			b.custom_minimum_size = Vector2(112, 44)
+			b.clip_contents = true
+			var parts := str(c.label).split("\n")
+			var status := " ".join(parts.slice(1)) + ("  [%s]" % hk if hk != "" and on else "")   # disabled: the reason only
+			var vb := VBoxContainer.new()
+			vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			vb.alignment = BoxContainer.ALIGNMENT_CENTER
+			vb.add_theme_constant_override("separation", -3)
+			vb.add_child(_cmd_line(parts[0], UiTheme.FS_CMD - 2, Art.TEXT if on else Art.TEXT_DIM))
+			if status.strip_edges() != "":
+				vb.add_child(_cmd_line(status.strip_edges(), UiTheme.FS_CMD - 4, Art.TEXT_DIM if on else Color(1.0, 0.5, 0.45)))
+			b.add_child(vb)
+			vb.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT, Control.PRESET_MODE_MINSIZE, 3)
+		else:
+			b.custom_minimum_size = Vector2(112, 56)
+			b.add_theme_font_size_override("font_size", UiTheme.FS_CMD)
+			if v2:   # a reason line ("needs Drone Wing") wraps instead of widening the column
+				b.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+				b.clip_text = true
 		_cmd_grid.add_child(b)
+
+## One fixed line of a compact (v2) command button.
+func _cmd_line(text: String, size: int, color: Color) -> Label:
+	var l := UiTheme.label(text, size, color)
+	l.clip_text = true
+	l.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return l
 
 # ------------------------------------------------------------------ thinking (right side)
 func _build_side() -> void:

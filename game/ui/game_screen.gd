@@ -841,7 +841,7 @@ func _mode_click(sp: Vector2, shift: bool) -> void:
 			var workers := _own_units_selected("worker")
 			if gt != null and not workers.is_empty():
 				if not _placement_ok(gt):
-					hud.alert("Can't build there", Color(1, 0.35, 0.35), 1.2)
+					hud.alert(_anchor_why(gt) if GameData.is_v2() else "Can't build there", Color(1, 0.35, 0.35), 1.6 if GameData.is_v2() else 1.2)
 					AudioManager.ui("ui.error")
 					return
 				var fp := GameData.footprint(build_type)
@@ -1454,6 +1454,20 @@ func _update_rings(mp: Vector2) -> void:
 	else:
 		world.show_rings(rings)
 		_rings_on = true
+
+## v2: why a refused spot was refused when it is the turret anchor rule, else the v1 text.
+func _anchor_why(gt: Vector2i) -> String:
+	var r := GameData.anchor_radius(build_type)
+	if r <= 0.0 or local_player < 0:
+		return "Can't build there"
+	var gc := Vector2(gt) + Vector2.ONE * GameData.footprint(build_type) * 0.5
+	var at := GameData.anchor_types(build_type)
+	for id in world.visuals:
+		var v: EntityVisual = world.visuals[id]
+		if v.owner_id == local_player and v.kind == "building" and v.type in at and float(v.data.get("progress", 1.0)) >= 1.0:
+			if Vector2(v.position.x, v.position.z).distance_to(gc) <= r:
+				return "Can't build there"
+	return "Too far: a %s must be within %d tiles of your HQ or a depot" % [GameData.display_name(build_type, factions[local_player]), int(r)]
 
 func _hide_rings() -> void:
 	if _rings_on:
