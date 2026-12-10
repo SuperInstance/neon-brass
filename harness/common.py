@@ -100,8 +100,34 @@ def iter_trace_files(paths: Iterable[str | Path]) -> Iterator[Path]:
             yield p
 
 
+RULESETS = ("v1", "v2")
+
+
+def batch_ruleset(batch: dict) -> str:
+    """Ruleset of a batch file: base_config.ruleset (docs/spec-v2.md §1; missing means v1)."""
+    return str((batch.get("base_config") or {}).get("ruleset", "v1"))
+
+
+def trace_ruleset(start: dict) -> str:
+    """Ruleset of a traced match from its match_start line: the runner's field, else the config's; missing = v1."""
+    return str(start.get("ruleset") or (start.get("config") or {}).get("ruleset") or "v1")
+
+
+def has_omniscient_seat(start: dict) -> bool:
+    """True when a seat of a traced match played with unfogged observations (spec-v2 §10: never training data)."""
+    if any(start.get("omniscient") or []):
+        return True
+    return any(isinstance(c, dict) and c.get("omniscient") for c in start.get("controllers") or [])
+
+
 def controller_label(c: dict) -> str:
-    """Stable human-readable label for a controller config, e.g. 'scripted:normal', 'llm:ollama:gemma3:4b'."""
+    """Stable human-readable label for a controller config, e.g. 'scripted:normal', 'llm:ollama:gemma3:4b'.
+    An omniscient seat (spec-v2 §10) gets '+omni', so it never pools with its fogged twin."""
+    lab = _controller_label(c)
+    return lab + "+omni" if c.get("omniscient") else lab
+
+
+def _controller_label(c: dict) -> str:
     t = str(c.get("type", "?"))
     if t == "scripted":
         return f"scripted:{c.get('variant') or c.get('level', 'normal')}"   # league variants carry their own name

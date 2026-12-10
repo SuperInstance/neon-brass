@@ -11,6 +11,16 @@ strategy. A shallow one has a single dominant plan.
         --matrix --out traces/depth_v1.json
 
 Reads only manifest.json and the batch files (seconds for 9,000 games). Stdlib only.
+
+Also reported (docs/spec-v2.md; empty or null when the games don't record them): the ruleset (batches of two
+rulesets are refused), end_reason shares (hq / elimination / mast / tick_cap), median minutes per map, and the value
+of information from `variant_league.py gen --voi` games:
+- adaptive: the adaptive group's mean win rate against the fixed archetypes (each archetype weighs the same) minus the
+  best fixed archetype's mean win rate against the other fixed archetypes (anchors and adaptive left out of both, so
+  the schedule cannot tilt it); pairs under --min-games are skipped;
+- omniscient: the same variant, same seed, map, seats and factions, played omniscient and fogged: its mean score
+  omniscient minus fogged, over every pair with both games finished (overall, fixed vs adaptive twins, per group).
+Omniscient games feed only that gap; every other metric uses fogged games.
 """
 from __future__ import annotations
 
@@ -25,30 +35,80 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import variant_league as vl  # noqa: E402
+from common import batch_ruleset  # noqa: E402
 
 ANCHORS = vl.ANCHORS
 TICKS_PER_MIN = 1200
+GAME_KEYS = ("names", "groups", "factions", "winner", "ticks")
+END_REASONS = ("hq", "elimination", "mast", "tick_cap")
 
 
 def load_games(pairs: list[str]) -> list[dict]:
-    """One dict per finished game: names, groups and factions per seat, winner (0/1/2) and length in ticks."""
+    """One dict per finished fogged game: names, groups and factions per seat, winner (0/1/2) and length in ticks."""
+    return [{k: g[k] for k in GAME_KEYS} for g in load_games_ex(pairs)[0] if not g.get("omni")]
+
+
+def _v2_default_map() -> str:
+    try:
+        return str(json.loads(vl.V2_RULES.read_text())["default_map"])
+    except (OSError, KeyError, json.JSONDecodeError):
+        return vl.V2_POOL_DEFAULT[0]
+
+
+def _map_of(summary: dict, pairing: dict, base_map, ruleset: str, seed) -> str:
+    """The map a game was played on: the runner's summary, else the pairing's or batch's config (spec-v2 §1)."""
+    if summary.get("map"):
+        return str(summary["map"])
+    mp = (pairing.get("config") or {}).get("map") or base_map
+    if mp == "pool":
+        pool = vl.v2_map_pool()
+        return pool[int(seed) % len(pool)] if seed is not None else "pool"
+    if mp:
+        return Path(str(mp)).stem                       # res://data/maps/district_one.json -> district_one
+    return "district_one" if ruleset == "v1" else _v2_default_map()
+
+
+def load_games_ex(pairs: list[str]) -> tuple[list[dict], str]:
+    """(games, ruleset): load_games' dicts plus "map", "end_reason" (when the summary has one), "omni" (a seat played
+    omniscient) and "voi" (the pairing's --voi tag, with "seat" = the twin's seat and a pair id unique across batches).
+    Groups of an omniscient seat are its variant's archetype."""
     if len(pairs) % 2:
         raise SystemExit("depth_report takes batch trace_dir pairs")
-    games = []
-    for bp, td in zip(pairs[::2], pairs[1::2]):
+    games, rulesets = [], {}
+    for bi, (bp, td) in enumerate(zip(pairs[::2], pairs[1::2])):
         batch = json.loads(Path(bp).read_text())
+        rs = rulesets[bp] = batch_ruleset(batch)
         arch = {v["name"]: v.get("archetype", "?") for v in batch.get("variants", [])}
-        by_pairing = {p["name"]: p.get("v") for p in batch.get("pairings", [])}
+        by_pairing = {p["name"]: p for p in batch.get("pairings", [])}
+        base_map = (batch.get("base_config") or {}).get("map")
         man = json.loads((Path(td) / "manifest.json").read_text())
         for m in man.get("matches", []):
-            names = by_pairing.get(m.get("pairing")) or vl.seat_names(m)
+            p = by_pairing.get(m.get("pairing")) or {}
+            names = p.get("v") or vl.seat_names(m)
             s = m.get("summary") or {}
             if m.get("status") != "ok" or names is None or s.get("winner") is None:
                 continue
-            games.append({"names": list(names), "groups": [n if n in ANCHORS else arch.get(n, "?") for n in names],
-                          "factions": list(m.get("factions") or ["?", "?"]), "winner": int(s["winner"]),
-                          "ticks": int(s.get("ticks", 0))})
-    return games
+            labels = list(m.get("labels") or []) + ["", ""]
+            omni = [str(names[i]).endswith(vl.OMNI_SUFFIX) or bool((p.get(f"p{i}") or {}).get("omniscient"))
+                    or str(labels[i]).endswith(vl.OMNI_SUFFIX) for i in (0, 1)]
+            base = [str(n)[: -len(vl.OMNI_SUFFIX)] if str(n).endswith(vl.OMNI_SUFFIX) else n for n in names]
+            g = {"names": list(names), "groups": [n if n in ANCHORS else arch.get(n, "?") for n in base],
+                 "factions": list(m.get("factions") or ["?", "?"]), "winner": int(s["winner"]),
+                 "ticks": int(s.get("ticks", 0)), "map": _map_of(s, p, base_map, rs, m.get("seed"))}
+            if "end_reason" in s:
+                g["end_reason"] = str(s["end_reason"])
+            if any(omni):
+                g["omni"] = True
+            if isinstance(p.get("voi"), dict):
+                v = dict(p["voi"])
+                if v.get("kind") in ("fog", "omni") and v.get("twin") in base:
+                    v["seat"] = base.index(v["twin"])
+                    v["pair"] = f"{bi}:{v.get('pair')}"
+                g["voi"] = v
+            games.append(g)
+    if len(set(rulesets.values())) > 1:
+        raise SystemExit(f"depth_report: these batches mix rulesets ({rulesets}); a scorecard is for one ruleset")
+    return games, next(iter(rulesets.values()), "v1")
 
 
 def win_matrix(games: list[dict]) -> dict[tuple[str, str], list[float]]:
@@ -89,7 +149,88 @@ def solve_nash(names: list[str], m, min_games: int, iters: int = 20000, eta: flo
     return {nm: avg[i] for i, nm in enumerate(names)}, gap
 
 
-def report(games: list[dict], min_games: int = 20, support_min: float = 0.05, counter_min: float = 0.6) -> dict:
+def _score(g: dict, seat: int) -> float:
+    return 1.0 if g["winner"] == seat else 0.0 if g["winner"] == 1 - seat else 0.5
+
+
+def _mean(xs: list[float]) -> float | None:
+    return sum(xs) / len(xs) if xs else None
+
+
+def _r3(x: float | None) -> float | None:
+    return round(x, 3) if x is not None else None
+
+
+def adaptive_voi(m, strategies: list[str], min_games: int, adaptive: str = "adaptive") -> dict | None:
+    """Adaptive group's mean rate vs the fixed archetypes minus the best fixed archetype's mean rate vs the others
+    (equal weight per opponent archetype; pairs under min_games skipped). None without an adaptive group."""
+    if adaptive not in strategies:
+        return None
+    fixed = [s for s in strategies if s != adaptive]
+    vs = {x: rate(m, adaptive, x, min_games) for x in fixed}
+    covered = {x: r for x, r in vs.items() if r is not None}
+    a_rate = _mean(list(covered.values()))
+    best = None
+    for f in fixed:
+        rs = [r for r in (rate(m, f, y, min_games) for y in fixed if y != f) if r is not None]
+        if rs and (best is None or _mean(rs) > best[1]):
+            best = (f, _mean(rs), len(rs))
+    edge = a_rate - best[1] if a_rate is not None and best is not None else None
+    return {"group": adaptive, "vs_fixed": _r3(a_rate), "fixed_covered": len(covered), "fixed_total": len(fixed),
+            "by_archetype": {x: round(r, 3) for x, r in sorted(covered.items())},
+            "best_fixed": {"group": best[0], "vs_fixed": _r3(best[1]), "covered": best[2]} if best else None,
+            "edge": _r3(edge)}
+
+
+def omniscient_voi(games: list[dict], adaptive: str = "adaptive") -> dict | None:
+    """Mean score of the twin omniscient minus fogged over every --voi pair with both games finished."""
+    pairs: dict = defaultdict(dict)
+    for g in games:
+        v = g.get("voi") or {}
+        if v.get("kind") in ("fog", "omni") and "seat" in v:
+            pairs[v["pair"]][v["kind"]] = (_score(g, v["seat"]), g["groups"][v["seat"]])
+    done = [(d["omni"][0] - d["fog"][0], d["fog"][0], d["omni"][0], d["fog"][1]) for d in pairs.values()
+            if "fog" in d and "omni" in d]
+    if not done:
+        return None
+
+    def summ(rows):
+        return {"pairs": len(rows), "gap": _r3(_mean([r[0] for r in rows])),
+                "fog": _r3(_mean([r[1] for r in rows])), "omni": _r3(_mean([r[2] for r in rows]))} if rows else None
+    by_group = defaultdict(list)
+    for r in done:
+        by_group[r[3]].append(r)
+    return {**summ(done), "fixed": summ([r for r in done if r[3] != adaptive]),
+            "adaptive": summ([r for r in done if r[3] == adaptive]),
+            "by_group": {k: summ(v) for k, v in sorted(by_group.items())}}
+
+
+def v2_metrics(all_games: list[dict], games: list[dict], m, strategies: list[str], min_games: int,
+               ruleset: str) -> dict:
+    """Ruleset, end reasons, minutes per map and value of information (see the module doc)."""
+    reasons = [g["end_reason"] for g in games if "end_reason" in g]
+    share = None
+    if reasons:
+        keys = list(END_REASONS) + sorted({r for r in reasons if r not in END_REASONS})
+        share = {k: round(reasons.count(k) / len(reasons), 3) for k in keys}
+    by_map = defaultdict(list)
+    for g in games:
+        if g.get("map"):
+            by_map[g["map"]].append(g["ticks"])
+    return {
+        "ruleset": ruleset,
+        "end_reasons": {"games": len(reasons), "share": share} if reasons else None,
+        "minutes_by_map": {k: {"games": len(t), "median_minutes": round(statistics.median(t) / TICKS_PER_MIN, 2)}
+                           for k, t in sorted(by_map.items())} or None,
+        "omniscient_games": len(all_games) - len(games),
+        "voi": {"adaptive": adaptive_voi(m, strategies, min_games), "omniscient": omniscient_voi(all_games)},
+    }
+
+
+def report(games: list[dict], min_games: int = 20, support_min: float = 0.05, counter_min: float = 0.6,
+           ruleset: str = "v1") -> dict:
+    all_games = games
+    games = [g for g in all_games if not g.get("omni")]      # omniscient games feed only the information gap
     m = win_matrix(games)
     groups = sorted({g for x in games for g in x["groups"]})
     strategies = [g for g in groups if g not in ANCHORS]
@@ -112,7 +253,7 @@ def report(games: list[dict], min_games: int = 20, support_min: float = 0.05, co
              if g["winner"] in (0, 1) and g["factions"][0] != g["factions"][1]]
     decisive = [r for r in rows if r["group"] in strategies or r["group"] in anchors]
     top = sorted(decisive, key=lambda r: -(r["vs_field"] or 0))
-    return {
+    out = {
         "games": len(games), "min_games": min_games,
         "median_minutes": round(statistics.median(ticks) / TICKS_PER_MIN, 2) if ticks else None,
         "suits_win_share": round(sum(suits) / len(suits), 3) if suits else None,
@@ -125,6 +266,8 @@ def report(games: list[dict], min_games: int = 20, support_min: float = 0.05, co
         "groups": rows,
         "matrix": {f"{a}|{b}": [round(s, 1), int(n)] for (a, b), (s, n) in sorted(m.items())},
     }
+    out.update(v2_metrics(all_games, games, m, strategies, min_games, ruleset))
+    return out
 
 
 def print_report(r: dict, matrix: bool, m=None, min_games: int = 20) -> None:
@@ -137,6 +280,7 @@ def print_report(r: dict, matrix: bool, m=None, min_games: int = 20) -> None:
     for g in sorted(r["groups"], key=lambda g: -(g["vs_field"] or 0)):
         c = f"{g['best_counter']} {g['counter_rate']:.0%}" if g["best_counter"] else "-"
         print(f"{g['group']:10} {g['games']:6d} {g['vs_field'] or 0:8.0%} {g['nash']:6.2f} {g['nash_with_anchors']:8.2f}  {c}")
+    print_v2(r)
     if matrix and m is not None:
         names = [g["group"] for g in r["groups"]]
         print("\nrow's win rate vs column (blank: fewer than min_games)")
@@ -147,6 +291,37 @@ def print_report(r: dict, matrix: bool, m=None, min_games: int = 20) -> None:
             print(f"{a[:10]:10}{cells}")
 
 
+def _pct(x) -> str:
+    return "-" if x is None else f"{x:.0%}"
+
+
+def print_v2(r: dict) -> None:
+    if "ruleset" not in r:
+        return
+    er = r.get("end_reasons")
+    ends = ", ".join(f"{k} {v:.0%}" for k, v in er["share"].items()) + f" ({er['games']} games)" if er else "not recorded"
+    print(f"\nruleset {r['ruleset']}   end reasons: {ends}")
+    if r.get("minutes_by_map"):
+        print("median minutes by map: " + ", ".join(f"{k} {d['median_minutes']} ({d['games']})"
+                                                    for k, d in r["minutes_by_map"].items()))
+    ad = (r.get("voi") or {}).get("adaptive")
+    if ad:
+        bf = ad["best_fixed"] or {}
+        edge = "-" if ad["edge"] is None else f"{100 * ad['edge']:+.1f} points"
+        print(f"value of information, adaptive: {_pct(ad['vs_fixed'])} vs the fixed archetypes "
+              f"({ad['fixed_covered']}/{ad['fixed_total']} with >= min_games) minus best fixed "
+              f"{bf.get('group')} {_pct(bf.get('vs_fixed'))} = {edge}")
+    else:
+        print("value of information, adaptive: no adaptive group")
+    om = (r.get("voi") or {}).get("omniscient")
+    if om:
+        parts = [f"{k} {100 * om[k]['gap']:+.1f} points ({om[k]['pairs']} pairs)" for k in ("fixed", "adaptive") if om.get(k)]
+        print(f"value of information, omniscient - fogged: {100 * om['gap']:+.1f} points over {om['pairs']} pairs "
+              f"(fog {_pct(om['fog'])}, omniscient {_pct(om['omni'])}); " + "; ".join(parts))
+    else:
+        print(f"value of information, omniscient - fogged: no paired games ({r.get('omniscient_games', 0)} omniscient)")
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("pairs", nargs="+", help="batch.json trace_dir [batch.json trace_dir ...]")
@@ -154,9 +329,9 @@ def main(argv=None) -> int:
     ap.add_argument("--matrix", action="store_true", help="print the group-vs-group matrix")
     ap.add_argument("--out", default="", help="write the scorecard as JSON")
     a = ap.parse_args(argv)
-    games = load_games(a.pairs)
-    r = report(games, a.min_games)
-    print_report(r, a.matrix, win_matrix(games), a.min_games)
+    games, ruleset = load_games_ex(a.pairs)
+    r = report(games, a.min_games, ruleset=ruleset)
+    print_report(r, a.matrix, win_matrix([g for g in games if not g.get("omni")]), a.min_games)
     if a.out:
         Path(a.out).write_text(json.dumps(r, indent=1))
         print(f"\nwrote {a.out}")

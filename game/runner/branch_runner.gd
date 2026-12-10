@@ -104,6 +104,8 @@ func clone() -> Variant:
 	r.fixed_latency_ticks = fixed_latency_ticks
 	r.match_id = match_id
 	r.finished = finished
+	r.ruleset = ruleset
+	r.map_name = map_name
 	r.sim = Clone.copy(sim, memo)
 	r.trace = TraceWriterScript.new()
 	r.trace.open("", match_id)
