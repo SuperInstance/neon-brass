@@ -1909,8 +1909,8 @@ func _expansion_due() -> bool:
 	if _pending.any(func(p): return bool(p.get("exp", false))):
 		return false
 	if _bld.any(func(b): return String(b.type) == "depot" and not bool(b.get("done", true)) and not _abandoned.has(int(b.id)) \
-			and _nodes.filter(func(n): return _v(n).distance_to(_v(b)) <= 10.0).size() >= 2):
-		return false   # one expansion at a time
+			and _v(b).distance_to(_home) >= 8.0 and _nodes.filter(func(n): return _v(n).distance_to(_v(b)) <= 10.0).size() >= 2):
+		return false   # one expansion at a time (a supply depot at home does not count)
 	if nb <= 1:
 		return true
 	var slots := 0
@@ -2145,6 +2145,17 @@ func _spot_ok(tl: Vector2i, fp: Vector2i, gap: float, lanes: bool) -> bool:
 ## fanning out from the direction of the enemy.
 func _home_spot(bt: String) -> Vector2i:
 	var fp := _fp(bt)
+	if bt == "depot":
+		# the map's home site: a depot spot by the home nodes, designed clear (docs/maps.md)
+		for s in _map_sites:
+			var tl0 := Vector2i(int(s.x), int(s.y))
+			var c0 := Vector2(tl0.x + 1.5, tl0.y + 1.5)
+			if String(s.kind) != "home" or c0.distance_to(_home) > 8.0 or _bad_spots.has(_spot_key(bt, tl0)):
+				continue
+			var taken := _bld.any(func(b): return _v(b).distance_to(c0) < (3.0 + _fp(String(b.type)).x) / 2.0 + 0.5) \
+					or _pending.any(func(p): return Vector2(p.tl.x + 1.5, p.tl.y + 1.5).distance_to(c0) < 3.5)
+			if not taken:
+				return tl0
 	var sim_spots: Variant = _o.get("available", {}).get("build_spots", {}).get("%dx%d" % [fp.x, fp.y], [])
 	var fallback := Vector2i(-1, -1)
 	if typeof(sim_spots) == TYPE_ARRAY:
@@ -2161,13 +2172,16 @@ func _home_spot(bt: String) -> Vector2i:
 	var d := _estart - _home
 	var base_ang := d.angle() if d.length() > 0.5 else 0.785
 	var angles := [0.0, 0.5, -0.5, 1.0, -1.0, 1.5, -1.5, 2.1, -2.1, 2.7, -2.7, 3.14]
-	for r in [5.0, 6.5, 8.0, 9.0]:
+	for r in [5.0, 6.5, 8.0, 9.0, 10.5, 12.0]:
 		for a in angles:
 			var p: Vector2 = _home + Vector2.from_angle(base_ang + float(a)) * float(r)
 			var tl2 := Vector2i(roundi(p.x - fp.x / 2.0), roundi(p.y - fp.y / 2.0))
 			if _bad_spots.has(_spot_key(bt, tl2)):
 				continue
-			if _spot_ok(tl2, fp, 2.0, true):
+			# beyond the hq's own sight radius only where our memory says we have seen every tile
+			if r > 9.0 and not (_is_explored(tl2.x, tl2.y) and _is_explored(tl2.x + fp.x - 1, tl2.y + fp.y - 1)):
+				continue
+			if _spot_ok(tl2, fp, 2.0 if r <= 9.0 else 1.5, true):
 				return tl2
 	return fallback
 
@@ -2327,9 +2341,11 @@ func _produce() -> void:
 	for t in ARMY:
 		total += float(have[t])
 	var avail_train: Variant = _o.get("available", {}).get("train", null)
+	var depth := mini(int(P.queue_depth) + (2 if _brass >= 600 and level != "easy" else 0), 5)
+	var open: Array = []   # [building, trainable army types]
 	for b in _bld:
 		var bt := String(b.type)
-		if not bool(b.get("done", true)) or not PROD.has(bt):
+		if not bool(b.get("done", true)) or not PROD.has(bt) or _queue_len(b) >= depth:
 			continue
 		if bt == "lab" and faction != "suits":
 			continue
@@ -2337,27 +2353,39 @@ func _produce() -> void:
 		if typeof(avail_train) == TYPE_DICTIONARY:
 			can = Array(avail_train.get(str(int(b.id)), []))
 		can = can.filter(func(t): return ARMY.has(t) and float(w.get(t, 0.0)) > 0.0 and _t >= int(_no_try.get(t, 0)))
-		if can.is_empty():
-			continue
-		var depth := int(P.queue_depth) + (2 if _brass >= 600 and level != "easy" else 0)
-		if _queue_len(b) >= mini(depth, 5):
-			continue
+		if not can.is_empty():
+			open.append([b, can])
+	# Fill the largest value deficit first; if that one is short of brass, save for it (so cheap
+	# barracks units cannot starve the factory) and let the others spend only what is left over.
+	var saving := false
+	while not open.is_empty():
+		var bi := -1
 		var best := ""
 		var bd := -INF
-		for t in can:
-			var d := float(w[t]) * (total + _cost(t)) - float(have[t])
-			if d > bd + 0.001:
-				bd = d
-				best = t
-		if best == "":
-			continue
-		if _pop + _upop(best) > _cap or _brass - _reserve < _cost(best):
+		for i in open.size():
+			for t in open[i][1]:
+				if _pop + _upop(t) > _cap:
+					continue
+				var d := float(w[t]) * (total + _cost(t)) - float(have[t])
+				if d > bd + 0.001:
+					bd = d
+					best = t
+					bi = i
+		if bi < 0:
+			break
+		var b: Dictionary = open[bi][0]
+		open.remove_at(bi)
+		var c := _cost(best)
+		if _brass - _reserve < c:
+			if not saving:
+				saving = true
+				_reserve += c
 			continue
 		_add(PR_TRAIN, {"tool": "train", "building": int(b.id), "unit": best, "count": 1})
-		_brass -= _cost(best)
+		_brass -= c
 		_pop += _upop(best)
-		have[best] = float(have[best]) + _cost(best)
-		total += _cost(best)
+		have[best] = float(have[best]) + c
+		total += c
 
 
 # ---------------------------------------------------------------------------
