@@ -56,16 +56,20 @@ func _write(obj: Dictionary) -> void:
 	lines_written += 1
 
 
-func write_start(config: Dictionary, controllers: Array, git_sha: String) -> void:
+## `extra` is appended after the standard fields (the runner adds ruleset, map_name and, when a seat is
+## omniscient, the omniscient flags).
+func write_start(config: Dictionary, controllers: Array, git_sha: String, extra: Dictionary = {}) -> void:
 	var factions: Array = []
 	for p in config.get("players", []):
 		factions.append(str(p.get("faction", "")))
-	_write({
+	var line := {
 		"type": "match_start", "config": config, "seed": int(config.get("seed", 0)),
 		"factions": factions, "controllers": controllers, "git_sha": git_sha,
 		"map": str(config.get("map", "")), "time_mode": str(config.get("time_mode", "fast")),
 		"tick_ms": U.TICK_MS,
-	})
+	}
+	line.merge(extra)
+	_write(line)
 
 
 ## Called when player `p` starts a new decision (snapshot taken at that tick). Closes the

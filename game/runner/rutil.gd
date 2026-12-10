@@ -7,6 +7,28 @@ extends RefCounted
 const TICK_MS := 50
 # Keys whose values are floats in the §5 command schema (except for `build`, where x/y are ints).
 const FLOAT_KEYS := ["x", "y"]
+# Rulesets a match config may name (docs/spec-v2.md §1). A config without "ruleset" is v1.
+const RULESETS := ["v1", "v2"]
+
+
+## The config's ruleset ("v1" when the key is missing).
+static func ruleset_of(config: Dictionary) -> String:
+	return str(config.get("ruleset", "v1"))
+
+
+## Name of the map the sim actually loaded (spec-v2 §1: a v2 config may leave the map to the sim, or say
+## "pool"). Prefers a sim accessor, then the sim's `map_name` property, then observe(0).map.name.
+static func sim_map_name(sim: Variant) -> String:
+	if sim == null:
+		return ""
+	if sim.has_method("map_name"):
+		return str(sim.map_name())
+	if "map_name" in sim:
+		return str(sim.get("map_name"))
+	var o: Variant = sim.observe(0)
+	if o is Dictionary and o.get("map") is Dictionary:
+		return str(o["map"].get("name", ""))
+	return ""
 
 
 ## Godot's JSON parser yields floats for every number. Convert integral floats to ints,

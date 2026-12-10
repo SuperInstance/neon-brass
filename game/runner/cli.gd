@@ -12,7 +12,8 @@ extends RefCounted
 #        llm:<backend>:<model...>       e.g. llm:ollama:qwen2.5:7b-instruct
 #        remote_api:<model>
 #   --f0=hackers|suits --f1=...   --trace=<path> --replay-out=<path> --match-id=<id>
-#   --map=<res://...json> --dev (force dev fake sim + bots) --allow-fake-llm
+#   --map=<res://...json | name | pool> --dev (force dev fake sim + bots) --allow-fake-llm
+#   --ruleset=v1|v2   (docs/spec-v2.md §1; v1 removes the key, since a v1 config carries none)
 
 const U := preload("res://runner/rutil.gd")
 
@@ -105,6 +106,13 @@ static func apply_overrides(cfg_in: Dictionary, opts: Dictionary) -> Dictionary:
 		cfg["match_id"] = str(opts["match-id"])
 	if opts.has("map"):
 		cfg["map"] = str(opts["map"])
+	if opts.has("ruleset"):
+		# MatchRunner.setup rejects anything but v1/v2. v1 is the default, so it leaves the config without the key.
+		var rs := str(opts["ruleset"])
+		if rs == "v1":
+			cfg.erase("ruleset")
+		else:
+			cfg["ruleset"] = rs
 	if opts.has("dev"):
 		cfg["dev_fakes"] = true
 	if opts.has("allow-fake-llm"):
