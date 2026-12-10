@@ -125,3 +125,66 @@ Characters (`worker_hackers`, `worker_suits`, `infantry_hackers`, `infantry_suit
 - `"rim": {intensity, power, base}` on a unit entry replaces the default team rim (0.4, 3.4, look base). The Hackers characters use a thin weak one with no flat team light (0.2, 5, 0), and a warm palette with no blue or near-black, so the hood, coat and pack keep their own colours under the blue night light; team colour stays on the `Team` mesh and the ground ring. The Suits characters keep the default rim.
 - `stride` (tiles per walk cycle, from the stats file) makes the walk clip's speed follow the unit's real speed, so feet do not slide; `"shot_clip": true` makes the `shoot` clip a one-shot recoil that `on_fire` restarts for every shot instead of a loop.
 - Motion test: `godot --resolution 960x540 --path game --write-movie <abs>.avi --fixed-fps 30 -s res://assets/tools/blender/nb_motion.gd -- --scene=duel|workers|cutouts|tanks [--player=0|1] [--follow=<i>] [--dist=5] [--seconds=8]`. Capture: `docs/screens/models/motion_characters_walker.mp4`, frame sheets `motion_sheet_*.jpg`.
+
+## Ruleset v2 (#50)
+
+Everything below only runs under ruleset v2 (`GameData.set_ruleset("v2")`, set by `GameScreen._begin` from `sim.ruleset`) or for types only v2 data has. v1 matches take the old code paths and draw the same; the v1 checks (`--ui-selftest --ui-e2e`, `render_test.gd`, `--hotseat-check`, `audio_audit.gd`, `model_get_check.gd`) pass unchanged.
+
+### Entities
+
+Placeholders with distinct silhouettes, built in `EntityVisual` (`_build_v2_unit`, `_build_v2_building`, `_build_mast`) from Kenney pieces already in the repo (`art_manifest.json` `model.unit.siege.*`, `model.part.*`) plus procedural parts. Every one has a procedural fallback. No new asset files.
+
+| Type | Look |
+|---|---|
+| antiarmor (Spanner / Liquidator) | the faction rifleman a size up (x1.12), a brass launcher tube over the left shoulder with a hot orange charge in its mouth, a charge pack on the back |
+| siege (Pipe Mortar / Auditor) | low cargo crawler with a stubby mortar at 50 degrees on a turntable that turns to the target |
+| drone (Gyro Drone, Suits) | gyro hull with four rotors and a team band, flying at `FLY_ALT` (1.7 tiles) with a bob, plus a ground shadow; `flying` from the view |
+| depot (Relay Shack / Branch Office) | silo with an amber hopper ring beside a faction shack / office; an amber dot on the minimap |
+| turret (Spark Coil / Sentry Post) | 2x2 Hackers spark coil / Suits twin-gun sentry; aims and fires like the HQ gun |
+| lab (Back Room / R&D Floor) | violet glass dome with an orrery and a dish; a violet research bar on its label while it researches (own or spectating) |
+| sensor (Wiretap, Hackers) | 1x1 listening post with a blinking orb and a lime ping ring, drawn see-through for its owner and spectators so they know it is hidden |
+| Neon Mast | lattice pylon: pale violet-white neon (`MAST_NEUTRAL`) when neutral, the owner's colour when held; a capture ring that fills in the capturer's colour (`progress` 0..1, `capturer`), dashed while neutral; overlay bar + "CONTESTED"; a diamond on the minimap |
+
+Masts have `hp` / `max_hp` 0. They never get an hp bar, can't be attacked, double-click / box selection skip them, and a click selects one to show the mast panel.
+
+### Events
+
+| Event | Visual | Sound |
+|---|---|---|
+| `shot` from siege | a glowing shell lobbed in a high arc (`travel_ticks`) with a smoke trail, blast in team colour | `sfx.cannon_heavy` |
+| `shot` from antiarmor | orange charge bolt | `sfx.bang` |
+| `shot` from turret | as the HQ gun | as the HQ gun |
+| `jam` | lightning arc tank -> building; the building's neon stutters with static sparks and a "JAMMED" tag until `until` (or while the view's `jammed` is set) | `sfx.emp` |
+| `sweep` | radar disc at `x, y` with radius `radius` until `until`: rim, range rings, a wave front and a rotating beam | `sfx.alert` (enemy sweeps are silent for a player) |
+| `mast_capture` | flash on the mast; alert + minimap ping | `sfx.steam_whistle`, heard map-wide |
+| `mast_victory` | a flash (light beam) on each of the winner's masts, camera shake | `sfx.alarm`, map-wide, ducks like an HQ kill |
+| `research_done` | violet pulse and sparks on the lab (own or spectating; the enemy's stays secret); toast "<tech> researched" | `ui.confirm` |
+
+The director weights jam 2.5, sweep 1.5 and mast captures 4.
+
+### HUD
+
+- Pop shows `pop/cap (max 60)`. The goal strip adds a masts row (a diamond per mast in its owner's colour with capture %, both hold timers against the victory time, "hold N of M to win"), and a depot goal when the cap is reached.
+- Command card from `GameData` + `observe()`. Worker: depot (E), turret (T), lab (L), sensor (N, Hackers). Buildings: second unit (V) next to Q. Lab: research buttons, a doctrine locks the other one. Suits HQ: sweep (X, then click the map or the minimap). Hackers tank: jam (J, then click an enemy turret or HQ; locked until Overclock). Disabled entries say why (requires, limit, queue full, pop cap and which depot to build, brass, cooldown, doctrine taken, lab busy). Past 6 commands the card switches to 112x44 two-line buttons, so up to 12 fit.
+- Turret placement shows the HQ / depot anchor rings (lime when the ghost is inside). A spot outside them says so.
+- The queue shows research first. Cancel index 0 stops research (spec-v2 §8), so while a lab researches, its first training slot can't be cancelled from here.
+- Every action goes through `GameScreen._submit` -> `Sim.submit`. Sim errors show their detail.
+
+### Match setup and CLI
+
+- Match setup: Rules = Classic (v1) (default) or Depth (v2). v1 lists only v1 maps (v2 maps are filtered out). v2 offers District Two / Canal Cross / Long Haul / Pool by seed and builds `{"ruleset": "v2", "map": <name>|"pool"}`.
+- `godot --path game -- --play|--spectate --ruleset=v2 [--map=<name|path|pool>]`.
+- Map sizes 64, 72 and 80 (and test_small 32) work: camera bounds, minimap, fog, city blocks, lightmap. Street lamps skip the 3x3 around each mast.
+
+### Checks
+
+```sh
+godot --path game -s res://ui/dev/render_test_v2.gd -- --out=<dir> [--swap] [--map=district_two]      # view dicts, no sim
+godot --path game -s res://ui/dev/render_test_v2_sim.gd -- --out=<dir> [--swap] [--map=canal_cross]   # real v2 sim
+godot --path game --resolution 1600x900 -- --play --ruleset=v2 --v2-ui-check=<dir>                      # Hackers HUD
+godot --path game --resolution 1600x900 -- --play --ruleset=v2 --f0=suits --f1=hackers --v2-ui-check=<dir>
+godot --headless --path game -s res://ui/dev/audio_audit.gd                                            # covers the v2 ids
+```
+
+- `render_test_v2_sim.gd` debug-spawns every v2 type for both factions, researches the doctrines in a pre-roll, then runs a fight, a jam, a sweep, a research and a mast win (rules override `victory_ticks` 600). It fails unless every v2 event type and a shot from every armed type came out of the sim, every type built visible geometry, and `win_reason()` is `mast`.
+- `--v2-ui-check` gives every command through clicks, hotkeys and card buttons (38 checks for Hackers, 40 for Suits).
