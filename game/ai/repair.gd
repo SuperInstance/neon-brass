@@ -9,6 +9,13 @@ extends RefCounted
 ##   attack  target:"hq"/"enemy hq"          -> visible or last-known enemy hq id
 ##   train   building that cannot train unit -> a building whose available.train lists it
 ##   build   x,y not in available.build_spots -> nearest suggested spot of that footprint
+## Ruleset v2 only (obs.ruleset "v2"; docs/spec-v2.md), on top of the above:
+##   build   footprints from the v2 data (turret 2x2 -> "2x2" spots); a depot snaps to the nearest 3x3 spot or free
+##           expansion site; a sensor (1x1, any explored open tile) is never moved
+##   research building:"lab" (a type) or a building that cannot start the tech -> a lab whose
+##           available.research lists it (else any own finished lab)
+##   use_ability sweep: unit -> own hq; a target id instead of x,y -> that entity's position
+##   use_ability jam/hijack: unit that lacks the ability -> the own unit with it (ready first) nearest the target
 
 const _Rules = preload("res://ai/game_rules.gd")
 
@@ -40,9 +47,10 @@ static func _num(v: Variant) -> bool:
 
 
 ## call: {"name", "arguments"} or {"tool", ...}. Returns {"call": fixed, "repairs": [String]}.
-static func repair(call: Variant, obs: Dictionary) -> Dictionary:
+static func repair(call: Variant, obs: Dictionary, ruleset: String = "") -> Dictionary:
 	if typeof(call) != TYPE_DICTIONARY:
 		return {"call": call, "repairs": []}
+	var rs := ruleset if ruleset in _Rules.RULESETS else _Rules.ruleset_of(obs)
 	var c: Dictionary = call.duplicate(true)
 	var args: Dictionary
 	var name := ""
@@ -90,7 +98,7 @@ static func repair(call: Variant, obs: Dictionary) -> Dictionary:
 					reps.append("train.building '%s' -> %d" % [want, int(best.id)])
 			_fix_train_building(args, obs, buildings, reps)
 		"build":
-			_snap_build_spot(args, obs, reps)
+			_snap_build_spot(args, obs, reps, rs)
 			var u: Variant = args.get("unit", args.get("worker", null))
 			if u == null or not (_num(u) and own_ids.has(int(float(u))) and own_ids[int(float(u))].get("type", "") == "worker"):
 				var pick := -1
@@ -143,6 +151,8 @@ static func repair(call: Variant, obs: Dictionary) -> Dictionary:
 							args["target"] = int(kb.id)
 				if typeof(args.target) != TYPE_STRING:
 					reps.append("attack.target '%s' -> %d" % [t, int(args.target)])
+	if rs == "v2":
+		_repair_v2(name, args, obs, units, buildings, reps)
 	# Drop foreign ids from unit lists (keep the call if any own id remains).
 	if args.has("units") and typeof(args.units) == TYPE_ARRAY and name in ["move", "attack", "attack_move", "stop", "gather"]:
 		var mine: Array = args.units.filter(func(id): return _num(id) and own_ids.has(int(float(id))))
@@ -192,13 +202,22 @@ static func _fix_train_building(args: Dictionary, obs: Dictionary, buildings: Ar
 
 ## build at x,y that the sim did not suggest -> nearest obs.available.build_spots entry
 ## for that footprint (only when spots are given; otherwise the call is left alone).
-static func _snap_build_spot(args: Dictionary, obs: Dictionary, reps: Array) -> void:
+static func _snap_build_spot(args: Dictionary, obs: Dictionary, reps: Array, rs: String = "v1") -> void:
 	var spots: Variant = obs.get("available", {}).get("build_spots", null)
 	var bt := String(args.get("building", ""))
 	if typeof(spots) != TYPE_DICTIONARY or bt == "" or not _num(args.get("x")) or not _num(args.get("y")):
 		return
-	var fp := _Rules.footprint(bt, String(obs.get("faction", "hackers")))
+	if rs == "v2" and bt == "sensor":
+		return   # 1x1, valid on any explored open tile: nothing to snap to
+	var fp := _Rules.footprint(bt, String(obs.get("faction", "hackers"))) if rs != "v2" \
+		else _Rules.footprint(bt, String(obs.get("faction", "hackers")), "v2")
 	var lst: Variant = spots.get("%dx%d" % [fp.x, fp.y], null)
+	if rs == "v2" and bt == "depot":
+		# A depot also belongs on a free expansion site (its x,y is a valid depot top-left).
+		lst = (lst.duplicate() if typeof(lst) == TYPE_ARRAY else [])
+		for e in obs.get("available", {}).get("expansions", []):
+			if typeof(e) == TYPE_DICTIONARY and (e.get("taken", null) == null or String(e.taken) == ""):
+				lst.append([int(e.get("x", 0)), int(e.get("y", 0))])
 	if typeof(lst) != TYPE_ARRAY or lst.is_empty():
 		return
 	var x := int(float(args.x))
@@ -218,3 +237,97 @@ static func _snap_build_spot(args: Dictionary, obs: Dictionary, reps: Array) -> 
 		args["x"] = int(best[0])
 		args["y"] = int(best[1])
 		reps.append("build (%d,%d) -> suggested spot (%d,%d)" % [x, y, int(best[0]), int(best[1])])
+
+
+# ---------------------------------------------------------------------------
+# Ruleset v2 repairs (research, use_ability variants). Never runs for v1 observations.
+# ---------------------------------------------------------------------------
+
+static func _repair_v2(name: String, args: Dictionary, obs: Dictionary, units: Array, buildings: Array, reps: Array) -> void:
+	match name:
+		"research":
+			_fix_research_building(args, obs, buildings, reps)
+		"use_ability":
+			var ab := String(args.get("ability", args.get("name", args.get("ability_name", "")))).strip_edges().to_lower()
+			if ab == "sweep":
+				_fix_sweep(args, obs, buildings, reps)
+			elif ab in ["jam", "hijack"]:
+				_fix_caster(args, obs, units, ab, reps)
+
+
+## research at a type name or at a building that cannot start the tech -> the lab whose available.research lists it.
+static func _fix_research_building(args: Dictionary, obs: Dictionary, buildings: Array, reps: Array) -> void:
+	var tech := String(args.get("tech", "")).strip_edges().to_lower()
+	var avail: Variant = obs.get("available", {}).get("research", {})
+	var b: Variant = args.get("building", args.get("lab", null))
+	var labs: Array = buildings.filter(func(bd): return String(bd.get("type", "")) == "lab" and bd.get("done", true))
+	if _num(b):
+		var bid := int(float(b))
+		if typeof(avail) == TYPE_DICTIONARY and typeof(avail.get(str(bid))) == TYPE_ARRAY and (tech == "" or avail[str(bid)].has(tech)):
+			return
+		if labs.any(func(l): return int(l.id) == bid) and (typeof(avail) != TYPE_DICTIONARY or avail.is_empty()):
+			return
+	var best := -1
+	if typeof(avail) == TYPE_DICTIONARY:
+		var keys: Array = avail.keys()
+		keys.sort_custom(func(p, q): return int(p) < int(q))
+		for k in keys:
+			if typeof(avail[k]) == TYPE_ARRAY and (tech == "" or avail[k].has(tech)):
+				best = int(k)
+				break
+	if best < 0 and not labs.is_empty() and not _num(b):
+		best = int(labs[0].id)
+	if best >= 0 and (not _num(b) or int(float(b)) != best):
+		args.erase("lab")
+		args["building"] = best
+		reps.append("research.building %s -> lab %d" % [str(b), best])
+
+
+## sweep is cast by the hq at x,y: fix the caster, and turn a target id into its position.
+static func _fix_sweep(args: Dictionary, obs: Dictionary, buildings: Array, reps: Array) -> void:
+	var hq: Dictionary = {}
+	for bd in buildings:
+		if String(bd.get("type", "")) == "hq":
+			hq = bd
+	var u: Variant = args.get("unit", null)
+	if not hq.is_empty() and not (_num(u) and int(float(u)) == int(hq.id)):
+		args["unit"] = int(hq.id)
+		reps.append("use_ability.unit %s -> hq %d (sweep)" % [str(u), int(hq.id)])
+	if not (_num(args.get("x")) and _num(args.get("y"))) and _num(args.get("target")):
+		var tid := int(float(args.target))
+		var lists: Array = [obs.get("visible_enemies", []), obs.get("known_enemy_buildings", []), obs.get("masts", []),
+			obs.get("visible_resources", [])]
+		for lst in lists:
+			for e in lst:
+				if typeof(e) == TYPE_DICTIONARY and int(e.get("id", -1)) == tid:
+					args["x"] = float(e.get("x", 0))
+					args["y"] = float(e.get("y", 0))
+					args.erase("target")
+					reps.append("sweep target %d -> x,y (%d,%d)" % [tid, int(args.x), int(args.y)])
+					return
+
+
+## jam/hijack from a unit that does not have that ability -> the own unit that has it (ready first), nearest the target.
+static func _fix_caster(args: Dictionary, obs: Dictionary, units: Array, ab: String, reps: Array) -> void:
+	var u: Variant = args.get("unit", null)
+	var casters: Array = units.filter(func(x): return String(x.get("ability", "")) == ab)
+	if casters.is_empty():
+		return
+	if _num(u) and casters.any(func(x): return int(x.id) == int(float(u))):
+		return
+	var tp := Vector2(-1, -1)
+	if _num(args.get("target")):
+		for e in obs.get("visible_enemies", []):
+			if int(e.get("id", -1)) == int(float(args.target)):
+				tp = Vector2(float(e.get("x", 0)), float(e.get("y", 0)))
+	var best: Dictionary = {}
+	var best_s := INF
+	for c in casters:
+		var s := (0.0 if int(c.get("ability_ready_in", 0)) <= 0 else 1000.0)
+		if tp.x >= 0:
+			s += Vector2(float(c.get("x", 0)), float(c.get("y", 0))).distance_to(tp)
+		if s < best_s - 0.0001:
+			best_s = s
+			best = c
+	args["unit"] = int(best.id)
+	reps.append("use_ability.unit %s -> %s %d (%s)" % [str(u), String(best.get("type", "")), int(best.id), ab])

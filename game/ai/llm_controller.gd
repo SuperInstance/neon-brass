@@ -18,12 +18,17 @@ extends "res://ai/controller.gd"
 ##   In lite mode thinking defaults off (config think overrides) and max_tokens defaults to 384.
 ##   plan (lite, default true): the reply starts with "PLAN: <1-2 sentences>" so spectators see
 ##   the strategy; the reply text streams into the thinking panel (thinking_partial).
+##   ruleset: "v1" | "v2", used only when the observation has no "ruleset" (obs.ruleset wins; spec-v2 §1).
+##   In v2 every prompt is rules-only (docs/spec-v2.md, rules-only principle): "lite" and "rules" both give the v2
+##   rules prompt and text state with no advisor, "full" the v2 rules prompt with the JSON observation. Tools come
+##   from tools_v2.json and validation uses the v2 table.
 
 const _Prompt = preload("res://ai/prompt.gd")
 const _Tools = preload("res://ai/tools.gd")
 const _Reasoning = preload("res://ai/reasoning.gd")
 const _Repair = preload("res://ai/repair.gd")
 const _Advisor = preload("res://ai/advisor.gd")
+const _Rules = preload("res://ai/game_rules.gd")
 
 var client: RefCounted
 var notes = _Prompt.Notes.new()
@@ -40,6 +45,7 @@ var advisor_pick := true
 var max_commands := 6
 var plan := true
 var _advice: Dictionary = {}
+var _ruleset := "v1"
 
 
 func _init(p_player: int = 0, p_config: Dictionary = {}, p_faction: String = "", p_client: RefCounted = null) -> void:
@@ -65,9 +71,19 @@ func describe() -> String:
 
 
 func prompt_meta() -> Dictionary:
-	return {"backend": client.backend if client else "", "model": client.model if client else "",
+	var pm := {"backend": client.backend if client else "", "model": client.model if client else "",
 		"system_hash": _system_hash, "native_tools": client.native_tools if client else false,
 		"prompt_style": "rules" if rules_only else ("lite" if lite else "full"), "advisor": use_advisor, "plan": plan}
+	if _ruleset == "v2":
+		pm["ruleset"] = "v2"
+		pm["prompt_style"] = "full" if not lite else "rules"
+		pm["advisor"] = false
+	return pm
+
+
+## The ruleset to play: obs.ruleset (spec-v2 §1), else ctx.ruleset, else this controller's config "ruleset", else v1.
+func ruleset_for(obs: Dictionary, ctx: Dictionary = {}) -> String:
+	return _Rules.ruleset_of(obs, _Rules.ruleset_of(ctx, String(config.get("ruleset", "v1"))))
 
 
 func prepare() -> Dictionary:
@@ -86,15 +102,22 @@ func abort() -> void:
 
 func build_messages(obs: Dictionary, ctx: Dictionary) -> Array:
 	var f := faction if faction != "" else String(obs.get("faction", "hackers"))
+	_ruleset = ruleset_for(obs, ctx)
 	var sys: String
 	var user: String
 	if lite:
-		var lm := lite_messages(obs, ctx, f, notes.get_all(), {"native_tools": client.native_tools,
+		var opts := {"native_tools": client.native_tools,
 			"hybrid_prompt": client.hybrid_prompt, "max_commands": max_commands, "advisor": use_advisor,
-			"advisor_pick": advisor_pick, "plan": plan, "rules": rules_only})
+			"advisor_pick": advisor_pick, "plan": plan, "rules": rules_only}
+		if _ruleset == "v2":
+			opts["ruleset"] = "v2"
+		var lm := lite_messages(obs, ctx, f, notes.get_all(), opts)
 		_advice = lm.advice
 		sys = lm.system
 		user = lm.user
+	elif _ruleset == "v2":
+		sys = _Prompt.system_prompt(f, client.native_tools, client.hybrid_prompt, "v2")
+		user = _Prompt.user_message(obs, ctx, notes.get_all())
 	else:
 		sys = _Prompt.system_prompt(f, client.native_tools, client.hybrid_prompt)
 		user = _Prompt.user_message(obs, ctx, notes.get_all())
@@ -105,7 +128,8 @@ func build_messages(obs: Dictionary, ctx: Dictionary) -> Array:
 ## The lite prompt an LLM in this seat gets: {system, user, advice}. Shared with ScriptedBot's
 ## record_prompt mode, so a scripted teacher's trace rows carry exactly the student's input.
 ## opts: native_tools (true), hybrid_prompt (false), max_commands (6), advisor (true),
-## advisor_pick (true), plan (true), rules (false: the rules-only prompt, no advisor).
+## advisor_pick (true), plan (true), rules (false: the rules-only prompt, no advisor),
+## ruleset (default obs.ruleset, else v1). v2 is always the rules-only prompt with no advisor (spec-v2 rules-only principle).
 static func lite_messages(obs: Dictionary, ctx: Dictionary, f: String, note_list: Array, opts: Dictionary) -> Dictionary:
 	var native: bool = bool(opts.get("native_tools", true))
 	var hybrid: bool = bool(opts.get("hybrid_prompt", false))
@@ -113,6 +137,9 @@ static func lite_messages(obs: Dictionary, ctx: Dictionary, f: String, note_list
 	var pick: bool = adv_on and bool(opts.get("advisor_pick", true))
 	var pl: bool = bool(opts.get("plan", true))
 	var mc: int = clampi(int(opts.get("max_commands", 6)), 1, _Tools.MAX_COMMANDS)
+	if _Rules.ruleset_of(obs, String(opts.get("ruleset", "v1"))) == "v2":
+		return {"system": _Prompt.system_prompt_rules(native, hybrid, mc, pl, "v2"),
+			"user": _Prompt.user_message_rules(obs, ctx, note_list, f, pl), "advice": {}}
 	if bool(opts.get("rules", false)):
 		return {"system": _Prompt.system_prompt_rules(native, hybrid, mc, pl),
 			"user": _Prompt.user_message_rules(obs, ctx, note_list, f, pl), "advice": {}}
@@ -132,7 +159,8 @@ func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:
 	busy = true
 	_abort_requested = false
 	var t0 := Time.get_ticks_msec()
-	var tools: Array = _Tools.openai_tools()
+	_ruleset = ruleset_for(obs, ctx)
+	var tools: Array = _Tools.openai_tools(PackedStringArray(), _ruleset)
 	var attempts := 0
 	var res: Dictionary = {}
 	var messages: Array = []
@@ -164,7 +192,7 @@ func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:
 	var latency: int = Time.get_ticks_msec() - t0
 	var timed_out: bool = bool(res.get("timed_out", false)) or latency >= max_think_ms
 	var cr := commands_from_reply(String(res.get("thinking", "")), String(res.get("content", "")), res.get("tool_calls", []),
-		obs, _advice if advisor_pick else {}, bool(config.get("repair", true)), max_commands)
+		obs, _advice if advisor_pick else {}, bool(config.get("repair", true)), max_commands, _ruleset)
 	var ex: Dictionary = cr.ex
 	var used: Array = cr.used
 	var repairs: Array = cr.repairs
@@ -195,7 +223,7 @@ func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:
 		"tool_calls_raw": ex.calls, "plan": _Prompt.extract_plan(String(res.get("content", ""))), "rejected": batch.rejected, "dropped": batch.dropped,
 		"notes": batch.notes, "repairs": repairs, "first_token_ms": res.get("first_token_ms", -1), "attempts": attempts,
 	}
-	if use_advisor:
+	if use_advisor and _ruleset != "v2":
 		raw["advisor_used"] = used
 		raw["advisor_calls"] = _advice.get("calls", [])
 		raw["advisor_followed"] = _followed(_advice.get("calls", []), commands)
@@ -214,9 +242,11 @@ func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:
 ## advisor `USE n` picks (when `pick_advice` is the advisor dict; {} = off), observation-aware
 ## repair, then §5 validate_batch. Shared with the GRPO branch server (runner/branch_server.gd), so a
 ## scored reply is turned into exactly the commands the game would submit.
+## `ruleset` "" = obs.ruleset (v1 when absent); v2 validates against the v2 tool table.
 ## Returns {"ex": extract() dict, "used": [advisor picks], "repairs": [String], "batch": validate_batch() dict}.
 static func commands_from_reply(thinking_field: String, content: String, native_calls: Array, obs: Dictionary,
-		pick_advice: Dictionary, do_repair: bool, max_cmds: int) -> Dictionary:
+		pick_advice: Dictionary, do_repair: bool, max_cmds: int, ruleset: String = "") -> Dictionary:
+	var rs := ruleset if ruleset in _Rules.RULESETS else _Rules.ruleset_of(obs)
 	var ex := _Reasoning.extract(thinking_field, content, native_calls)
 	var map: Dictionary = obs.get("map", {})
 	var calls: Array = ex.calls
@@ -231,11 +261,11 @@ static func commands_from_reply(thinking_field: String, content: String, native_
 	if do_repair:
 		var fixed: Array = []
 		for c in calls:
-			var rp := _Repair.repair(c, obs)
+			var rp := _Repair.repair(c, obs, rs)
 			fixed.append(rp.call)
 			repairs.append_array(rp.repairs)
 		calls = fixed
-	var batch := _Tools.validate_batch(calls, int(map.get("w", 64)), int(map.get("h", 64)), max_cmds)
+	var batch := _Tools.validate_batch(calls, int(map.get("w", 64)), int(map.get("h", 64)), max_cmds, rs)
 	return {"ex": ex, "used": used, "repairs": repairs, "batch": batch}
 
 

@@ -18,7 +18,11 @@ const NOTES_KEPT := 3
 
 
 ## System prompt. `native_tools` = the backend accepts an OpenAI `tools` list.
-static func system_prompt(faction: String, native_tools: bool = true, text_protocol: bool = false) -> String:
+## v2 (docs/spec-v2.md): rules only, like every v2 prompt (the rules-only system prompt with a JSON-observation turn
+## line); no strategy text.
+static func system_prompt(faction: String, native_tools: bool = true, text_protocol: bool = false, ruleset: String = "v1") -> String:
+	if ruleset == "v2":
+		return system_prompt_rules(native_tools, text_protocol, _Tools.MAX_COMMANDS, false, "v2", true)
 	var lines := PackedStringArray()
 	lines.append("You are the AI commander in NEON BRASS, a 1v1 real-time strategy game set in a steampunk city lit by neon. Hackers fight Corporate Suits.")
 	lines.append(FACTION_BLURB.get(faction, FACTION_BLURB.hackers))
@@ -206,7 +210,10 @@ static func system_prompt_lite(faction: String, native_tools: bool, text_protoco
 # order, no advisor. The user message says which side the model plays.
 # ---------------------------------------------------------------------------
 
-static func system_prompt_rules(native_tools: bool, text_protocol: bool, max_cmds: int, plan: bool = true) -> String:
+static func system_prompt_rules(native_tools: bool, text_protocol: bool, max_cmds: int, plan: bool = true,
+		ruleset: String = "v1", json_obs: bool = false) -> String:
+	if ruleset == "v2":
+		return _system_prompt_rules_v2(native_tools, text_protocol, max_cmds, plan, json_obs)
 	var lines := PackedStringArray()
 	lines.append("You command one side in NEON BRASS, a 1v1 real-time strategy game: the Hackers against the Corporate Suits. The state tells you which side you play.")
 	lines.append("")
@@ -251,6 +258,306 @@ static func user_message_rules(obs: Dictionary, ctx: Dictionary, notes: Array, f
 	# No per-turn cost line: scripted recordings take 0 ms, so training prompts could never show it (the system
 	# prompt states that thinking time is game time).
 	return head + "\n" + user_message_lite(obs, ctx, notes, {}, false, plan, true, false)
+
+
+# ---------------------------------------------------------------------------
+# Ruleset v2 (docs/spec-v2.md): rules-only system prompt and state text. Rules and state only: no strategy, no build
+# order, no advisor. Every number in the system prompt comes from game/data/v2 (AiGameRules._reference_v2).
+# ---------------------------------------------------------------------------
+
+static func _system_prompt_rules_v2(native_tools: bool, text_protocol: bool, max_cmds: int, plan: bool, json_obs: bool) -> String:
+	var rd := _Rules.rules("v2")
+	var m: Dictionary = rd.get("mast", {})
+	var lines := PackedStringArray()
+	lines.append("You command one side in NEON BRASS, a 1v1 real-time strategy game: the Hackers against the Corporate Suits. The state tells you which side you play.")
+	lines.append("")
+	lines.append("HOW A MATCH ENDS (checked in this order)")
+	lines.append("- Destroy the enemy hq to win.")
+	lines.append("- A player with no units, nothing in production and too little brass to train any unit loses.")
+	if int(m.get("victory_ticks", 0)) > 0:
+		lines.append("- Mast victory: a player who owns more than half of the masts for %d ticks (%s s) in a row wins. Losing the majority resets that player's count to 0." % [
+			int(m.victory_ticks), _Rules._secs(float(m.victory_ticks))])
+	lines.append("- If both hqs stand at the tick limit, the player whose hq has more of its hp left (as a percentage) wins; equal is a draw.")
+	lines.append("")
+	lines.append("TIME, MAP, FOG")
+	lines.append("- 20 ticks = 1 second. The state gives the map size in tiles; x grows to the right, y grows down.")
+	lines.append("- You see only what is within vision of your units, buildings and masts. Known enemy buildings are where you last saw them.")
+	lines.append("- " + THINK_TIME_RULE + " Meanwhile your units keep following their last orders.")
+	lines.append("")
+	lines.append_array(_Rules.rules_reference("v2"))
+	lines.append("")
+	lines.append("EACH TURN")
+	if json_obs:
+		lines.append("- You get the state as a JSON observation. Use only the ids, build spots, expansion sites and brass nodes it lists.")
+	else:
+		lines.append("- You get the state. Use only the ids, build spots, expansion sites and brass nodes it lists.")
+	if plan:
+		lines.append("- Start with one line PLAN: 1-2 short sentences on what you are doing now and why. Spectators read it.")
+		lines.append("- Then at most %d tool calls. No other text." % max_cmds)
+	else:
+		lines.append("- Reply with ONE short sentence, then at most %d tool calls. No other text." % max_cmds)
+	lines.append("- wait(ticks) asks to be called again after that many ticks.")
+	if not native_tools or text_protocol:
+		lines.append("")
+		lines.append("TOOLS")
+		lines.append(_Tools.tool_list_text("v2"))
+		lines.append("")
+		lines.append("OUTPUT FORMAT: %s, then one block per command exactly like:" % ("the PLAN line" if plan else "one short sentence"))
+		lines.append("<tool_call>{\"name\": \"gather\", \"arguments\": {\"units\": [21, 22], \"node\": 55}}</tool_call>")
+		lines.append("Output nothing after the last </tool_call>.")
+	return "\n".join(lines)
+
+
+static func _pt(x: Variant, y: Variant) -> String:
+	return "(%d,%d)" % [int(float(x)), int(float(y))]
+
+
+static func _ids_list(v: Variant) -> Array:
+	return v if typeof(v) == TYPE_ARRAY else []
+
+
+## v2 state for the rules-only user message (spec-v2 §7): resources and pop, tech and doctrine, own hq/buildings (queues,
+## research, jammed, sweep), bases and saturation, workers (idle, waiting), army by type with ability readiness, enemies
+## (labs with their doctrine), masts and the mast-victory clocks, expansion sites, brass nodes by base, and what can be
+## trained, researched and built where. Facts only.
+static func state_text_v2(obs: Dictionary) -> String:
+	var L := PackedStringArray()
+	var res: Dictionary = obs.get("resources", {})
+	var own: Dictionary = obs.get("own", {})
+	var map: Dictionary = obs.get("map", {})
+	var base_r := float(_Rules.rules("v2").get("base_radius_tiles", 10))
+	L.append("Map %s, %dx%d tiles." % [String(map.get("name", "?")), int(map.get("w", 64)), int(map.get("h", 64))])
+	L.append("Brass %d. Pop %d/%d (max %d)." % [int(res.get("brass", 0)), int(res.get("pop", 0)), int(res.get("pop_cap", 0)),
+		int(res.get("pop_max", _Rules.rules("v2").get("pop_max", 60)))])
+	# Tech and doctrine.
+	var tech: Dictionary = obs.get("tech", {}) if typeof(obs.get("tech")) == TYPE_DICTIONARY else {}
+	var tp := PackedStringArray()
+	var doc: Variant = tech.get("doctrine", null)
+	tp.append("doctrine %s" % (String(doc) if doc != null and String(doc) != "" else "none"))
+	var done: Array = _ids_list(tech.get("done", []))
+	tp.append("done %s" % (", ".join(PackedStringArray(done)) if not done.is_empty() else "none"))
+	for r in _ids_list(tech.get("researching", [])):
+		tp.append("researching %s at lab %d (%d ticks left)" % [String(r.get("tech", "?")), int(r.get("building", -1)), int(r.get("left_ticks", 0))])
+	L.append("Tech: " + "; ".join(tp) + ".")
+	# HQ.
+	var hq: Variant = own.get("hq")
+	var hq_pos := Vector2.ZERO
+	if typeof(hq) == TYPE_DICTIONARY and not hq.is_empty():
+		hq_pos = Vector2(float(hq.get("x", 0)), float(hq.get("y", 0)))
+		var s := "Your hq: id %d at %s, hp %d/%d, queue %d" % [int(hq.id), _pos(hq), int(hq.get("hp", 0)), int(hq.get("max_hp", hq.get("hp", 0))), hq.get("queue", []).size()]
+		s += _ability_text(hq) + (", jammed" if hq.get("jammed", false) else "")
+		L.append(s + ".")
+	else:
+		L.append("Your hq is destroyed.")
+	# Other buildings.
+	var bl := PackedStringArray()
+	for b in own.get("buildings", []):
+		var s := "%s %d at %s" % [String(b.get("type", "?")), int(b.id), _pos(b)]
+		if not b.get("done", true):
+			s += " (under construction%s)" % ((" %d%%" % int(b.progress)) if b.has("progress") else "")
+		var q: Array = b.get("queue", [])
+		if not q.is_empty() or String(b.get("type", "")) in ["barracks", "factory"]:
+			s += " queue %d" % q.size()
+		if typeof(b.get("researching")) == TYPE_DICTIONARY:
+			s += " researching %s (%d ticks left)" % [String(b.researching.get("tech", "?")), int(b.researching.get("left_ticks", 0))]
+		if int(b.get("hp", 0)) < int(b.get("max_hp", b.get("hp", 0))):
+			s += " hp %d/%d" % [int(b.hp), int(b.max_hp)]
+		if b.get("jammed", false):
+			s += " jammed"
+		bl.append(s + _ability_text(b))
+	L.append("Your buildings: " + ("; ".join(bl) if not bl.is_empty() else "none besides the hq") + ".")
+	# Bases (finished drop-offs) and their saturation.
+	var bases: Array = _ids_list(obs.get("bases", []))
+	if not bases.is_empty():
+		var bp := PackedStringArray()
+		for b in bases:
+			bp.append("%s %d at %s: %d nodes, %d brass left, %d mining, %d waiting" % [String(b.get("type", "?")), int(b.get("id", -1)),
+				_pt(b.get("x", 0), b.get("y", 0)), _count(b.get("nodes", 0)), int(b.get("brass_left", 0)), _count(b.get("miners", 0)),
+				_count(b.get("waiting", 0))])
+		L.append("Your bases (drop-offs): " + "; ".join(bp) + ".")
+	# Units.
+	var units: Array = own_units(obs)
+	var workers: Array = units.filter(func(u): return String(u.get("type", "")) == "worker")
+	var idle: Array = workers.filter(func(u): return String(u.get("state", "")) == "idle")
+	var waiting: Array = workers.filter(func(u): return bool(u.get("waiting", false)))
+	var wl := "Your workers: %d" % workers.size()
+	if not workers.is_empty():
+		wl += " [ids %s]" % _ids_text(workers, 40)
+	wl += " (%d idle%s" % [idle.size(), (": " + _ids_text(idle)) if not idle.is_empty() else ""]
+	var nwait := waiting.size()
+	var sw: Variant = obs.get("summary", {}).get("waiting_workers", null)
+	if waiting.is_empty() and sw != null:
+		nwait = _count(sw)
+	if nwait > 0:
+		wl += ", %d waiting at busy nodes%s" % [nwait, (": " + _ids_text(waiting, 12)) if not waiting.is_empty() else ""]
+	L.append(wl + ").")
+	for t in ["infantry", "antiarmor", "tank", "siege", "drone"]:
+		var g: Array = units.filter(func(u): return String(u.get("type", "")) == t)
+		if g.is_empty():
+			continue
+		var c := Vector2.ZERO
+		for u in g:
+			c += Vector2(float(u.x), float(u.y))
+		c /= g.size()
+		var s := "Your %s: %d [ids %s] around (%d,%d)" % [t, g.size(), _ids_text(g), int(c.x), int(c.y)]
+		var ab := ""
+		var ready: Array = []
+		var later: Array = []
+		for u in g:
+			if String(u.get("ability", "")) != "":
+				ab = String(u.ability)
+				if int(u.get("ability_ready_in", 0)) <= 0:
+					ready.append(u)
+				else:
+					later.append(int(u.ability_ready_in))
+		if ab != "":
+			s += "; %s ready: %s" % [ab, _ids_text(ready, 8) if not ready.is_empty() else "none"]
+			if ready.is_empty() and not later.is_empty():
+				later.sort()
+				s += " (next in %d ticks)" % later[0]
+		L.append(s + ".")
+	# Enemies.
+	var en: Array = obs.get("visible_enemies", [])
+	if en.is_empty():
+		L.append("Visible enemies: none.")
+	else:
+		var by_t := {}
+		var order: Array = []
+		for e in en:
+			var t := String(e.get("type", "?"))
+			if not by_t.has(t):
+				by_t[t] = []
+				order.append(t)
+			by_t[t].append(e)
+		var parts := PackedStringArray()
+		for t in order:
+			var g: Array = by_t[t]
+			var s := "%d %s [ids %s] near %s" % [g.size(), t, _ids_text(g, 8), _pos(g[0])]
+			for e in g:
+				if e.get("doctrine", null) != null and String(e.doctrine) != "":
+					s += " (lab %d doctrine %s)" % [int(e.id), String(e.doctrine)]
+			parts.append(s)
+		L.append("Visible enemies: " + "; ".join(parts) + ".")
+	var kb := PackedStringArray()
+	for k in obs.get("known_enemy_buildings", []):
+		var s := "%s %d at %s" % [String(k.get("type", "?")), int(k.id), _pos(k)]
+		if k.get("doctrine", null) != null and String(k.doctrine) != "":
+			s += " doctrine %s" % String(k.doctrine)
+		kb.append(s)
+	if not kb.is_empty():
+		L.append("Known enemy buildings: " + "; ".join(kb) + ".")
+	var es: Variant = map.get("enemy_start", null)
+	if typeof(es) == TYPE_ARRAY and es.size() >= 2:
+		L.append("Enemy start position (their hq unless seen elsewhere): (%d,%d)." % [int(es[0]), int(es[1])])
+	# Masts.
+	var masts: Array = _ids_list(obs.get("masts", []))
+	if not masts.is_empty():
+		var mp := PackedStringArray()
+		for m in masts:
+			var s := "%d at %s %s" % [int(m.get("id", -1)), _pt(m.get("x", 0), m.get("y", 0)), _who(m.get("owner", "none"))]
+			var cap: Variant = m.get("capturing", null)
+			if cap != null and String(cap) != "" and int(m.get("progress", 0)) > 0:
+				s += ", %s capturing %d%%" % ["you" if String(cap) == "you" else "enemy", int(m.progress)]
+			if m.get("contested", false):
+				s += ", contested"
+			mp.append(s)
+		var mh: Dictionary = obs.get("mast_hold", {}) if typeof(obs.get("mast_hold")) == TYPE_DICTIONARY else {}
+		var hold := ""
+		if not mh.is_empty():
+			hold = " Majority hold: you %d, enemy %d of %d ticks needed; a majority is %d masts." % [int(mh.get("you", 0)),
+				int(mh.get("enemy", 0)), int(mh.get("need", _Rules.rules("v2").get("mast", {}).get("victory_ticks", 0))),
+				int(mh.get("majority", masts.size() / 2 + 1))]
+		L.append("Masts: " + "; ".join(mp) + "." + hold)
+	# Expansion sites.
+	var av: Dictionary = obs.get("available", {})
+	var ex: Array = _ids_list(av.get("expansions", []))
+	if not ex.is_empty():
+		var xp := PackedStringArray()
+		for x in ex:
+			var tk: Variant = x.get("taken", null)
+			xp.append("%s %s %d nodes %d brass %s" % [String(x.get("kind", "site")), _pt(x.get("x", 0), x.get("y", 0)),
+				_count(x.get("nodes", 0)), int(x.get("brass_left", 0)), "free" if tk == null or String(tk) == "" else ("yours" if String(tk) == "you" else "enemy")])
+		L.append("Expansion sites (depot top-left x,y): " + "; ".join(xp) + ".")
+	# Brass nodes, grouped by the base they belong to (within the base radius), nearest first.
+	var nodes: Array = obs.get("visible_resources", []).filter(func(r): return int(r.get("amount", 1)) > 0)
+	var anchors: Array = []
+	for b in bases:
+		anchors.append({"label": "%s %d" % [String(b.get("type", "?")), int(b.get("id", -1))], "p": Vector2(float(b.get("x", 0)), float(b.get("y", 0)))})
+	if anchors.is_empty() and typeof(hq) == TYPE_DICTIONARY and not hq.is_empty():
+		anchors.append({"label": "hq %d" % int(hq.id), "p": hq_pos})
+	var used := {}
+	var np := PackedStringArray()
+	for a in anchors:
+		var near: Array = nodes.filter(func(n): return not used.has(int(n.id)) and Vector2(float(n.x), float(n.y)).distance_to(a.p) <= base_r)
+		near.sort_custom(func(p, q): return Vector2(float(p.x), float(p.y)).distance_to(a.p) < Vector2(float(q.x), float(q.y)).distance_to(a.p))
+		var nl := PackedStringArray()
+		for n in near.slice(0, 6):
+			used[int(n.id)] = true
+			nl.append("%d at %s %d left" % [int(n.id), _pos(n), int(n.get("amount", 0))])
+		if not nl.is_empty():
+			np.append("at %s: %s" % [a.label, ", ".join(nl)])
+	var other: Array = nodes.filter(func(n): return not used.has(int(n.id)))
+	if not other.is_empty():
+		var ref := hq_pos if typeof(hq) == TYPE_DICTIONARY and not hq.is_empty() else Vector2.ZERO
+		other.sort_custom(func(p, q): return Vector2(float(p.x), float(p.y)).distance_to(ref) < Vector2(float(q.x), float(q.y)).distance_to(ref))
+		var ol := PackedStringArray()
+		for n in other.slice(0, 6):
+			ol.append("%d at %s %d left" % [int(n.id), _pos(n), int(n.get("amount", 0))])
+		np.append("elsewhere: %s%s" % [", ".join(ol), (" (+%d more)" % (other.size() - 6)) if other.size() > 6 else ""])
+	L.append("Brass nodes " + ("; ".join(np) if not np.is_empty() else "none visible") + ".")
+	# What can be done now.
+	var tl := PackedStringArray()
+	var tr: Variant = av.get("train", {})
+	if typeof(tr) == TYPE_DICTIONARY:
+		for k in tr:
+			tl.append("building %s: %s" % [k, ",".join(PackedStringArray(tr[k]))])
+	if not tl.is_empty():
+		L.append("Can train: " + "; ".join(tl) + ".")
+	var rl := PackedStringArray()
+	var rs: Variant = av.get("research", {})
+	if typeof(rs) == TYPE_DICTIONARY:
+		for k in rs:
+			if typeof(rs[k]) == TYPE_ARRAY and not rs[k].is_empty():
+				rl.append("lab %s: %s" % [k, ",".join(PackedStringArray(rs[k]))])
+	if not rl.is_empty():
+		L.append("Can research: " + "; ".join(rl) + ".")
+	var bb: Array = av.get("build", [])
+	if not bb.is_empty():
+		var bs: Variant = av.get("build_spots", {})
+		var sp := PackedStringArray()
+		if typeof(bs) == TYPE_DICTIONARY:
+			for k in bs:
+				var pts := PackedStringArray()
+				for s in bs[k]:
+					pts.append("(%d,%d)" % [int(s[0]), int(s[1])])
+				sp.append("%s %s" % [k, " ".join(pts) if not pts.is_empty() else "none"])
+		L.append("Can build: %s; valid spots (top-left x,y): %s." % [", ".join(PackedStringArray(bb)), "; ".join(sp) if not sp.is_empty() else "none right now"])
+	var evs: Array = obs.get("events", [])
+	if not evs.is_empty():
+		L.append("Recent events: " + "; ".join(PackedStringArray(evs.slice(maxi(0, evs.size() - 5)))) + ".")
+	return "\n".join(L)
+
+
+## ", sweep ready" / ", sweep ready in 120 ticks" for a building with an ability (spec-v2 §7).
+static func _ability_text(b: Dictionary) -> String:
+	if String(b.get("ability", "")) == "":
+		return ""
+	var t := int(b.get("ability_ready_in", 0))
+	return ", %s ready" % String(b.ability) if t <= 0 else ", %s ready in %d ticks" % [String(b.ability), t]
+
+
+static func _who(o: Variant) -> String:
+	var s := String(o) if o != null else "none"
+	return "yours" if s == "you" else ("enemy" if s == "enemy" else "neutral")
+
+
+## A count field that may arrive as an int or as a list of ids.
+static func _count(v: Variant) -> int:
+	if typeof(v) == TYPE_ARRAY:
+		return v.size()
+	if typeof(v) in [TYPE_INT, TYPE_FLOAT]:
+		return int(v)
+	return 0
 
 
 static func _call_text(c: Dictionary, text_protocol: bool) -> String:
@@ -302,6 +609,8 @@ static func _pos(e: Dictionary) -> String:
 ## all_worker_ids (rules prompt): list every worker id, not only idle ones, so a model without the
 ## advisor can pick a worker to build or move.
 static func state_text(obs: Dictionary, all_worker_ids: bool = false) -> String:
+	if _Rules.ruleset_of(obs) == "v2":
+		return state_text_v2(obs)
 	var L := PackedStringArray()
 	var res: Dictionary = obs.get("resources", {})
 	var own: Dictionary = obs.get("own", {})
