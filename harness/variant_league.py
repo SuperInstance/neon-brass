@@ -396,8 +396,9 @@ V2_ARCHETYPES = {
                "turrets": [0, 1], "mast_squad": 0,
                "comp": {"infantry": (1, 3), "antiarmor": (1, 2), "tank": (2, 4), "siege": (0, 2), "drone": (0, 1)},
                "first_wave": (14, 18), "wave_growth": (3, 5), "attack_after": (5400, 7200), "advantage": (0.0, 0.8)},
-    # fast expansions, many workers, logistics, a late big army
-    "boom": {"workers": (30, 44), "expand_at": (1200, 2400), "expand_sat": (0.5, 0.7), "max_bases": (3, 4),
+    # fast expansions, more workers than normal (past ~2 saturated bases extra workers only shrink the maxed army
+    # under the 60 pop cap, docs/ai.md), logistics, a late big army
+    "boom": {"workers": (24, 34), "expand_at": (1200, 2400), "expand_sat": (0.5, 0.7), "max_bases": (2, 3),
              "depot_slack": (5, 8), "turrets": [0, 1, 1], "turret_at": (2400, 4000), "lab_at": (3000, 6000),
              "upgrades": [["logistics", "weapons", "armor"], ["logistics", "weapons"], ["logistics"]],
              "max_barracks": (2, 3), "max_factory": (1, 2), "factory_at": (3600, 6000), "first_wave": (18, 24),
@@ -406,7 +407,8 @@ V2_ARCHETYPES = {
     "turtle": {"turrets": (2, 4), "turret_at": (1800, 3000), "expand_at": [-1, 6000, 9000], "max_bases": [1, 2],
                "lab_at": (2400, 3600), "doctrine_at": (3000, 4800), "upgrades": [["armor", "weapons"], ["armor"]],
                "hackers": {"doctrine": ["overclock", "none"]}, "suits": {"doctrine": "fortress"},
-               "defend_radius": (16.0, 22.0), "home_guard": (0, 3), "stage_fwd": (3.0, 6.0), "mast_squad": 0,
+               "defend_radius": (16.0, 22.0), "home_guard": (0, 3), "stage_fwd": (3.0, 6.0), "mast_squad": [0, 2, 3],
+               "mast_at": (2400, 4800),
                "harass": 0, "comp": {"infantry": (1, 3), "antiarmor": (1, 3), "tank": (1, 3), "siege": (2, 4), "drone": 0},
                "first_wave": (18, 24), "attack_after": (10800, 14400), "advantage": (1.3, 2.0), "all_in": False,
                "counter_attack": True},
