@@ -28,8 +28,17 @@ const DOCTRINE_SWAP := {"swarm": "drone_wing", "drone_wing": "swarm", "overclock
 const SITE_ORDER := {"natural": 0, "third": 1, "centre": 2, "home": 3}
 const BUILD_TIMEOUT := 200   # ticks for a build order to show its construction site
 const STALL_TICKS := 900     # an unfinished site whose progress has not moved for this long is abandoned
+const LOST_TICKS := 40       # ... or this long when its builder is no longer ours (dead or hijacked)
 const EXP_WALK_TICKS := 1500 # a worker sent to explore an expansion site gets this long
+const MAST_COOL := 1500      # a mast where the squad lost a unit or fell back is left alone this long
+const FLOAT_TICKS := 300     # brass floating this long with all production busy buys extra production
+const FOCUS_RADIUS := 7.5    # focus fire: armed enemies this close to the army's body are targets
+const FOCUS_TARGETS := 3     # focus fire: at most this many targets at once
+const FOCUS_EVERY := 40      # focus fire: re-issue at least this often while the targets live
 const CELL := 4              # explored-memory cell size in tiles
+## Ring trap margins (see _ring_trap): the sim's gather range is 1.3 tiles, deposit and build range 0.9.
+const TRAP_GATHER := 1.35
+const TRAP_REACH := 0.85
 const TEACHER_PROMPT := {"native_tools": true, "plan": true, "max_commands": 12}
 
 ## Command priorities: when a decision has more than 11 commands, the highest numbers are dropped.
@@ -48,7 +57,7 @@ const PR_RALLY := 9
 const DEFAULTS := {
 	"every": 20, "reissue": 100, "queue_depth": 2,
 	# economy
-	"workers": 24, "workers_per_node": 2, "depot_slack": 4, "expand_at": 6000, "expand_sat": 0.8, "max_bases": 2,
+	"workers": 22, "workers_per_node": 2, "depot_slack": 4, "expand_at": 3000, "expand_sat": 0.8, "max_bases": 2,
 	# production
 	"barracks_at": 7, "max_barracks": 2, "factory_at": 3600, "max_factory": 1,
 	"comp": {"infantry": 3, "antiarmor": 1, "tank": 2, "siege": 0.5, "drone": 0},
@@ -63,9 +72,11 @@ const DEFAULTS := {
 	"scout_at": 2400, "rescout": 4800, "sweeps": true, "sensors": 1,
 	"adaptive": false,
 	# army (the v1 knobs)
-	"attack_after": 4800, "first_wave": 10, "wave_growth": 3, "advantage": 1.0, "retreat_frac": 0.3,
+	"attack_after": 4800, "first_wave": 14, "wave_growth": 3, "advantage": 1.3, "retreat_frac": 0.3,
 	"target": "hq", "harass": 0, "harass_at": 2400, "regroup": true, "focus_hq": true, "stage_fwd": 7.0,
 	"all_in": false, "hijack": true, "value_compare": true,
+	# micro
+	"focus_fire": false,
 }
 
 const LEVELS := {
@@ -77,12 +88,11 @@ const LEVELS := {
 		"attack_after": 7200, "first_wave": 8, "wave_growth": 2, "advantage": 0.0, "retreat_frac": 0.0,
 		"regroup": false, "focus_hq": false, "hijack": false, "value_compare": false},
 	"normal": {},
-	"hard": {"every": 10, "reissue": 60, "workers": 34, "depot_slack": 6, "expand_at": 2400, "max_bases": 3,
-		"barracks_at": 6, "max_barracks": 3, "factory_at": 2400, "max_factory": 2,
-		"comp": {"infantry": 3, "antiarmor": 1.5, "tank": 2, "siege": 1, "drone": 1}, "counter": 0.6,
-		"turret_at": 3600, "defend_radius": 16.0, "lab_at": 3000, "upgrades": ["weapons", "armor", "mobility", "logistics"],
-		"doctrine_at": 3600, "mast_squad": 3, "mast_at": 3000, "scout_at": 1200, "rescout": 2400, "sensors": 2,
-		"attack_after": 4200, "first_wave": 14, "wave_growth": 4, "advantage": 1.2, "retreat_frac": 0.35},
+	# Measured against normal: pop is capped at 60, so workers past two saturated bases shrink the maxed
+	# army, early tech delays it, and deciding every 10 ticks lost to every 20. Hard wins by expanding
+	# sooner, teching later, taking masts sooner, scouting and countering more and re-issuing faster.
+	"hard": {"reissue": 60, "expand_at": 2400, "turret_at": 3600, "lab_at": 7200, "doctrine_at": 8400,
+		"counter": 0.6, "mast_squad": 3, "mast_at": 3000, "scout_at": 1200, "rescout": 2400},
 }
 
 ## Style overlays on a level: {"level": "hard", "preset": "turtle"}. Each one leans on one mechanic.
@@ -161,6 +171,9 @@ var _claimed: Dictionary = {}
 var _grouped := false
 var _defending := false
 var _builders: Array = []
+var _builds_issued := 0        # build orders this decision (both _build passes)
+var _float_since := -1         # tick since which brass has floated with all production busy (-1: not floating)
+var _focus_state: Dictionary = {} # focus fire: "army" / "defend" -> [target ids, tick issued]
 var _e_turrets: Array = []     # known enemy turrets (dicts with x, y)
 
 # --- memory -----------------------------------------------------------------
@@ -192,6 +205,7 @@ var _last_stage_order := -100000
 var _mast_ids: Array = []
 var _mast_target := -1
 var _last_mast_order := -100000
+var _mast_hot: Dictionary = {}   # mast id -> tick until which the squad leaves it alone (it lost units there)
 var _harass_ids: Array = []
 var _harass_refill := 0
 var _last_harass_order := -100000
@@ -212,9 +226,12 @@ var _exp_until := 0
 var _last_rebalance := -100000
 var _last_rally_set := -100000
 var _jam_until: Dictionary = {}
+var _last_orders: Dictionary = {} # order key -> [tick, target, ids hash] (see _fresh)
 var _hijack_tries := 0
 var _terrain: Dictionary = {}
 var _map_sites: Array = []
+var _map_nodes: Array = []       # node tiles from the public map data (Vector2i), for _ring_trap
+var _site_builder: Dictionary = {} # construction site id -> the worker we sent to build it
 var _map_loaded := false
 var _explored := PackedByteArray()
 var _cw := 0
@@ -332,6 +349,26 @@ static func _centroid(list: Array) -> Vector2:
 	return s / list.size()
 
 
+## The centre of the largest cluster: the unit with the most others within 6 tiles (first in list order
+## on ties), then the centroid of those. Units stuck far away do not drag it, unlike _centroid.
+static func _body_center(list: Array) -> Vector2:
+	if list.size() <= 2:
+		return _centroid(list)
+	var best := 0
+	var bn := -1
+	for i in list.size():
+		var p := _v(list[i])
+		var n := 0
+		for u in list:
+			if _v(u).distance_to(p) <= 6.0:
+				n += 1
+		if n > bn:
+			bn = n
+			best = i
+	var c := _v(list[best])
+	return _centroid(list.filter(func(u): return _v(u).distance_to(c) <= 6.0))
+
+
 static func _dist_to_segment(p: Vector2, a: Vector2, b: Vector2) -> float:
 	var ab := b - a
 	var l2 := ab.length_squared()
@@ -400,6 +437,32 @@ func _strength(list: Array, fac: String) -> float:
 	if bool(P.get("value_compare", true)):
 		return _value(list, fac)
 	return float(list.filter(func(e): return ARMY.has(String(e.get("type", ""))) and String(e.get("kind", "unit")) != "building").size())
+
+
+## Enemy static defence worth counting in a fight at p (brass of army it is worth): the hq (about 300,
+## scaled by its hp) and turrets (1.5x their cost, more with fortress) seen or remembered within r tiles.
+func _static_def(p: Vector2, r: float) -> float:
+	var v := 0.0
+	var seen := {}
+	var fort := 1.4 if _e_doctrine == "fortress" else 1.0
+	var lists: Array = [_enemies, _o.get("known_enemy_buildings", [])]
+	for lst in lists:
+		for b in lst:
+			var bt := String(b.get("type", ""))
+			if bt != "hq" and bt != "turret":
+				continue
+			var id := int(b.get("id", -1))
+			if seen.has(id) or _v(b).distance_to(p) > r:
+				continue
+			seen[id] = true
+			var frac := 1.0
+			if b.has("hp") and float(b.get("max_hp", 0)) > 0.0:
+				frac = clampf(float(b.hp) / float(b.max_hp), 0.1, 1.0)
+			if bt == "hq":
+				v += 300.0 * frac
+			else:
+				v += 1.5 * _ecost("turret") * fort * frac
+	return v
 
 
 func _knob_bool(k: String) -> bool:
@@ -471,12 +534,15 @@ func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:
 	_drones()
 	_scout()
 	_army()
-	_build()
+	# spending order: essential builds and commitments, workers, the army, then extras from what is left
+	_build(true)
 	_gather()
 	_rebalance()
-	_research()
+	_research(false)
 	_train_workers()
 	_produce()
+	_build(false)
+	_research(true)
 	_rallies()
 	return _finish(obs, ctx)
 
@@ -555,6 +621,10 @@ func _load_map() -> void:
 	for s in md.get("sites", []):
 		if typeof(s) == TYPE_DICTIONARY:
 			_map_sites.append({"x": int(s.get("x", 0)), "y": int(s.get("y", 0)), "kind": String(s.get("kind", ""))})
+	_map_nodes = []
+	for r in md.get("resources", []):
+		if typeof(r) == TYPE_DICTIONARY:
+			_map_nodes.append(Vector2i(int(r.get("x", 0)), int(r.get("y", 0))))
 	_cw = ceili(_mw / float(CELL))
 	_ch = ceili(_mh / float(CELL))
 	_explored = PackedByteArray()
@@ -712,7 +782,8 @@ func _update_intel() -> void:
 			_e_seen.erase(id)
 		elif _t - int(_e_seen[id][1]) <= 600:
 			recent += _ecost(String(_e_seen[id][0]))
-	_e_val_est = maxf(maxf(vis_val, recent), _e_val_est * pow(0.9, dt / 100.0))
+	# an army we stop seeing has not gone away: the estimate fades slowly (half in about a minute)
+	_e_val_est = maxf(maxf(vis_val, recent), _e_val_est * pow(0.95, dt / 100.0))
 	if _e_val_est >= 3.0 * _ecost("infantry") and not _e_first.has("army"):
 		_e_first["army"] = _t
 	_e_turrets = []
@@ -904,6 +975,8 @@ func _roles() -> void:
 	var alive := {}
 	for u in _units:
 		alive[int(u.id)] = true
+	if _mast_target >= 0 and _mast_ids.any(func(id): return not alive.has(int(id))):
+		_mast_hot[_mast_target] = _t + MAST_COOL   # do not feed the mast one squad at a time
 	_mast_ids = _mast_ids.filter(func(id): return alive.has(int(id)))
 	_harass_ids = _harass_ids.filter(func(id): return alive.has(int(id)))
 	_guard_ids = _guard_ids.filter(func(id): return alive.has(int(id)))
@@ -972,8 +1045,19 @@ func _defend() -> void:
 			break
 		picked.append(u)
 		pv += _Rules.cost(String(u.type), faction, RS)
-	var used := _order(PR_DEFEND, "attack_move", _ids(picked), _sp(tp),
-		"defend: %d enemies near base -> army to (%d,%d)" % [threats.size(), tp.x, tp.y])
+	var why := "defend: %d enemies near base -> army to (%d,%d)" % [threats.size(), tp.x, tp.y]
+	if _focus_fire(picked, _body_center(picked), PR_DEFEND):
+		_why.append(why)
+		_defending = true
+		return
+	if not _fresh("defend", tp, _ids(picked), maxi(40, int(P.reissue) / 2)):
+		# the same units already go there: a new order would only restart their paths
+		for u in picked:
+			_claim(int(u.id))
+		_why.append(why)
+		_defending = true
+		return
+	var used := _order(PR_DEFEND, "attack_move", _ids(picked), _sp(tp), why)
 	_defending = not used.is_empty()
 
 
@@ -1002,8 +1086,26 @@ func _mast_alarm() -> void:
 		return
 	_attack_active = false
 	var mp := _mast_point(best)
-	_order(PR_DEFEND, "attack_move", _ids(army), _sp(mp),
-		"mast: contest enemy majority (%d/%d) at mast %d (%d,%d)" % [held, need, int(best.id), mp.x, mp.y])
+	var why := "mast: contest enemy majority (%d/%d) at mast %d (%d,%d)" % [held, need, int(best.id), mp.x, mp.y]
+	if not _fresh("mast_alarm", mp, _ids(army), int(P.reissue)):
+		for u in army:
+			_claim(int(u.id))
+		_why.append(why)
+		return
+	_order(PR_DEFEND, "attack_move", _ids(army), _sp(mp), why)
+
+
+## False when the same units got an order to (about) the same point less than `every` ticks ago, so a
+## repeat would only reset their paths. Records the order when it returns true.
+func _fresh(key: String, tgt: Vector2, ids: Array, every: int, tol: float = 3.0) -> bool:
+	var s := ids.duplicate()
+	s.sort()
+	var h := hash(s)
+	var prev: Variant = _last_orders.get(key, null)
+	if prev != null and _t - int(prev[0]) < every and Vector2(prev[1]).distance_to(tgt) < tol and int(prev[2]) == h:
+		return false
+	_last_orders[key] = [_t, tgt, h]
+	return true
 
 
 ## Where units stand to capture a mast: 1.5 tiles from it on our side (the mast tile itself is blocked).
@@ -1147,8 +1249,9 @@ func _mast_squad() -> void:
 	var pool := _main_army()
 	var squad: Array = _army_all.filter(func(u): return _mast_ids.has(int(u.id)))
 	var sc := _centroid(squad) if not squad.is_empty() else _staging
-	var target := _pick_mast(masts, sc)
+	var target := _pick_mast(masts, sc, true)
 	if target.is_empty():
+		_mast_ids = []   # nothing worth taking now: the squad rejoins the army
 		return
 	var mp := _mast_point(target)
 	var mast_first := String(P.target) == "masts"
@@ -1164,6 +1267,7 @@ func _mast_squad() -> void:
 		return
 	var foes: Array = _enemies.filter(func(e): return ARMY.has(String(e.get("type", ""))) and _v(e).distance_to(sc) < 8.0)
 	if _value(foes, _efac()) > 1.5 * _value(squad, faction) + 1.0:
+		_mast_hot[int(target.id)] = _t + MAST_COOL
 		if _t - _last_mast_order >= int(P.reissue):
 			_order(PR_SQUAD, "move", _ids(squad), _sp(_staging), "mast squad falls back from %d enemies" % foes.size())
 			_last_mast_order = _t
@@ -1180,8 +1284,11 @@ static func _speed_rank(u: Dictionary) -> int:
 
 
 ## The mast to go for: one of ours the enemy is capturing, else the nearest one we do not own on our
-## half (both halves for the mast preset), else hold the owned mast nearest the centre.
-func _pick_mast(masts: Array, from: Vector2) -> Dictionary:
+## half (both halves for the mast preset), else hold the owned mast nearest the centre. With `skip_hot`
+## (the mast squad) masts where the squad lost units in the last MAST_COOL ticks are left out.
+func _pick_mast(masts: Array, from: Vector2, skip_hot := false) -> Dictionary:
+	if skip_hot:
+		masts = masts.filter(func(m): return int(_mast_hot.get(int(m.id), -1)) <= _t)
 	var best: Dictionary = {}
 	var bd := INF
 	for m in masts:
@@ -1357,6 +1464,12 @@ func _army() -> void:
 		field_pop += _upop(String(u.type))
 	var maxed := field_pop >= mini(_cap, _pop_max) - 4 and _cap >= _pop_max - 10 and army.size() >= 4
 	var strong := my_val >= e_val * float(P.advantage)
+	if bool(P.get("value_compare", true)) and not _attack_active:
+		# the wave also meets the hq and turrets at its target, and an enemy army we have not seen
+		# lately is assumed to be at least 40% of ours
+		var prior := 0.4 * my_val if _t >= 3600 else 0.0
+		var def := _static_def(_wave_target(_body_center(army)), 10.0)
+		strong = my_val >= (maxf(e_val, prior) + def) * float(P.advantage)
 	if not _attack_active and not _defending and _t >= int(P.attack_after) and ((army.size() >= _wave_size and strong) or maxed):
 		_attack_active = true
 		_eco_done = false
@@ -1375,7 +1488,7 @@ func _army() -> void:
 		_attack_active = false
 		_wave_size += int(P.wave_growth)
 		return
-	var ac := _centroid(army)
+	var ac := _body_center(army)
 	var fwd_rally := _staging + (_estart - _staging).normalized() * 7.0
 	if _t < _regroup_until:
 		var near_rally := army.filter(func(u): return _v(u).distance_to(fwd_rally) < 5.0).size()
@@ -1389,6 +1502,8 @@ func _army() -> void:
 			return
 	var near_enemies: Array = _enemies.filter(func(e): return _v(e).distance_to(ac) < 9.0 and String(e.get("kind", "unit")) != "building")
 	var near_val := _strength(near_enemies, _efac())
+	if bool(P.get("value_compare", true)):
+		near_val += _static_def(ac, 8.0)
 	var outnumbered := near_val >= 4.0 * _ecost("infantry") and near_val > my_val * 1.5
 	var losing_small := near_val > my_val
 	if not bool(P.get("value_compare", true)):
@@ -1397,6 +1512,8 @@ func _army() -> void:
 		_attack_active = false
 		_wave_size += int(P.wave_growth)
 		_order(PR_ARMY, "move", _ids(army), _sp(_staging), "retreat: army %d vs %d" % [army.size(), near_enemies.size()])
+		return
+	if _focus_fire(army, ac):
 		return
 	if _siege_push(army, ac):
 		return
@@ -1439,6 +1556,63 @@ func _army() -> void:
 		_why.append("advance %d units (+%d stragglers) -> (%d,%d) toward (%d,%d)" % [front.size(), lag.size(), step_p.x, step_p.y, target.x, target.y])
 	else:
 		_order(PR_ARMY, "attack_move", _ids(army), _sp(target), "attack-move %d units -> (%d,%d)" % [army.size(), target.x, target.y])
+
+
+## Focus fire (knob focus_fire). The sim has each unit shoot its nearest armed enemy until that one dies,
+## which spreads damage. In a fight (armed enemies within FOCUS_RADIUS of the body of `units`) the units
+## shoot the weakest of them instead: up to FOCUS_TARGETS targets, shooters split in proportion to each
+## target's hp, nearest shooters first when positions are known. Re-issued when the target set changes or
+## every FOCUS_EVERY ticks; a unit whose target dies falls back to the sim's auto-targeting. Siege is left
+## to its own targeting (min range). True when it took charge of the units this decision.
+func _focus_fire(units: Array, ac: Vector2, prio: int = PR_ARMY) -> bool:
+	if not _knob_bool("focus_fire") or units.is_empty():
+		return false
+	var cands: Array = _enemies.filter(func(e): return String(e.get("kind", "unit")) != "building" \
+			and ARMY.has(String(e.get("type", ""))) and _v(e).distance_to(ac) <= FOCUS_RADIUS)
+	if cands.is_empty():
+		return false
+	cands.sort_custom(func(a, b):
+		var ha := int(a.get("hp", 0))
+		var hb := int(b.get("hp", 0))
+		if ha != hb:
+			return ha < hb
+		return int(a.id) < int(b.id))
+	var tgts: Array = cands.slice(0, FOCUS_TARGETS)
+	var shooters: Array = units.filter(func(u): return String(u.type) != "siege")
+	if shooters.is_empty():
+		return false
+	var key := "defend" if prio == PR_DEFEND else "army"
+	var tids: Array = tgts.map(func(e): return int(e.id))
+	var st: Variant = _focus_state.get(key, null)
+	if st != null and st[0] == tids and _t - int(st[1]) < FOCUS_EVERY:
+		for u in shooters:
+			_claim(int(u.id))
+		return true
+	_focus_state[key] = [tids, _t]
+	var tot := 0.0
+	for e in tgts:
+		tot += maxf(1.0, float(e.get("hp", 1)))
+	var n := shooters.size()
+	var left: Array = shooters.duplicate()
+	for i in tgts.size():
+		if left.is_empty():
+			break
+		var e: Dictionary = tgts[i]
+		var hp := maxf(1.0, float(e.get("hp", 1)))
+		var k := left.size() if i == tgts.size() - 1 else clampi(roundi(n * hp / tot), 1, left.size())
+		var ep := _v(e)
+		if not _grouped:
+			left.sort_custom(func(a, b):
+				var da := _v(a).distance_to(ep)
+				var db := _v(b).distance_to(ep)
+				if absf(da - db) > 0.0001:
+					return da < db
+				return int(a.id) < int(b.id))
+		var chunk: Array = left.slice(0, k)
+		left = left.slice(k)
+		_order(prio, "attack", _ids(chunk), {"target": int(e.id)},
+			"focus fire: %d units on %s %d (hp %d)" % [chunk.size(), String(e.get("type", "")), int(e.id), int(hp)])
+	return true
 
 
 ## Between waves the army waits at the staging point; stragglers far from it are pulled in now and then.
@@ -1775,6 +1949,7 @@ func _update_sites() -> void:
 		for b in _bld:
 			if String(b.type) == String(p.type) and _tile_of(b) == p.tl:
 				placed = true
+				_site_builder[int(b.id)] = int(p.worker)
 				break
 		if placed:
 			continue
@@ -1793,6 +1968,22 @@ func _update_sites() -> void:
 			_abandoned.erase(id)
 		elif _t - int(_site_seen[id][1]) > STALL_TICKS:
 			_abandoned[id] = true
+		elif _t - int(_site_seen[id][1]) >= LOST_TICKS and _builder_lost(id):
+			# no command resumes a site, so one whose builder died or was hijacked never finishes: stop
+			# counting it (its supply above all) at once instead of after STALL_TICKS
+			_abandoned[id] = true
+			_why.append("site %d (%s) lost its builder %d -> written off" % [id, String(b.type), int(_site_builder[id])])
+			_site_builder.erase(id)
+		elif _t - int(_site_seen[id][1]) > STALL_TICKS / 3 and _site_builder.has(id):
+			# its builder stands beside the site yet has not started: it is looping in a ring trap (re-pathing
+			# every tick, using the path budget), so send it back to mining. Needs per-unit positions.
+			var w := int(_site_builder[id])
+			var reach := _fp(String(b.type)).x / 2.0 + 1.6
+			if _workers.any(func(u): return int(u.id) == w and not u.has("grouped") and _v(u).distance_to(_v(b)) <= reach):
+				_site_builder.erase(id)
+				var nid := _pick_node(_base_nodes(), _v(b))
+				if nid >= 0:
+					_order(PR_GATHER, "gather", [w], {"node": nid}, "worker %d stuck beside site %d -> gather" % [w, id])
 	_builders = []
 	for p in _pending:
 		_builders.append(int(p.worker))
@@ -1802,6 +1993,15 @@ func _update_sites() -> void:
 	for w in _workers:
 		if String(w.get("orders", "")) == "build" or String(w.get("state", "")) in ["building", "constructing"]:
 			_builders.append(int(w.id))
+
+
+## True when the worker that started site `id` is no longer among our units. Unknown while our units are
+## grouped (no ids), so then only the STALL_TICKS clock writes a site off.
+func _builder_lost(id: int) -> bool:
+	if _grouped or not _site_builder.has(id):
+		return false
+	var w := int(_site_builder[id])
+	return not _workers.any(func(u): return int(u.get("id", -1)) == w)
 
 
 func _counts() -> Array:
@@ -1923,9 +2123,14 @@ func _expansion_due() -> bool:
 	return sat >= float(P.expand_sat) or left < 1500 * maxi(1, _bases.size())
 
 
-func _build() -> void:
+## Two passes per decision: essential builds (supply, expansions, the first barracks and factory, the
+## lab when a doctrine or logistics is planned, turrets when defence calls for them) before workers and
+## army, then optional ones (other turrets, sensors, extra production) from what is left over.
+func _build(essential: bool) -> void:
 	if _hq.is_empty() or _workers.is_empty():
 		return
+	if essential:
+		_builds_issued = 0
 	var cd := _counts()
 	var cnt: Dictionary = cd[0]
 	var done: Dictionary = cd[1]
@@ -1935,11 +2140,10 @@ func _build() -> void:
 			return avail.has(bt)
 		var req := String(_Rules.entry(bt, faction, RS).get("requires", ""))
 		return req == "" or int(done.get(req, 0)) > 0
-	var issued := 0
 	var max_builds := 1 if level == "easy" else 2
-	var plan: Array = _build_plan(cnt, done)
+	var plan: Array = _build_plan(cnt, done).filter(func(it): return bool(it[4]) == essential)
 	for item in plan:
-		if issued >= max_builds:
+		if _builds_issued >= max_builds:
 			break
 		var bt: String = item[0]
 		if not can_build.call(bt):
@@ -1955,12 +2159,12 @@ func _build() -> void:
 		if String(item[1]) == "expand":
 			ok = _expand()
 		else:
-			ok = _place(bt, String(item[1]), item[3] if item.size() > 3 else {})
+			ok = _place(bt, String(item[1]), item[3])
 		if ok:
-			issued += 1
+			_builds_issued += 1
 
 
-## Ordered wish list: [type, where ("home"|"expand"|"turret"|"sensor"), reserve brass?, extra].
+## Ordered wish list: [type, where ("home"|"expand"|"turret"|"sensor"), reserve brass?, extra, essential?].
 func _build_plan(cnt: Dictionary, done: Dictionary) -> Array:
 	var plan: Array = []
 	var nprod := int(done.get("barracks", 0)) + int(done.get("factory", 0))
@@ -1969,20 +2173,23 @@ func _build_plan(cnt: Dictionary, done: Dictionary) -> Array:
 	var exp_due := _expansion_due()
 	if fcap < _pop_max and fcap - _pop <= slack:
 		if exp_due and not _pick_site().is_empty():
-			plan.append(["depot", "expand", true])
+			plan.append(["depot", "expand", true, {}, true])
 		else:
-			plan.append(["depot", "home", true])
+			plan.append(["depot", "home", true, {}, true])
 	elif exp_due:
-		plan.append(["depot", "expand", true])
+		plan.append(["depot", "expand", true, {}, true])
 	if int(cnt.get("barracks", 0)) == 0 and (_workers.size() >= int(P.barracks_at) or _t >= 2400):
-		plan.append(["barracks", "home", true])
+		plan.append(["barracks", "home", true, {}, true])
 	var fat := int(P.factory_at)
 	if int(P.max_factory) > 0 and fat >= 0 and int(cnt.get("factory", 0)) == 0 and _t >= fat:
-		plan.append(["factory", "home", true])
+		plan.append(["factory", "home", true, {}, true])
 	var lat := int(P.lab_at)
 	if lat >= 0 and int(cnt.get("lab", 0)) == 0 and _t >= lat:
-		plan.append(["lab", "home", true])
+		var lab_ess := _doctrine != "" or Array(P.upgrades).has("logistics")
+		plan.append(["lab", "home", lab_ess, {}, lab_ess])
 	if int(P.turrets) > 0 and _t >= int(P.turret_at) and not _pending.any(func(p): return String(p.type) == "turret"):
+		# a turtle plan, or an enemy that has already come at us, makes turrets essential
+		var tur_ess := int(P.turrets) >= 2 or _e_first.has("rush") or _defending
 		for B in _bases:
 			if B.type != "hq" and B.nodes.size() < 2:
 				continue   # a supply depot, not a base
@@ -1991,15 +2198,21 @@ func _build_plan(cnt: Dictionary, done: Dictionary) -> Array:
 				if String(b.type) == "turret" and not _abandoned.has(int(b.id)) and _v(b).distance_to(B.pos) <= 8.5:
 					have += 1
 			if have < int(P.turrets):
-				plan.append(["turret", "turret", false, B])
+				plan.append(["turret", "turret", tur_ess, B, tur_ess])
 				break
-	# extra production when brass floats and every production building is busy
+	# extra production when brass has been left over after the army for FLOAT_TICKS while every production
+	# building is busy (a duration, not one decision, so the decision rate does not change how much is built)
 	var busy := true
 	for b in _bld:
 		if PROD.has(String(b.type)) and String(b.type) != "lab" and bool(b.get("done", true)) and _queue_len(b) == 0:
 			busy = false
-	if busy and int(done.get("barracks", 0)) >= 1 and _brass >= _cost("barracks") + _cost("tank") \
-			and _workers.size() >= _worker_target() - 3:
+	var floating := busy and int(done.get("barracks", 0)) >= 1 and _brass - _reserve >= _cost("barracks") + 40 \
+			and _workers.size() >= _worker_target() - 3
+	if not floating:
+		_float_since = -1
+	elif _float_since < 0:
+		_float_since = _t
+	if floating and _t - _float_since >= FLOAT_TICKS:
 		var c: Dictionary = P.comp
 		var wb := float(c.get("infantry", 0)) + float(c.get("antiarmor", 0))
 		var wf := float(c.get("tank", 0)) + float(c.get("siege", 0))
@@ -2007,16 +2220,67 @@ func _build_plan(cnt: Dictionary, done: Dictionary) -> Array:
 		var nf := int(cnt.get("factory", 0))
 		var want_f := nf < int(P.max_factory) and fat >= 0 and nf >= 1 and (nb >= 2 or wf >= wb) and wf / maxf(1.0, nf) >= wb / maxf(1.0, nb)
 		if want_f:
-			plan.append(["factory", "home", false])
+			plan.append(["factory", "home", false, {}, false])
 		elif nb < int(P.max_barracks):
-			plan.append(["barracks", "home", false])
+			plan.append(["barracks", "home", false, {}, false])
 		elif nf < int(P.max_factory) and fat >= 0 and nf >= 1:
-			plan.append(["factory", "home", false])
+			plan.append(["factory", "home", false, {}, false])
 	var ns := int(P.sensors)
 	if faction == "hackers" and ns > 0 and not _sensor_off and _t >= maxi(int(P.scout_at), 1200) \
 			and int(cnt.get("sensor", 0)) < mini(ns, 4) and not _pending.any(func(p): return String(p.type) == "sensor"):
-		plan.append(["sensor", "sensor", false])
+		plan.append(["sensor", "sensor", false, {}, false])
 	return plan
+
+
+## The depot spot for an expansion site: the site itself unless a depot there makes a ring trap with one of
+## its nodes (every natural and third site on the v2 maps does), else the trap-free spot within two tiles
+## with the shortest total walk to the site's nodes. Player 1 scans mirrored offsets so ties resolve the
+## same way for both sides on point-symmetric maps. (-1, -1) when there is none.
+func _exp_tl(site: Dictionary) -> Vector2i:
+	var tl0 := Vector2i(int(site.x), int(site.y))
+	var fp := _fp("depot")
+	if not _ring_trap(tl0, fp):
+		return tl0
+	var cp := Vector2(tl0.x + fp.x / 2.0, tl0.y + fp.y / 2.0)
+	var near: Array = _map_nodes.filter(func(n): return Vector2(n.x + 0.5, n.y + 0.5).distance_to(cp) < 7.5)
+	var sgn := -1 if player == 1 else 1
+	var best := Vector2i(-1, -1)
+	var best_c := INF
+	for dy in range(-2, 3):
+		for dx in range(-2, 3):
+			var tl := tl0 + Vector2i(dx * sgn, dy * sgn)
+			if _bad_spots.has(_spot_key("depot", tl)) or not _drop_spot_ok(tl, fp):
+				continue
+			var c := 0.01 * (absi(dx) + absi(dy))
+			for n: Vector2i in near:
+				c += _rect_d(n.x + 0.5, n.y + 0.5, tl.x, tl.y, tl.x + fp.x, tl.y + fp.y)
+			if c < best_c - 0.0001:
+				best_c = c
+				best = tl
+	return best
+
+
+## A drop-off footprint near an expansion site: on the map, on open ground, not touching a node, clear of
+## buildings, and no ring trap. (No explored check: the site itself is explored, our cell memory is coarser
+## than the sim's, and a rejected spot is marked bad so the next one is tried.)
+func _drop_spot_ok(tl: Vector2i, fp: Vector2i) -> bool:
+	if tl.x < 1 or tl.y < 1 or tl.x + fp.x > _mw - 1 or tl.y + fp.y > _mh - 1:
+		return false
+	for n: Vector2i in _map_nodes:
+		if n.x >= tl.x - 1 and n.x <= tl.x + fp.x and n.y >= tl.y - 1 and n.y <= tl.y + fp.y:
+			return false
+	var c := Vector2(tl.x + fp.x / 2.0, tl.y + fp.y / 2.0)
+	for b in _bld:
+		if c.distance_to(_v(b)) < (fp.x + _fp(String(b.type)).x) / 2.0 + 1.5:
+			return false
+	for k in _o.get("known_enemy_buildings", []):
+		if c.distance_to(_v(k)) < fp.x / 2.0 + 3.0:
+			return false
+	for yy in range(tl.y, tl.y + fp.y):
+		for xx in range(tl.x, tl.x + fp.x):
+			if not _terrain.is_empty() and _Rules.tile_blocked(_terrain, xx, yy):
+				return false
+	return not _ring_trap(tl, fp)
 
 
 ## A depot at the chosen expansion site, or a worker sent to look at it first.
@@ -2027,6 +2291,11 @@ func _expand() -> bool:
 	var tl := Vector2i(int(site.x), int(site.y))
 	var cp := Vector2(tl.x + 1.5, tl.y + 1.5)
 	if bool(site.explored):
+		tl = _exp_tl(site)
+		if tl.x < 0:
+			_bad_spots[_spot_key("depot", Vector2i(int(site.x), int(site.y)))] = true
+			_why.append("expand: no trap-free depot spot at the %s site (%d,%d)" % [site.kind, int(site.x), int(site.y)])
+			return false
 		# the worker that went to look builds it; else the nearest free one
 		var w := _exp_worker if _exp_worker >= 0 and not _claimed.has(_exp_worker) else -1
 		_exp_worker = -1
@@ -2103,6 +2372,53 @@ func _pick_builder(workers: Array, near: Vector2) -> int:
 	return best
 
 
+static func _rect_d(px: float, py: float, x0: float, y0: float, x1: float, y1: float) -> float:
+	return Vector2(clampf(px, x0, x1) - px, clampf(py, y0, y1) - py).length()
+
+
+## Ring trap. A worker mines from the first point within gather range of a node and waits for a slot
+## there. If that point lies in the one-tile goal ring the sim walks workers to around a drop-off (or a
+## site being built) yet beyond deposit/build range, the sim finds an empty path (the worker already
+## stands in its goal ring), fails the range check, and re-paths it every tick without moving it. A few
+## such workers use a player's whole path budget (4 searches a tick, lowest ids first), which freezes
+## the army. True when some point within TRAP_GATHER of a map node tile lies in the ring of a footprint
+## at tl and farther than TRAP_REACH from it, or (the trip back to the node) a point within deposit range
+## of the footprint lies on a tile next to the node yet out of gather range.
+func _ring_trap(tl: Vector2i, fp: Vector2i) -> bool:
+	var fx0 := float(tl.x)
+	var fy0 := float(tl.y)
+	var fx1 := float(tl.x + fp.x)
+	var fy1 := float(tl.y + fp.y)
+	for n: Vector2i in _map_nodes:
+		var gx := maxf(0.0, maxf(fx0 - (n.x + 1), n.x - fx1))
+		var gy := maxf(0.0, maxf(fy0 - (n.y + 1), n.y - fy1))
+		if gx * gx + gy * gy > (TRAP_GATHER + 1.5) * (TRAP_GATHER + 1.5):
+			continue
+		# sample the part of the ring within reach of the node tile on a 0.1-tile grid
+		var x0 := maxf(fx0 - 1.0, n.x - TRAP_GATHER)
+		var x1 := minf(fx1 + 0.999, n.x + 1.0 + TRAP_GATHER)
+		var y0 := maxf(fy0 - 1.0, n.y - TRAP_GATHER)
+		var y1 := minf(fy1 + 0.999, n.y + 1.0 + TRAP_GATHER)
+		var px := x0
+		while px <= x1:
+			var py := y0
+			while py <= y1:
+				var inside := px >= fx0 and px < fx1 and py >= fy0 and py < fy1
+				if not inside:
+					var dn := _rect_d(px, py, n.x, n.y, n.x + 1.0, n.y + 1.0)
+					var df := _rect_d(px, py, fx0, fy0, fx1, fy1)
+					if dn <= TRAP_GATHER and df > TRAP_REACH:
+						return true
+					# the trip back: deposited on a tile inside the node's goal rect yet out of gather range
+					var tx := floori(px)
+					var ty := floori(py)
+					if df <= 0.95 and dn > 1.25 and tx >= n.x - 1 and tx <= n.x + 1 and ty >= n.y - 1 and ty <= n.y + 1:
+						return true
+				py += 0.1
+			px += 0.1
+	return false
+
+
 func _spot_ok(tl: Vector2i, fp: Vector2i, gap: float, lanes: bool) -> bool:
 	if tl.x < 1 or tl.y < 1 or tl.x + fp.x > _mw - 1 or tl.y + fp.y > _mh - 1:
 		return false
@@ -2138,24 +2454,15 @@ func _spot_ok(tl: Vector2i, fp: Vector2i, gap: float, lanes: bool) -> bool:
 		for xx in range(tl.x, tl.x + fp.x):
 			if not _terrain.is_empty() and _Rules.tile_blocked(_terrain, xx, yy):
 				return false
-	return true
+	return not _ring_trap(tl, fp)
 
 
 ## A 3x3 spot at home: the sim's suggestions when they keep the mining lanes clear, else a ring search
 ## fanning out from the direction of the enemy.
 func _home_spot(bt: String) -> Vector2i:
 	var fp := _fp(bt)
-	if bt == "depot":
-		# the map's home site: a depot spot by the home nodes, designed clear (docs/maps.md)
-		for s in _map_sites:
-			var tl0 := Vector2i(int(s.x), int(s.y))
-			var c0 := Vector2(tl0.x + 1.5, tl0.y + 1.5)
-			if String(s.kind) != "home" or c0.distance_to(_home) > 8.0 or _bad_spots.has(_spot_key(bt, tl0)):
-				continue
-			var taken := _bld.any(func(b): return _v(b).distance_to(c0) < (3.0 + _fp(String(b.type)).x) / 2.0 + 0.5) \
-					or _pending.any(func(p): return Vector2(p.tl.x + 1.5, p.tl.y + 1.5).distance_to(c0) < 3.5)
-			if not taken:
-				return tl0
+	# Gaps of 1.5+ tiles between footprints: two aligned buildings then leave a corridor at least 2
+	# tiles wide. Units jam in 1-tile corridors (seen on canal_cross: an army stuck behind the hq).
 	var sim_spots: Variant = _o.get("available", {}).get("build_spots", {}).get("%dx%d" % [fp.x, fp.y], [])
 	var fallback := Vector2i(-1, -1)
 	if typeof(sim_spots) == TYPE_ARRAY:
@@ -2165,9 +2472,9 @@ func _home_spot(bt: String) -> Vector2i:
 			var tl := Vector2i(int(s[0]), int(s[1]))
 			if _bad_spots.has(_spot_key(bt, tl)) or _pending.any(func(p): return p.tl == tl):
 				continue
-			if _spot_ok(tl, fp, 1.0, true):
+			if _spot_ok(tl, fp, 1.5, true):
 				return tl
-			if fallback.x < 0 and _spot_ok(tl, fp, 0.5, false):
+			if fallback.x < 0 and _spot_ok(tl, fp, 1.0, false):
 				fallback = tl
 	var d := _estart - _home
 	var base_ang := d.angle() if d.length() > 0.5 else 0.785
@@ -2202,7 +2509,7 @@ func _turret_spot(B: Variant) -> Vector2i:
 			var c := Vector2(tl.x + fp.x / 2.0, tl.y + fp.y / 2.0)
 			if c.distance_to(bp) > anchor - 0.5 or _bad_spots.has(_spot_key("turret", tl)):
 				continue
-			if _spot_ok(tl, fp, 1.0, true):
+			if _spot_ok(tl, fp, 1.5, true):
 				return tl
 	var sim_spots: Variant = _o.get("available", {}).get("build_spots", {}).get("2x2", [])
 	if typeof(sim_spots) == TYPE_ARRAY:
@@ -2211,8 +2518,16 @@ func _turret_spot(B: Variant) -> Vector2i:
 				continue
 			var tl2 := Vector2i(int(s[0]), int(s[1]))
 			var c2 := Vector2(tl2.x + fp.x / 2.0, tl2.y + fp.y / 2.0)
-			if c2.distance_to(bp) <= anchor - 0.5 and not _bad_spots.has(_spot_key("turret", tl2)) and _spot_ok(tl2, fp, 0.5, false):
+			if c2.distance_to(bp) <= anchor - 0.5 and not _bad_spots.has(_spot_key("turret", tl2)) and _spot_ok(tl2, fp, 1.5, false):
 				return tl2
+	# a crowded base: a narrower gap, any direction, rather than no turret
+	for r in [4.0, 5.0, 6.0, 7.0]:
+		for a in [0.0, 0.45, -0.45, 0.9, -0.9, 1.4, -1.4, 2.0, -2.0, 2.6, -2.6, 3.14]:
+			var p3: Vector2 = bp + Vector2.from_angle(base_ang + float(a)) * float(r)
+			var tl3 := Vector2i(roundi(p3.x - fp.x / 2.0), roundi(p3.y - fp.y / 2.0))
+			var c3 := Vector2(tl3.x + fp.x / 2.0, tl3.y + fp.y / 2.0)
+			if c3.distance_to(bp) <= anchor - 0.5 and not _bad_spots.has(_spot_key("turret", tl3)) and _spot_ok(tl3, fp, 1.0, true):
+				return tl3
 	return Vector2i(-1, -1)
 
 
@@ -2233,7 +2548,7 @@ func _sensor_spot() -> Vector2i:
 					var tl := Vector2i(int(p.x) + ox, int(p.y) + oy)
 					if not _is_explored(tl.x, tl.y) or _bad_spots.has(_spot_key("sensor", tl)):
 						continue
-					if _spot_ok(tl, Vector2i(1, 1), 0.5, false):
+					if _spot_ok(tl, Vector2i(1, 1), 1.5, false):
 						return tl
 	return Vector2i(-1, -1)
 
@@ -2242,7 +2557,10 @@ func _sensor_spot() -> Vector2i:
 # Research and production
 # ---------------------------------------------------------------------------
 
-func _research() -> void:
+## Two passes. Commitments (combat == false, before army production): the doctrine from doctrine_at and
+## logistics (an income upgrade), saving brass for them. Combat upgrades (combat == true, after army
+## production): the rest of `upgrades`, only from brass left over; they never save.
+func _research(combat: bool) -> void:
 	var tech: Dictionary = _o.get("tech", {})
 	var done: Array = tech.get("done", [])
 	var busy: Array = []
@@ -2256,23 +2574,27 @@ func _research() -> void:
 	var avail_r: Variant = _o.get("available", {}).get("research", null)
 	var queue: Array = []
 	var doc_wanted := _doctrine != "" and chosen == null and _t >= int(_no_try.get(_doctrine, 0))
-	if doc_wanted and _t >= int(P.doctrine_at):
-		queue.append(_doctrine)
-	for u in P.upgrades:
-		queue.append(String(u))
-	var hold := doc_wanted and _t < int(P.doctrine_at) and int(P.doctrine_at) - _t <= 900
+	var hold := doc_wanted and int(P.doctrine_at) - _t <= 900   # keep the lab free for the doctrine
+	if not combat:
+		if doc_wanted and _t >= int(P.doctrine_at):
+			queue.append(_doctrine)
+		if Array(P.upgrades).has("logistics") and not hold:
+			queue.append("logistics")
+	elif not hold:
+		for u in P.upgrades:
+			if String(u) != "logistics":
+				queue.append(String(u))
 	for lab in labs:
 		for tid in queue:
 			if done.has(tid) or busy.has(tid) or _t < int(_no_try.get(tid, 0)):
 				continue
-			if hold and tid != _doctrine:
-				break
 			if typeof(avail_r) == TYPE_DICTIONARY and not Array(avail_r.get(str(int(lab.id)), [])).has(tid):
 				continue
 			var c := _tech_cost(tid)
 			if _brass - _reserve < c:
-				_reserve += c
-				_why.append("saving for research %s (%d/%d)" % [tid, _brass, c])
+				if not combat:
+					_reserve += c
+					_why.append("saving for research %s (%d/%d)" % [tid, _brass, c])
 				return
 			var is_doc := bool(_Rules.tech(tid, RS).get("doctrine", false))
 			_add(PR_RESEARCH, {"tool": "research", "building": int(lab.id), "tech": tid},
@@ -2287,8 +2609,11 @@ func _comp_weights() -> Dictionary:
 	var c: Dictionary = P.comp
 	var w := {}
 	var tot := 0.0
+	# drones need the Suits lab and drone_wing: a weight this bot can never train is dropped
+	var drones_ok := faction == "suits" and (_doctrine == "drone_wing" \
+			or _s(_o.get("tech", {}).get("doctrine", null)) == "drone_wing")
 	for t in ARMY:
-		w[t] = maxf(0.0, float(c.get(t, 0.0)))
+		w[t] = maxf(0.0, float(c.get(t, 0.0))) if (t != "drone" or drones_ok) else 0.0
 		tot += float(w[t])
 	if tot <= 0.0:
 		w["infantry"] = 1.0

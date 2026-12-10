@@ -152,7 +152,7 @@ func run(t) -> bool:
 	var p := BotV2.config_for("hard", {"preset": "turtle", "tune": {"turrets": 5}})
 	t.eq(int(p.turrets), 5, "tune overrides the preset")
 	t.eq(String(p.doctrine), "fortress", "preset overlays the level")
-	t.eq(int(p.workers), 34, "level value kept where the preset is silent")
+	t.eq(int(p.scout_at), 1200, "level value kept where the preset is silent")
 	t.eq(String(p._preset), "turtle", "preset name carried")
 	t.eq(String(BotV2.config_for("normal", {"tune": {"preset": "rush"}})._preset), "rush", "preset inside tune")
 	t.eq(String(BotV2.config_for("normal", {"preset": "bogus"})._preset), "", "unknown preset ignored")
@@ -249,9 +249,19 @@ func run(t) -> bool:
 
 	# --- expansion, research, production --------------------------------------------------------------------------
 	var om := obs_mid("hackers")
-	var dm: Dictionary = await BotV2.new(0, {"level": "hard"}, "hackers").decide(om, CTX)
-	t.check(not first(dm, func(c): return c.tool == "build" and c.building == "depot" and c.x == 26 and c.y == 7).is_empty(),
-		"hard expands to the natural site (26,7): " + dm.thinking)
+	var bm = BotV2.new(0, {"level": "hard"}, "hackers")
+	var dm: Dictionary = await bm.decide(om, CTX)
+	# the natural site (26,7) on district_two puts node (24,4) in a ring trap; the trap-free spot next to it is (26,8)
+	t.check(not first(dm, func(c): return c.tool == "build" and c.building == "depot" and c.x == 26 and c.y == 8).is_empty(),
+		"hard expands to the natural, one tile off the site (26,7) to avoid a ring trap: " + dm.thinking)
+	t.check(bm._ring_trap(Vector2i(26, 7), Vector2i(3, 3)), "ring trap: a depot at the natural site (26,7) traps node (24,4)")
+	t.check(not bm._ring_trap(Vector2i(26, 8), Vector2i(3, 3)), "ring trap: none at (26,8)")
+	t.check(bm._ring_trap(Vector2i(43, 62), Vector2i(3, 3)) and not bm._ring_trap(Vector2i(43, 61), Vector2i(3, 3)),
+		"ring trap: the mirrored natural (43,62) traps, (43,61) does not")
+	t.check(not bm._ring_trap(Vector2i(8, 14), Vector2i(4, 4)), "ring trap: none at the home hq")
+	var bm1 = BotV2.new(1, {"level": "hard"}, "hackers")
+	bm1._begin(om, CTX)
+	t.eq(bm1._exp_tl({"x": 43, "y": 62, "kind": "natural"}), Vector2i(43, 61), "player 1 shifts the mirrored natural the mirrored way")
 	t.check(tools_of(dm, "research").size() == 1, "hard researches at the idle lab")
 	var dr: Dictionary = await BotV2.new(0, {"level": "normal", "preset": "overclock"}, "hackers").decide(obs_mid("hackers"), CTX)
 	t.check(not first(dr, func(c): return c.tool == "research" and c.tech == "overclock").is_empty(), "overclock preset researches overclock")
@@ -294,6 +304,38 @@ func run(t) -> bool:
 	var dal: Dictionary = await BotV2.new(0, {"level": "normal"}, "hackers").decide(oal, CTX)
 	check_commands(t, oal, dal, "mast alarm")
 	t.check(dal.thinking.contains("contest enemy majority"), "enemy majority: the army contests a mast: " + dal.thinking)
+	# a squad that loses a unit leaves that mast alone for MAST_COOL ticks instead of feeding it
+	var rxm := RegEx.new()
+	rxm.compile("mast: \\d+ units -> mast (\\d+)")
+	var bhot = BotV2.new(0, {"level": "normal", "preset": "mast"}, "hackers")
+	var dh1: Dictionary = await bhot.decide(obs_mid("hackers", 6000), CTX)
+	var mh1 := rxm.search(dh1.thinking)
+	t.check(mh1 != null and not bhot._mast_ids.is_empty(), "mast squad formed: " + dh1.thinking)
+	if mh1 != null and not bhot._mast_ids.is_empty():
+		var hot_id := int(mh1.get_string(1))
+		var lost_id := int(bhot._mast_ids[0])
+		var oh2 := obs_mid("hackers", 6021)
+		oh2.own.units = oh2.own.units.filter(func(u): return int(u.id) != lost_id)
+		var dh2: Dictionary = await bhot.decide(oh2, CTX)
+		check_commands(t, oh2, dh2, "mast squad after a loss")
+		t.eq(int(bhot._mast_hot.get(hot_id, -1)), 6021 + BotV2.MAST_COOL, "a loss marks mast %d hot" % hot_id)
+		var mh2 := rxm.search(dh2.thinking)
+		t.check(mh2 == null or int(mh2.get_string(1)) != hot_id, "the squad does not go back to mast %d: %s" % [hot_id, dh2.thinking])
+
+	# --- construction sites ---------------------------------------------------------------------------------------
+	# no command resumes a site, so one whose builder is gone (dead or hijacked) is written off at once
+	for gone in [true, false]:
+		var bsite = BotV2.new(0, {"level": "normal"}, "hackers")
+		var osite1 := obs_mid("hackers", 6000)
+		osite1.own.buildings.append(bld(90, "depot", 27.5, 9.5, false, {"tile": [26, 8], "progress": 11}))
+		await bsite.decide(osite1, CTX)
+		bsite._site_builder[90] = 999 if gone else 100
+		var osite2 := obs_mid("hackers", 6060)
+		osite2.own.buildings.append(bld(90, "depot", 27.5, 9.5, false, {"tile": [26, 8], "progress": 11}))
+		var ds2: Dictionary = await bsite.decide(osite2, CTX)
+		check_commands(t, osite2, ds2, "site builder gone=%s" % gone)
+		t.eq(bsite._abandoned.has(90), gone, "site 90 written off when its builder is gone=%s" % gone)
+		t.eq(ds2.thinking.contains("site 90 (depot) lost its builder 999"), gone, "write-off reason (gone=%s): %s" % [gone, ds2.thinking])
 
 	# --- defence --------------------------------------------------------------------------------------------------
 	var odf := obs_mid("hackers", 6000)
@@ -353,6 +395,35 @@ func run(t) -> bool:
 	t.check(not first(dsg, func(c): return c.tool == "attack" and c.target == 970 and c.units == [207]).is_empty(),
 		"siege shells the turret: " + dsg.thinking)
 	t.check(dsg.thinking.contains("siege: 1 siege shell turret 970"), "says why")
+
+	# --- focus fire ------------------------------------------------------------------------------------------------
+	var off := obs_mid("hackers", 9000)
+	off.visible_enemies = [
+		{"id": 980, "type": "infantry", "x": 25.0, "y": 22.0, "hp": 50, "max_hp": 50, "owner": 1},
+		{"id": 981, "type": "infantry", "x": 26.0, "y": 21.0, "hp": 12, "max_hp": 50, "owner": 1},
+		{"id": 982, "type": "tank", "x": 26.0, "y": 23.0, "hp": 200, "max_hp": 200, "owner": 1},
+		{"id": 983, "type": "antiarmor", "x": 25.5, "y": 24.0, "hp": 30, "max_hp": 70, "owner": 1}]
+	for fl in [true, false]:
+		var bff = BotV2.new(0, {"level": "normal", "tune": {"focus_fire": fl, "mast_squad": 0, "scout_at": -1}}, "hackers")
+		await bff.decide(obs_mid("hackers", 8990), CTX)
+		bff._attack_active = true
+		bff._regroup_until = -1
+		bff._last_attack_order = -100000
+		var dff: Dictionary = await bff.decide(off, CTX)
+		check_commands(t, off, dff, "focus fire %s" % str(fl))
+		var att: Array = tools_of(dff, "attack").filter(func(c): return [980, 981, 982, 983].has(int(c.target)))
+		if fl:
+			var by_t := {}
+			var shooters: Array = []
+			for c in att:
+				by_t[int(c.target)] = c.units.size()
+				shooters.append_array(c.units)
+			t.eq(by_t, {981: 1, 983: 2, 980: 4}, "focus fire: the three weakest, shooters in proportion to hp: " + dff.thinking)
+			shooters.sort()
+			t.eq(shooters, [200, 201, 202, 203, 204, 205, 206], "focus fire: every shooter once, the siege left alone")
+			t.check(dff.thinking.contains("focus fire: 1 units on infantry 981 (hp 12)"), "focus fire says why")
+		else:
+			t.eq(att.size(), 0, "no focus fire unless the knob is on: " + dff.thinking)
 
 	# --- grouped own units (more than 30) -------------------------------------------------------------------------
 	var og := obs_mid("suits", 8000)
