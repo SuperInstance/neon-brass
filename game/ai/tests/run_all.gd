@@ -4,6 +4,7 @@ extends SceneTree
 ## Exit code 0 = all pass.
 
 const SUITES := [
+	"res://ai/tests/test_v1_golden.gd",
 	"res://ai/tests/test_tools.gd",
 	"res://ai/tests/test_reasoning.gd",
 	"res://ai/tests/test_prompt.gd",
