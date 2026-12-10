@@ -18,6 +18,14 @@ static func rows(spectate: bool) -> Array:
 		["ui.icon.build", "Brass buys a barracks (trains infantry), then a factory (trains tanks)."],
 		["ui.icon.attack", "Armies attack in waves. Destroy the enemy HQ to win."],
 	]
+	if GameData.is_v2():   # ruleset v2: supply, tech and the mast race
+		var vt := int(GameData.mast_rules().get("victory_ticks", 3600))
+		r = [
+			["ui.icon.resource.brass", "Workers mine BRASS and carry it to the HQ or a depot. Depots also add +10 population (max 60)."],
+			["ui.icon.build", "Barracks and factory train the army; a lab researches upgrades and ONE doctrine per game."],
+			["ui.icon.attack", ("Win by destroying the enemy HQ, or by holding most NEON MASTS for %s: park army units beside a mast to capture it." % GoalStrip._mmss(vt)) if vt > 0
+				else "Destroy the enemy HQ to win. NEON MASTS pay brass and give vision: park army units beside one to capture it."],
+		]
 	if spectate:
 		r.append(["ui.icon.info", "Cyan = P1, magenta = P2. Top-left: what each side is working toward. Click anything to see what it is doing."])
 	else:

@@ -47,6 +47,15 @@ const HELP_ROWS := [
 	["C", "spectate: follow action", "F2", "spectate: vision"],
 	["F4", "hotseat: pass the seat", "", ""],
 ]
+## Ruleset v2 additions to the F1 controls grid (docs/spec-v2.md).
+const HELP_ROWS_V2 := [
+	["E / T", "build depot / turret", "L / N", "build lab / sensor (Hackers)"],
+	["V", "train a building's 2nd unit", "X", "sweep (Suits HQ), then click"],
+	["J", "jam (Overclock tanks), then click", "", ""],
+]
+
+static func help_rows() -> Array:
+	return HELP_ROWS + HELP_ROWS_V2 if GameData.is_v2() else HELP_ROWS
 
 func build(world: WorldView, spectate: bool) -> void:
 	layer = 5
@@ -238,10 +247,14 @@ func set_selection(info: Dictionary) -> void:
 		qh.add_child(UiTheme.label("Queue:", UiTheme.FS_SMALL, Art.TEXT_DIM))
 		for i in q.size():
 			var item: Dictionary = q[i]
-			var b := UiTheme.button(str(item.label), func(): action.emit("cancel", i), "Click to cancel (refund)")
+			# v2 items may carry their own cancel index (research is cancel index 0), a tooltip,
+			# enabled=false and show_frac; v1 items have none of these keys
+			var ci := int(item.get("cancel", i))
+			var b := UiTheme.button(str(item.label), func(): action.emit("cancel", ci), str(item.get("tooltip", "Click to cancel (refund)")))
 			b.add_theme_font_size_override("font_size", UiTheme.FS_QUEUE)
-			if i == 0 and item.has("frac"):
+			if (i == 0 or bool(item.get("show_frac", false))) and item.has("frac"):
 				b.text = "%s %d%%" % [item.label, int(float(item.frac) * 100)]
+			b.disabled = not bool(item.get("enabled", true))
 			qh.add_child(b)
 		_sel_box.add_child(qh)
 	var groups: Array = info.get("groups", [])
@@ -258,10 +271,22 @@ func set_commands(title: String, cmds: Array) -> void:
 	_cmd_title.text = title
 	for c in _cmd_grid.get_children():
 		c.queue_free()
+	# v2 cards can hold more than 9 commands (6 builds, 6 research, abilities): 4 smaller columns.
+	# Its buttons never grow with their text (long tech names wrap / clip). v1 is unchanged.
+	var v2 := GameData.is_v2()
+	var compact := v2 and cmds.size() > 9
+	_cmd_grid.columns = 4 if compact else 3
 	for c in cmds:
-		var b := UiTheme.button("%s\n[%s]" % [c.label, c.hotkey] if str(c.get("hotkey", "")) != "" else str(c.label), func(): action.emit(str(c.id), c.get("arg", null)), str(c.get("tooltip", "")))
-		b.custom_minimum_size = Vector2(112, 56)
-		b.add_theme_font_size_override("font_size", UiTheme.FS_CMD)
+		var txt := "%s\n[%s]" % [c.label, c.hotkey] if str(c.get("hotkey", "")) != "" else str(c.label)
+		if compact:
+			txt = str(c.label).replace("\n", " ") + ("  [%s]" % c.hotkey if str(c.get("hotkey", "")) != "" else "")
+		var b := UiTheme.button(txt, func(): action.emit(str(c.id), c.get("arg", null)), str(c.get("tooltip", "")))
+		b.custom_minimum_size = Vector2(84, 44) if compact else Vector2(112, 56)
+		b.add_theme_font_size_override("font_size", UiTheme.FS_CMD - 3 if compact else UiTheme.FS_CMD)
+		if v2:
+			b.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			b.clip_text = true
+			b.size = b.custom_minimum_size
 		b.disabled = not bool(c.get("enabled", true))
 		_cmd_grid.add_child(b)
 
@@ -343,7 +368,7 @@ func _build_overlays() -> void:
 	grid.add_theme_constant_override("h_separation", 14)
 	grid.add_theme_constant_override("v_separation", 5)
 	hv.add_child(grid)
-	for row in HELP_ROWS:
+	for row in help_rows():
 		for i in 2:
 			var k := UiTheme.label(str(row[i * 2]), UiTheme.FS_HELP, Art.AMBER)
 			k.add_theme_font_override("font", UiTheme.bold_font())
@@ -353,7 +378,10 @@ func _build_overlays() -> void:
 			var d := UiTheme.label(str(row[i * 2 + 1]), UiTheme.FS_HELP, Art.TEXT)
 			d.custom_minimum_size = Vector2(240, 0)
 			grid.add_child(d)
-	var tip := UiTheme.label("Workers: B barracks / F factory, then click a lit spot (Shift keeps placing).\nBuildings: Q trains, right-click sets rally. Pending orders (A, R) also accept a minimap click.", UiTheme.FS_SMALL, Art.TEXT_DIM)
+	var tip_text := "Workers: B barracks / F factory, then click a lit spot (Shift keeps placing).\nBuildings: Q trains, right-click sets rally. Pending orders (A, R) also accept a minimap click."
+	if GameData.is_v2():
+		tip_text = "Workers: B/F/E/T/L/N build; a turret must sit inside a ring near your HQ or a depot.\nLab: click a research; one doctrine per game. Masts: park army units beside one to capture it."
+	var tip := UiTheme.label(tip_text, UiTheme.FS_SMALL, Art.TEXT_DIM)
 	hv.add_child(tip)
 	hv.add_child(UiTheme.button("Close", func(): _help.visible = false))
 	_menu = _center_panel(380, 300)
