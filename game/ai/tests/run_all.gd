@@ -11,6 +11,7 @@ const SUITES := [
 	"res://ai/tests/test_prompt.gd",
 	"res://ai/tests/test_prompt_v2.gd",
 	"res://ai/tests/test_scripted_bot.gd",
+	"res://ai/tests/test_scripted_bot_v2.gd",
 	"res://ai/tests/test_catalog.gd",
 	"res://ai/tests/test_repair.gd",
 	"res://ai/tests/test_advisor.gd",

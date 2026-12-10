@@ -199,6 +199,15 @@ static func map_terrain(map_name: String) -> Dictionary:
 		"tiles": PackedStringArray(m.tiles), "starts": m.get("starts", [])}
 
 
+## The raw map file (public map layout: tiles, starts, resources, and in v2 masts and expansion sites), or {}.
+static func map_data(map_name: String) -> Dictionary:
+	if map_name == "":
+		return {}
+	var path := map_name if map_name.begins_with("res://") else "res://data/maps/%s.json" % map_name
+	var m: Variant = _load_json(path)
+	return m if typeof(m) == TYPE_DICTIONARY else {}
+
+
 static func tile_blocked(terrain: Dictionary, x: int, y: int) -> bool:
 	if terrain.is_empty():
 		return x < 0 or y < 0 or x > 63 or y > 63
