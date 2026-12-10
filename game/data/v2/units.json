@@ -13,7 +13,7 @@
    "pop": 1,
    "cost": 45,
    "train_ticks": 220,
-   "carry": 8,
+   "carry": 10,
    "gather_ticks": 120,
    "dmg": 0,
    "range": 0,

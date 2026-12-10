@@ -150,3 +150,21 @@ Rough size: Phase A takes about 3–4 agent-days including a league round. Phase
 1. Start Phase A now in this lane (v2 behind the flag, league runs only when no Halo eval is running), or after 2026-12-13?
 2. Should the mast win condition (D2) be in or out, or tried as a league toggle and decided by the metrics?
 3. After Halo, does v2 become the default for new training, or stay a curriculum stage after v1?
+
+## 9. Balance log (ruleset v2 data)
+
+Each change lists the measurement that motivated it. Faction batches are level-vs-level mirrors (scripted v2 bot), both seat orders, 8 seeds per map on the three pool maps, seeds 710000-710023: 48 games per level.
+
+**2026-12-10: Hackers worker carry 8 → 10** (`game/data/v2/units.json`).
+- Cause: v2 lets one worker mine a node at a time (`node_miners` 1), so a node's income is carry ÷ gather time. Suits workers carry 10 and Hackers workers carry 8 with the same 120-tick gather, so every Suits node paid 25% more. In v1, cheaper Hackers workers made up for it; in v2, workers past saturation only queue.
+- Measured Suits win share at equal level:
+
+| Hackers data | hard vs hard | normal vs normal |
+|---|---|---|
+| v2 as built | 71% | 94% |
+| worker carry 10 | 52% | 46% |
+| tank pop 3 → 2 | 56% | 75% |
+| both | 50% | 33% |
+
+- Carry 10 alone lands near 50% and matches income per node across factions; Hackers keep the cheaper, faster worker.
+- Still open: map-level skew under mirror bots (long_haul favours Suits, district_two Hackers). The variant league measures it with diverse strategies before any map change.
