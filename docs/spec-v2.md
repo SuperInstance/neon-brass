@@ -169,6 +169,7 @@ All numbers live in `game/data/v2/*.json`. The tables in this file describe what
 - `ruleset`, `resources.pop_max`.
 - `own.units[]`: `waiting: true` for queued miners; `flying: true` for drones.
 - `own.buildings[]`:
+  - `builder`: on an unfinished building, the id of the own worker building it, or `null` (resume it with `build`, §8);
   - `researching: {tech, left_ticks}`;
   - `jammed: true`;
   - `ability` and `ability_ready_in` for the HQ sweep.
@@ -189,6 +190,7 @@ All numbers live in `game/data/v2/*.json`. The tables in this file describe what
 ## 8. Tools (v2 schema: `game/ai/tools_v2.json`; v1 `tools.json` unchanged)
 
 - `build.building`: `barracks | factory | depot | turret | lab | sensor`.
+- `build` resumes a site (#50): the same type at the same top-left tile as an own unfinished building sends the worker to finish it, at no cost and without the requirement, limit and placement checks. One builder per site: while another own worker builds it (or is queued to resume it) the result is `bad_placement`. A different type there, a finished building or an enemy site is not a resume (normal path, `bad_placement`).
 - `train.unit`: `worker | infantry | antiarmor | tank | siege | drone`.
 - `research`: `{building:int, tech: weapons|armor|logistics|mobility|swarm|overclock|fortress|drone_wing}`.
 - `use_ability.ability`: `hijack | jam | sweep`. `unit` is a unit or building id; `target` (entity) for hijack and jam; `x, y` for sweep.

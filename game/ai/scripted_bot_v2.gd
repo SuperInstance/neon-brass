@@ -1406,8 +1406,8 @@ func _home_guard() -> void:
 	_order(PR_SQUAD, "attack_move", _guard_ids, _sp(spot), "guard: %d infantry with the workers" % _guard_ids.size())
 
 
-## A lone expansion builder is easy prey (Hackers infantry hijack it, and no command resumes the site), so a
-## few army units guard the expansion from the scouting walk until its depot is up.
+## A lone expansion builder is easy prey (Hackers infantry hijack it, and a resume needs another worker to
+## walk out), so a few army units guard the expansion from the scouting walk until its depot is up.
 func _escort() -> void:
 	var pt := _escort_point()
 	if pt.x < 0 or level == "easy":
@@ -2041,6 +2041,7 @@ func _update_sites() -> void:
 			continue
 		keep.append(p)
 	_pending = keep
+	var resumed: Array = []
 	for b in _bld:
 		if bool(b.get("done", true)):
 			continue
@@ -2052,11 +2053,23 @@ func _update_sites() -> void:
 		elif _t - int(_site_seen[id][1]) > STALL_TICKS:
 			_abandoned[id] = true
 		elif _t - int(_site_seen[id][1]) >= LOST_TICKS and _builder_lost(id):
-			# no command resumes a site, so one whose builder died or was hijacked never finishes: stop
-			# counting it (its supply above all) at once instead of after STALL_TICKS
-			_abandoned[id] = true
-			_why.append("site %d (%s) lost its builder %d -> written off" % [id, String(b.type), int(_site_builder[id])])
-			_site_builder.erase(id)
+			# its builder died or was hijacked: another worker resumes the site (build of the same type at its
+			# top-left, free) unless enemy army stands at it or no worker is free; else write it off at once
+			# (stop counting it, its supply above all) instead of after STALL_TICKS
+			var lost := int(_site_builder[id])
+			var w := _resume_worker(b)
+			if w >= 0:
+				var tl := _tile_of(b)
+				_claim(w)
+				resumed.append(w)
+				_add(PR_BUILD, {"tool": "build", "unit": w, "building": String(b.type), "x": tl.x, "y": tl.y},
+					"site %d (%s) lost its builder %d -> worker %d resumes it" % [id, String(b.type), lost, w])
+				_site_builder[id] = w
+				_site_seen[id] = [pr, _t]
+			else:
+				_abandoned[id] = true
+				_why.append("site %d (%s) lost its builder %d -> written off" % [id, String(b.type), lost])
+				_site_builder.erase(id)
 		elif _t - int(_site_seen[id][1]) > STALL_TICKS / 3 and _site_builder.has(id):
 			# its builder stands beside the site yet has not started: it is looping in a ring trap (re-pathing
 			# every tick, using the path budget), so send it back to mining. Needs per-unit positions.
@@ -2072,10 +2085,19 @@ func _update_sites() -> void:
 		_builders.append(int(p.worker))
 	if _exp_worker >= 0:
 		_builders.append(_exp_worker)
+	_builders.append_array(resumed)
 	# workers walking to or building a site
 	for w in _workers:
 		if String(w.get("orders", "")) == "build" or String(w.get("state", "")) in ["building", "constructing"]:
 			_builders.append(int(w.id))
+
+
+## A free worker to resume site b, or -1 when none is free or enemy army stands within 8 tiles of it.
+func _resume_worker(b: Dictionary) -> int:
+	var sc := _v(b)
+	if _enemies.any(func(e): return ARMY.has(String(e.get("type", ""))) and _v(e).distance_to(sc) < 8.0):
+		return -1
+	return _pick_builder(_free(_workers), sc)
 
 
 ## True when the worker that started site `id` is no longer among our units. Unknown while our units are

@@ -880,6 +880,14 @@ func _right_click(sp: Vector2) -> void:
 			_marker(v.position, Color(1, 0.3, 0.3))
 			AudioManager.sfx("ack.attack", -4.0)
 			return
+		if GameData.is_v2() and v.kind == "building" and v.owner_id == local_player and float(v.data.get("progress", 1.0)) < 1.0:
+			# v2: a worker resumes an own unfinished building (build of the same type at its top-left, free)
+			var builders := _own_units_selected("worker")
+			if not builders.is_empty():
+				_submit({"tool": "build", "unit": _closest(builders, v.position), "building": v.type,
+					"x": int(v.data.get("tx", 0)), "y": int(v.data.get("ty", 0))})
+				_marker(v.position, Art.AMBER)
+				return
 		if v.kind == "resource":
 			var workers := _own_units_selected("worker")
 			if not workers.is_empty():

@@ -37,6 +37,7 @@ func _init() -> void:
 	test_observation()
 	test_real_maps()
 	test_ring_trap()
+	test_site_resume()
 	test_hash_coverage()
 	test_determinism()
 	test_perf()
@@ -1691,6 +1692,114 @@ func test_ring_trap() -> void:
 	b.step()
 	b.step()
 	check(hu.x > hx2, "a new order searches at once (no leftover wait)")
+
+
+## The own building entry of id in player p's observation ({} if absent).
+func own_bld(s: SimScript, p: int, id: int) -> Dictionary:
+	var o := s.observe(p)
+	for b in o["own"]["buildings"]:
+		if int(b["id"]) == id:
+			return b
+	return {}
+
+
+## Scenario for test_site_resume: a barracks site loses its builder, a second worker resumes it.
+## Returns [sim, site id, worker ids].
+func resume_scenario() -> Array:
+	var s := v2(open_map(48, 48, [], [[30, 7, 3000]]))
+	s.debug_set_brass(0, 1000)
+	var ws := ids_of(s, 0, "worker")
+	s.submit(0, {"tool": "build", "unit": ws[0], "building": "barracks", "x": 12, "y": 4})
+	var site := -1
+	for i in 600:
+		s.step()
+		site = first_of(s, 0, "barracks")
+		if site != -1 and s.debug_ent(site).bprog > 30:
+			break
+	return [s, site, ws]
+
+
+func test_site_resume() -> void:
+	section("construction site resume")
+	var sc := resume_scenario()
+	var s: SimScript = sc[0]
+	var site: int = sc[1]
+	var ws: Array = sc[2]
+	var b = s.debug_ent(site)
+	check(site != -1 and b.bprog > 30 and not b.done, "a barracks site is under construction (%d/%d)" % [b.bprog if b else -1, b.btotal if b else -1])
+	check(own_bld(s, 0, site).get("builder", -2) == ws[0], "observe: builder is the worker building it")
+	kill(s, ws[0])
+	var prog: int = b.bprog
+	run(s, 50)
+	check(b.bprog == prog and not b.done, "without a builder the site stops at %d" % prog)
+	check(own_bld(s, 0, site).has("builder") and own_bld(s, 0, site)["builder"] == null, "observe: builder null on an unattended site")
+	# rejections: another type on the site's top-left
+	var r := s.submit(0, {"tool": "build", "unit": ws[1], "building": "depot", "x": 12, "y": 4})
+	check(err(r) == "bad_placement" and String(r.get("detail", "")).contains("build barracks there to resume it"), "a different type is rejected and the detail says how to resume (%s)" % [r])
+	r = s.submit(0, {"tool": "build", "unit": ws[1], "building": "barracks", "x": 13, "y": 4})
+	check(err(r) == "bad_placement", "the same type one tile off is not a resume (%s)" % err(r))
+	# resume: free, even with no brass
+	s.debug_set_brass(0, 0)
+	r = s.submit(0, {"tool": "build", "unit": ws[1], "building": "barracks", "x": 12, "y": 4})
+	check(r["ok"], "resume with 0 brass accepted (%s)" % [r])
+	r = s.submit(0, {"tool": "build", "unit": ws[2], "building": "barracks", "x": 12, "y": 4})
+	check(err(r) == "bad_placement" and String(r.get("detail", "")).contains("one builder per site"), "a second resume of the same site in the same tick is rejected (%s)" % [r])
+	var t0: int = s.tick
+	s.step()
+	var u1 = s.debug_ent(ws[1])
+	check(u1.order == SimScript.O_BUILD and u1.site == site, "the worker takes the site over")
+	var ev_ok := false
+	for ev in s.events_since(t0):
+		if ev["type"] == "build_start" and int(ev["from"]) == ws[1] and int(ev["to"]) == site and ev.get("resume", false):
+			ev_ok = true
+	check(ev_ok, "build_start event with resume: true")
+	check(s.players[0].brass == 0 and ids_of(s, 0, "barracks").size() == 1, "no cost and no new building (brass %d)" % s.players[0].brass)
+	check(own_bld(s, 0, site).get("builder", -2) == ws[1], "observe: the new builder")
+	r = s.submit(0, {"tool": "build", "unit": ws[2], "building": "barracks", "x": 12, "y": 4})
+	check(err(r) == "bad_placement" and String(r.get("detail", "")).contains("worker %d" % ws[1]), "a resume while another worker builds is rejected (%s)" % [r])
+	check(s.submit(0, {"tool": "build", "unit": ws[1], "building": "barracks", "x": 12, "y": 4})["ok"], "the builder itself may repeat the order")
+	var done_t := -1
+	for i in 1500:
+		s.step()
+		if b.done:
+			done_t = i
+			break
+	check(b.done and b.bprog == b.btotal and b.hp == b.max_hp, "the resumed site finishes (after %d ticks, hp %d/%d)" % [done_t, b.hp, b.max_hp])
+	check(s.players[0].brass == 0 and s.stats()[0]["buildings_built"] == 1, "still free; one building built")
+	s.debug_set_brass(0, 1000)    # the rejections below are placement ones, not cant_afford
+	r = s.submit(0, {"tool": "build", "unit": ws[2], "building": "barracks", "x": 12, "y": 4})
+	check(err(r) == "bad_placement" and String(r.get("detail", "")).contains("already stands"), "a finished building is not resumable (%s)" % [r])
+	# an enemy site is not resumable
+	var es := s._spawn_building(1, "barracks", 20, 4, false)
+	var spy := s.debug_spawn(1, "worker", 21.5, 8.5)
+	s.debug_set_brass(1, 1000)
+	place(s, ws[2], 18.5, 8.5)    # player 0 sees the enemy site (fog updates every 10 ticks)
+	run(s, 10)
+	r = s.submit(0, {"tool": "build", "unit": ws[2], "building": "barracks", "x": 20, "y": 4})
+	check(err(r) == "bad_placement" and String(r.get("detail", "")).contains("an enemy barracks"), "player 0 cannot resume player 1's site (%s)" % [r])
+	s.step()
+	check(es.owner == 1 and s.players[0].brass == 1000 and s.debug_ent(ws[2]).order != SimScript.O_BUILD, "the enemy site stays theirs, nothing paid")
+	check(s.submit(1, {"tool": "build", "unit": spy, "building": "barracks", "x": 20, "y": 4})["ok"], "its owner can resume it")
+	# v1 has no resume
+	var v1 := SimScript.new({"seed": 1, "map": open_map(48, 48, [], [[30, 7, 3000]])})
+	v1.debug_set_brass(0, 1000)
+	var vw := ids_of(v1, 0, "worker")
+	v1.submit(0, {"tool": "build", "unit": vw[0], "building": "barracks", "x": 12, "y": 4})
+	run(v1, 120)
+	var vsite := first_of(v1, 0, "barracks")
+	kill(v1, vw[0])
+	var vb: int = v1.players[0].brass
+	check(vsite != -1 and err(v1.submit(0, {"tool": "build", "unit": vw[1], "building": "barracks", "x": 12, "y": 4})) == "bad_placement" and v1.players[0].brass == vb, "v1: no resume (bad_placement)")
+	# deterministic
+	var h: Array = []
+	for k in 2:
+		var sk: Array = resume_scenario()
+		var sx: SimScript = sk[0]
+		kill(sx, sk[2][0])
+		sx.submit(0, {"tool": "build", "unit": sk[2][1], "building": "barracks", "x": 12, "y": 4})
+		run(sx, 400)
+		h.append([sx.state_hash(), sx.debug_ent(sk[1]).bprog])
+	check(h[0] == h[1], "resume is deterministic (%s)" % [h])
 
 
 func test_hash_coverage() -> void:

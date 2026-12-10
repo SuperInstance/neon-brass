@@ -454,6 +454,7 @@ static func _reference_v2() -> PackedStringArray:
 	L.append("- Population cap: %d per finished hq plus %d per finished depot, at most %d." % [hq_pop, depot_pop, int(rd.get("pop_max", 60))])
 	L.append("- Brass is paid when a unit is queued, a building is placed or a research starts; cancel refunds a queued unit or a research.")
 	L.append("- Each building queues up to %d units. A worker builds a structure with its top-left corner at tile x,y; construction only progresses while a worker is next to it building." % int(rd.get("max_queue", 5)))
+	L.append("- An unfinished building keeps its progress when its builder dies or leaves (its builder is then null). Build the same type at its x,y with another worker to resume it at no cost; one worker builds a site at a time.")
 	var anchor := entry("turret", "hackers", "v2")
 	L.append("- A turret's centre must be within %s tiles (centre to centre) of your finished %s." % [
 		_tiles(float(anchor.get("anchor_radius", 8000))), " or ".join(PackedStringArray(anchor.get("anchor_types", ["hq", "depot"])))])

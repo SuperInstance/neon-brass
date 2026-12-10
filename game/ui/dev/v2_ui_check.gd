@@ -260,6 +260,21 @@ func _run() -> void:
 		await _place(_spot("sensor", hqp, 6.0), "sensor")
 		checks["sensor_build_ok"] = _ok("build", {"building": "sensor"})
 
+	# --- right-click with a worker on an own unfinished building resumes it (test-only site with no builder)
+	var rt := _spot("barracks", hqp, 6.0)
+	if rt.x >= 0:
+		var site: int = g.sim._spawn_building(p, "barracks", rt.x, rt.y, false).id
+		await _wait(0.6)
+		var w2: int = _own("worker")[1]
+		await _select(w2)
+		await _look(_tile(site))
+		await _click(_sp(site), MOUSE_BUTTON_RIGHT)
+		await _wait(0.4)
+		checks["right_click_resumes_site"] = _ok("build", {"unit": w2, "building": "barracks", "x": rt.x, "y": rt.y}) \
+				and int(g.sim.debug_ent(w2).site) == site
+	else:
+		notes["no_spot_resume"] = true
+
 	# --- finished barracks / factory / lab (test-only spawn), then T = turret with anchor rings
 	await _wait(0.5)
 	var bar := _spawn_bld("barracks", hqp)

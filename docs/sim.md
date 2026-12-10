@@ -224,6 +224,7 @@ python3 harness/v1_lock.py check --parallel 3 --replays <v1 replays dir> --n 40
 - research (cost, reservation, cancel, effects, `hp_pct`), doctrines, `requires_tech`, jam, sweep, sensors;
 - masts and mast victory, `win_reason` and the check order;
 - the ring trap (the district_two natural case, four trapped workers next to an army order, the gather side, attack rings) and unreachable goals;
+- construction site resume (free, one builder, rejections, v1 unchanged, determinism);
 - the v2 observation and the unchanged v1 shape;
 - `state_hash` coverage of every v2 field, determinism and replay, a deep copy through `runner/state_clone.gd`, and a perf bench.
 
@@ -251,6 +252,12 @@ Besides the v1 lock, the v1 outputs were compared byte for byte against the pre-
 - **Population.** `pop_cap = min(pop_max, sum(pop_provided of finished own buildings))`.
 - **Turret anchor.** `placement_error` also applies `anchor_radius`, measured from the footprint centre to the centre of a finished own `hq` or `depot`, inclusive. The `bad_placement` detail names the rule.
 - **Jam.** A jammed building (`tick < jammed_until`) skips its turret logic, so it neither fires nor counts down its cooldown.
+- **Site resume.** A site whose builder dies, is hijacked or gets another order stays at its progress. `build` of the **same type at the same top-left tile** as an own unfinished building sends that worker to finish it:
+  - free: no cost, and no requirement, limit or placement check (the site passed them when placed);
+  - one builder per site: rejected (`bad_placement`, the detail names the builder) while another own worker has the build order on it, or while another resume of it is queued; the builder itself may repeat the order;
+  - a different type there, a finished building or an enemy site is not a resume: the command goes down the normal path and fails `bad_placement`, with a detail that says so ("your unfinished depot 12 is at (x,y): build depot there to resume it", "already stands", "an enemy barracks stands at (x,y)" when visible);
+  - it emits `build_start` with `resume: true` and a note; `_pending` reserves nothing for it;
+  - `observe()` gives each own unfinished building `builder`: the worker building it, or `null`.
 
 ### Movement (v2): the ring trap and unreachable goals
 

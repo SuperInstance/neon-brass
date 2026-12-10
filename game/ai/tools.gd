@@ -147,7 +147,7 @@ const V2_ENUMS := {
 const V2_TECHS := ["weapons", "armor", "logistics", "mobility", "swarm", "overclock", "fortress", "drone_wing"]
 const V2_DESC := {
 	"gather": "Workers gather brass from a node and auto-return it to the nearest hq or depot, looping.",
-	"build": "A worker builds a structure with its top-left corner at tile (x,y). Cost is paid on placement. factory, turret and lab require a finished barracks; a turret must be within 8 tiles of your hq or a depot; sensor is Hackers only.",
+	"build": "A worker builds a structure with its top-left corner at tile (x,y). Cost is paid on placement. factory, turret and lab require a finished barracks; a turret must be within 8 tiles of your hq or a depot; sensor is Hackers only. The same type at the x,y of your unfinished building makes the worker resume it, free (one builder per site).",
 	"train": "Queue units at a building (hq: worker; barracks: infantry, antiarmor; factory: tank, siege; Suits lab: drone after drone_wing). Queue holds 5.",
 	"cancel": "Cancel a production queue slot and get a refund; index 0 on a researching lab cancels the research (full refund).",
 	"use_ability": "Use an ability: hijack (Hackers infantry, target an enemy worker), jam (Hackers tank after overclock, target an enemy building that shoots), sweep (Suits hq, x and y anywhere on the map).",

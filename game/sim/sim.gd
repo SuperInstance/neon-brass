@@ -1698,6 +1698,7 @@ func _pending(p: int) -> Dictionary:
 	var rbusy := {}       # v2: buildings with a pending research command
 	var doctrine := ""    # v2: doctrine with a pending research command
 	var sweeps := {}      # v2: buildings with a pending sweep
+	var resumes := {}     # v2: site id -> worker of a pending resume (free, no footprint)
 	for it in _queue:
 		if it[2] != p:
 			continue
@@ -1707,6 +1708,10 @@ func _pending(p: int) -> Dictionary:
 			cost += int(st["cost"]) * int(c["count"])
 			pop += int(st["pop"]) * int(c["count"])
 			q[c["building"]] = int(q.get(c["building"], 0)) + int(c["count"])
+		elif v2 and c["tool"] == "build" and _resumable(p, c) != null:
+			var rb := _resumable(p, c)
+			if not resumes.has(rb.id):
+				resumes[rb.id] = int(c["unit"])
 		elif c["tool"] == "build":
 			cost += int(bdata[c["building"]][fac]["cost"])
 			rects.append([c["x"], c["y"], int(bdata[c["building"]]["w"]), int(bdata[c["building"]]["h"])])
@@ -1724,7 +1729,7 @@ func _pending(p: int) -> Dictionary:
 				cost += cb.ab_cost
 			sweeps[c["unit"]] = true
 	return {"cost": cost, "pop": pop, "q": q, "rects": rects, "bcount": bcount, "techs": techs, "rbusy": rbusy,
-		"doctrine": doctrine, "sweeps": sweeps}
+		"doctrine": doctrine, "sweeps": sweeps, "resumes": resumes}
 
 
 # ---------------------------------------------------------------- v2 commands
@@ -1768,6 +1773,9 @@ func _check_build_v2(p: int, c: Dictionary, ex: bool) -> Dictionary:
 	var bd: Dictionary = bdata[bt]
 	if not bd.has(pl.faction):
 		return _err("bad_args", "%s cannot build a %s (%s only)" % [pl.faction, bt, _factions_of(bd)])
+	var site := _resumable(p, c)
+	if site != null:
+		return _resume_site(p, u, site, ex)
 	var req := String(bd.get("requires", ""))
 	if req != "" and not _has_done(p, req):
 		return _err("requires_building", "%s requires a finished %s: build a %s first" % [bt, req, req])
@@ -1804,12 +1812,62 @@ func _check_build_v2(p: int, c: Dictionary, ex: bool) -> Dictionary:
 	return r
 
 
+## v2 site resume: the own unfinished building of command c's type whose top-left is c's x,y, or null.
+func _resumable(p: int, c: Dictionary) -> Ent:
+	var b := _building_at(int(c["x"]), int(c["y"]))
+	if b != null and b.owner == p and not b.done and b.type == String(c["building"]):
+		return b
+	return null
+
+
+## The alive building whose top-left tile is (tx, ty), or null.
+func _building_at(tx: int, ty: int) -> Ent:
+	for e: Ent in _order:
+		if e.alive and e.kind == K_BUILDING and e.tx == tx and e.ty == ty:
+			return e
+	return null
+
+
+## Id of the own worker building site b (order build on b), or -1. One builder per site.
+func _site_builder(b: Ent) -> int:
+	for e: Ent in _order:
+		if e.alive and e.kind == K_UNIT and e.owner == b.owner and e.order == O_BUILD and e.site == b.id:
+			return e.id
+	return -1
+
+
+## v2: `build` of the same type at the same top-left as an own unfinished site sends the worker to
+## finish it. No cost, no placement, requirement or limit check (the site already passed them when
+## placed). One builder per site: rejected while another worker builds it or is ordered to.
+func _resume_site(p: int, u: Ent, b: Ent, ex: bool) -> Dictionary:
+	var bu := _site_builder(b)
+	if bu == -1 and not ex:
+		bu = int(_pending(p)["resumes"].get(b.id, -1))
+	if bu != -1 and bu != u.id:
+		return _err("bad_placement", "your %s site %d at (%d,%d) already has a builder (worker %d); one builder per site" % [b.type, b.id, b.tx, b.ty, bu])
+	if ex:
+		_clear_orders(u)
+		u.order = O_BUILD
+		u.site = b.id
+		_set_dest(u, b.x, b.y, b.tx - 1, b.ty - 1, b.tx + b.w, b.ty + b.h)
+		_event("build_start", b.x, b.y, {"to": b.id, "from": u.id, "unit_type": b.type, "owner": p, "resume": true})
+		_note(p, "worker %d resumes %s %d (%d%% built)" % [u.id, b.type, b.id, b.bprog * 100 / b.btotal])
+	return {"ok": true}
+
+
 func _placement_detail(p: int, bt: String, tx: int, ty: int, overlap: bool) -> String:
 	var bd: Dictionary = bdata[bt]
 	var bw := int(bd["w"])
 	var bh := int(bd["h"])
 	if overlap:
 		return "footprint %dx%d at (%d,%d) overlaps another build you already queued" % [bw, bh, tx, ty]
+	var occ := _building_at(tx, ty)
+	if occ != null and occ.owner == p:
+		if occ.done:
+			return "your %s %d already stands at (%d,%d) (finished)" % [occ.type, occ.id, tx, ty]
+		return "your unfinished %s %d is at (%d,%d): build %s there to resume it" % [occ.type, occ.id, tx, ty, occ.type]
+	if occ != null and _vis(p, occ):
+		return "an enemy %s stands at (%d,%d)" % [occ.type, tx, ty]
 	var foot_ok := tx >= 0 and ty >= 0 and tx + bw <= W and ty + bh <= H
 	if foot_ok:
 		var ex: PackedByteArray = players[p].explored
@@ -3689,6 +3747,10 @@ func _bld_obs(b: Ent) -> Dictionary:
 	if b.rally_set:
 		d["rally"] = {"x": _f1(b.rally_x), "y": _f1(b.rally_y)}
 	if v2:
+		if not b.done:
+			# the worker building it, or null: an unattended site can be resumed with build
+			var bu := _site_builder(b)
+			d["builder"] = bu if bu != -1 else null
 		if b.rtech != "":
 			d["researching"] = {"tech": b.rtech, "left_ticks": b.rtotal - b.rprog}
 		if b.doctrine != "":
