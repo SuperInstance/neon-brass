@@ -22,6 +22,10 @@ Batch file (JSON):
   "purpose": "train",                        # "eval" may use the reserved eval seeds (eval_split.json)
   "llama_servers": [{"gguf": "local:gemma-4-E2B_q4_0-it.gguf", "port": 18080, "ctx": 8192, "args": []}]
 }
+Ruleset v2 (docs/spec-v2.md §1): "base_config": {"ruleset": "v2", ...}. Without a "map" a v2 match uses the sim's
+rules.default_map (not v1's district_one); "map": "pool" lets the sim pick rules.map_pool[seed % len]. A pairing may
+carry "config": {...}, match-config overrides for its games only (e.g. {"map": "canal_cross"}). The runner's summary
+(manifest) records ruleset, the resolved map and end_reason; stats.json adds rulesets, end_reasons and by_map.
 Seeds reserved for evaluation (harness/eval_split.json) are skipped unless "purpose" is "eval";
 an eval batch must use only those seeds.
 llama_servers are started before the matches with the game's flags (--jinja, same as
@@ -170,12 +174,23 @@ def llama_servers(specs: list[dict], log_dir: Path, wait_s: float = 180.0):
             log.close()
 
 
-def expand_jobs(batch: dict, out_dir: Path) -> list[dict]:
-    """Batch spec -> list of job dicts, each holding a full §6 match config."""
+def base_config(batch: dict, overrides: dict | None = None) -> dict:
+    """DEFAULT_BASE + the batch's base_config (+ a pairing's "config" overrides). A v2 config that names no map
+    leaves it to the sim (rules.default_map, spec-v2 §1) instead of taking v1's district_one default."""
+    bc = dict(batch.get("base_config", {}))
+    bc.update(overrides or {})
     base = dict(DEFAULT_BASE)
-    base.update(batch.get("base_config", {}))
+    if str(bc.get("ruleset", "v1")) != "v1" and "map" not in bc:
+        del base["map"]
+    base.update(bc)
     if batch.get("dev_fakes"):
         base["dev_fakes"] = True
+    return base
+
+
+def expand_jobs(batch: dict, out_dir: Path) -> list[dict]:
+    """Batch spec -> list of job dicts, each holding a full §6 match config."""
+    base = base_config(batch)
     pairings = batch.get("pairings") or [{"name": "scripted_vs_scripted", "p0": {"type": "scripted"}, "p1": {"type": "scripted"}}]
     factions = batch.get("factions") or ALL_FACTIONS
     seeds = split_seeds(batch, expand_seeds(batch.get("seeds", [1])))
@@ -187,9 +202,10 @@ def expand_jobs(batch: dict, out_dir: Path) -> list[dict]:
         # --hours rounds shift only the batch-level seeds.
         p_seeds = split_seeds(batch, expand_seeds(pairing["seeds"])) if "seeds" in pairing else seeds
         p_factions = pairing.get("factions") or factions
+        p_base = base_config(batch, pairing["config"]) if pairing.get("config") else base
         for (f0, f1), seed, rep in itertools.product(p_factions, p_seeds, range(repeats)):
             mid = f"{pname}__{f0[0]}{f1[0]}__s{seed}" + (f"_r{rep}" if repeats > 1 else "")
-            cfg = json.loads(json.dumps(base))
+            cfg = json.loads(json.dumps(p_base))
             cfg.update({
                 "seed": seed,
                 "match_id": mid,
@@ -359,7 +375,7 @@ def aggregate(results: list[dict]) -> dict:
         pairings[k] = d
     ticks = [int(r["summary"].get("ticks", 0)) for r in ok]
     walls = [int(r["summary"].get("wall_ms", 0)) for r in ok]
-    return {
+    out = {
         "matches": len(results), "ok": len(ok), "failed": len(results) - len(ok),
         "avg_match_ticks": round(sum(ticks) / len(ticks), 1) if ticks else 0,
         "avg_match_minutes": round(sum(ticks) / len(ticks) / 1200.0, 2) if ticks else 0,
@@ -370,6 +386,30 @@ def aggregate(results: list[dict]) -> dict:
         "verify": {"checked": sum(1 for r in results if "verify" in r),
                    "passed": sum(1 for r in results if r.get("verify", {}).get("ok"))},
     }
+    out.update(_v2_aggregates(ok))
+    return out
+
+
+def _v2_aggregates(ok: list[dict]) -> dict:
+    """Ruleset, end reason (spec-v2 §9) and per-map tallies from summaries that record them (none for older runs)."""
+    out = {}
+    rulesets = sorted({str(r["summary"]["ruleset"]) for r in ok if "ruleset" in r["summary"]})
+    if rulesets:
+        out["rulesets"] = rulesets
+    reasons = defaultdict(int)
+    for r in ok:
+        if "end_reason" in r["summary"]:
+            reasons[str(r["summary"]["end_reason"])] += 1
+    if reasons:
+        out["end_reasons"] = dict(sorted(reasons.items()))
+    by_map = defaultdict(list)
+    for r in ok:
+        if r["summary"].get("map"):
+            by_map[str(r["summary"]["map"])].append(int(r["summary"].get("ticks", 0)))
+    if by_map:
+        out["by_map"] = {m: {"matches": len(t), "avg_minutes": round(sum(t) / len(t) / 1200.0, 2)}
+                         for m, t in sorted(by_map.items())}
+    return out
 
 
 def format_stats(st: dict) -> str:
@@ -381,6 +421,12 @@ def format_stats(st: dict) -> str:
                      f"{d['avg_think_ms']:9.1f} {d['avg_cost_ticks']:7.2f}")
     for k, d in sorted(st["by_faction"].items()):
         lines.append(f"faction {k:10s} n={d['matches']} win%={100 * d['win_rate']:.1f}")
+    if st.get("rulesets"):
+        lines.append(f"ruleset {', '.join(st['rulesets'])}")
+    if st.get("end_reasons"):
+        lines.append("end reasons " + ", ".join(f"{k or '-'} {n}" for k, n in st["end_reasons"].items()))
+    for k, d in (st.get("by_map") or {}).items():
+        lines.append(f"map {k:16s} n={d['matches']} avg {d['avg_minutes']} game-min")
     if st["verify"]["checked"]:
         lines.append(f"replay verify: {st['verify']['passed']}/{st['verify']['checked']} passed")
     return "\n".join(lines)

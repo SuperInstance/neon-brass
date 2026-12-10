@@ -6,6 +6,9 @@ Usage:
     python3 harness/validate_traces.py run.jsonl --replays recordings/
     python3 harness/validate_traces.py traces/x --strict           # also fail on warnings
 Exit code 0 when every file is valid, 1 otherwise. Stdlib only; the schema is hand-coded below.
+Ruleset v2 traces (match_start "ruleset", docs/spec-v2.md): the v2 tool set (adds `research`) and, for v2 only,
+warnings for command enum values outside the v2 tool schema (tool_schema.tool_enums). end_reason, when present,
+must be one of spec-v2 §9's values.
 """
 from __future__ import annotations
 
@@ -16,11 +19,25 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from common import iter_trace_files  # noqa: E402
+from common import RULESETS, iter_trace_files, trace_ruleset  # noqa: E402
 
 NUM = (int, float)
 TOOLS = {"move", "attack", "attack_move", "stop", "gather", "build", "train", "cancel", "set_rally",
          "use_ability", "group", "wait", "note"}
+TOOLS_BY_RULESET = {"v1": TOOLS, "v2": TOOLS | {"research"}}
+END_REASONS = {"hq", "elimination", "mast", "tick_cap", ""}
+_ENUMS: dict[str, dict] = {}
+
+
+def ruleset_enums(ruleset: str) -> dict:
+    """{"tool.arg": allowed values} of the ruleset's tool schema; checked for v2 traces only (v1 output unchanged).
+    An unknown ruleset has none (validate_trace reports the ruleset itself as an error)."""
+    if ruleset not in RULESETS:
+        return {}
+    if ruleset not in _ENUMS:
+        from tool_schema import tool_enums
+        _ENUMS[ruleset] = tool_enums(ruleset)
+    return _ENUMS[ruleset]
 
 # field -> allowed python types (required fields)
 MATCH_START = {"config": dict, "seed": int, "factions": list, "controllers": list, "git_sha": str, "map": str}
@@ -44,7 +61,10 @@ def _check_fields(obj: dict, spec: dict, where: str, errs: list) -> None:
             errs.append(f"{where}: '{k}' must be {t.__name__}, got {type(obj[k]).__name__}")
 
 
-def validate_decision(d: dict, where: str, errs: list, warns: list, match_ticks: int | None = None) -> None:
+def validate_decision(d: dict, where: str, errs: list, warns: list, match_ticks: int | None = None,
+                      ruleset: str = "v1") -> None:
+    tools = TOOLS_BY_RULESET.get(ruleset, TOOLS)
+    enums = ruleset_enums(ruleset) if ruleset != "v1" else {}
     _check_fields(d, DECISION, where, errs)
     if errs and errs[-1].startswith(where + ": missing"):
         return
@@ -66,8 +86,13 @@ def validate_decision(d: dict, where: str, errs: list, warns: list, match_ticks:
         for i, c in enumerate(cmds):
             if not isinstance(c, dict) or not isinstance(c.get("tool"), str):
                 errs.append(f"{where}: commands[{i}] must be an object with a string 'tool'")
-            elif c["tool"] not in TOOLS:
-                warns.append(f"{where}: commands[{i}] unknown tool '{c['tool']}'")
+            elif c["tool"] not in tools:
+                warns.append(f"{where}: commands[{i}] unknown tool '{c['tool']}'" + (f" ({ruleset})" if ruleset != "v1" else ""))
+            else:
+                for k, v in c.items():
+                    allowed = enums.get(f"{c['tool']}.{k}")
+                    if allowed is not None and v not in allowed:
+                        warns.append(f"{where}: commands[{i}] {c['tool']}.{k} {v!r} not in the {ruleset} schema")
         for i, r in enumerate(res):
             if not isinstance(r, dict) or not isinstance(r.get("ok"), bool):
                 errs.append(f"{where}: results[{i}] must be an object with bool 'ok'")
@@ -115,6 +140,10 @@ def validate_trace(path: str | Path) -> tuple[list[str], list[str], dict]:
     end_ticks = None
     if rows[-1][1].get("type") == "match_end":
         end_ticks = rows[-1][1].get("ticks")
+    first = rows[0][1] if isinstance(rows[0][1], dict) else {}
+    ruleset = trace_ruleset(first) if first.get("type") == "match_start" else "v1"
+    if ruleset not in RULESETS:
+        errs.append(f"{path}:{rows[0][0]}: unknown ruleset {ruleset!r}")
     mid = None
     decisions_per_player = [0, 0]
     sum_rewards = [0.0, 0.0]
@@ -146,7 +175,7 @@ def validate_trace(path: str | Path) -> tuple[list[str], list[str], dict]:
                 errs.append(f"{where}: controllers must have 2 entries")
         elif t == "decision":
             info["decisions"] += 1
-            validate_decision(d, where, errs, warns, end_ticks)
+            validate_decision(d, where, errs, warns, end_ticks, ruleset)
             if d.get("player") in (0, 1):
                 decisions_per_player[d["player"]] += 1
                 if isinstance(d.get("reward"), dict) and _isnum(d["reward"].get("step")):
@@ -157,6 +186,10 @@ def validate_trace(path: str | Path) -> tuple[list[str], list[str], dict]:
             _check_fields(d, MATCH_END, where, errs)
             if d.get("winner") not in (0, 1, 2):
                 errs.append(f"{where}: winner must be 0, 1 or 2")
+            if "end_reason" in d and d["end_reason"] not in END_REASONS:
+                errs.append(f"{where}: end_reason {d['end_reason']!r} not in {sorted(END_REASONS)}")
+            elif "end_reason" not in d and ruleset != "v1":
+                warns.append(f"{where}: {ruleset} match_end has no end_reason (sim without win_reason?)")
             rets = d.get("returns")
             if not (isinstance(rets, list) and len(rets) == 2 and all(_isnum(r) for r in rets)):
                 errs.append(f"{where}: returns must be [r0, r1] numbers")
