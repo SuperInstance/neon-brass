@@ -272,9 +272,32 @@ func run(t) -> bool:
 	var om := obs_mid("hackers")
 	var bm = BotV2.new(0, {"level": "hard"}, "hackers")
 	var dm: Dictionary = await bm.decide(om, CTX)
-	# the sim fixed the ring trap, so the depot goes on the natural site (26,7) itself
-	t.check(not first(dm, func(c): return c.tool == "build" and c.building == "depot" and c.x == 26 and c.y == 7).is_empty(),
-		"hard expands to the natural site (26,7): " + dm.thinking)
+	# the natural is listed (its centre tile is explored) but nothing of ours stands close enough to have seen its
+	# whole footprint, which the sim requires: a worker walks there first, and no depot is ordered yet
+	t.check(first(dm, func(c): return c.tool == "build" and c.building == "depot" and c.x == 26 and c.y == 7).is_empty()
+		and dm.thinking.contains("looks at the natural site (26,7)"), "hard sends a worker to look at the natural: " + dm.thinking)
+	var walker: int = bm._exp_worker
+	var mvw := first(dm, func(c): return c.tool == "move" and c.units.has(walker))
+	t.check(walker >= 100 and walker < 110 and not mvw.is_empty() and Vector2(mvw.x, mvw.y).distance_to(Vector2(27.5, 8.5)) < 1.0,
+		"the walker heads for the site: %s" % [mvw])
+	# still on its way: it keeps walking, no depot
+	var omw := obs_mid("hackers", 6021)
+	for u in omw.own.units:
+		if int(u.id) == walker:
+			u.x = 22.0
+			u.y = 8.0
+	var dmw: Dictionary = await bm.decide(omw, CTX)
+	t.check(first(dmw, func(c): return c.tool == "build" and c.building == "depot" and c.x == 26 and c.y == 7).is_empty(),
+		"no depot while the walker is still more than its vision minus EXP_SEE away: " + dmw.thinking)
+	# there: the sim fixed the ring trap, so the walker puts the depot on the natural site (26,7) itself
+	var oma := obs_mid("hackers", 6042)
+	for u in oma.own.units:
+		if int(u.id) == walker:
+			u.x = 26.5
+			u.y = 8.0
+	var dma: Dictionary = await bm.decide(oma, CTX)
+	t.check(not first(dma, func(c): return c.tool == "build" and c.building == "depot" and c.x == 26 and c.y == 7 and int(c.unit) == walker).is_empty(),
+		"then the walker expands to the natural site (26,7): " + dma.thinking)
 	t.eq(bm._exp_tl({"x": 26, "y": 7, "kind": "natural"}), Vector2i(26, 7), "the site's own spot while it has not failed")
 	var bm1 = BotV2.new(1, {"level": "hard"}, "hackers")
 	bm1._begin(om, CTX)
@@ -490,6 +513,69 @@ func run(t) -> bool:
 	var ddf: Dictionary = await BotV2.new(0, {"level": "normal"}, "hackers").decide(odf, CTX)
 	check_commands(t, odf, ddf, "defend")
 	t.check(ddf.thinking.contains("defend: 2 enemies near base"), "defends against units at the base: " + ddf.thinking)
+	# hold_home: an attack worth more than the army, still more than HOLD_R from the hq, is met beside the hq
+	# (a move there, not an attack-move out); once it is that close the army goes at it; easy never holds; and no
+	# building is started within ENEMY_CLEAR of the enemy army
+	var big_attack := func(x: float, y: float) -> Dictionary:
+		var o := obs_mid("hackers", 6000)
+		o.resources.pop = 34
+		o.visible_enemies = []
+		for i in 8:
+			o.visible_enemies.append({"id": 970 + i, "type": "tank", "x": x + (i % 3), "y": y + i / 3, "hp": 420, "max_hp": 420, "owner": 1})
+		return o
+	for lvl in ["normal", "easy"]:
+		var ofar: Dictionary = big_attack.call(21.0, 5.0)
+		var bh = BotV2.new(0, {"level": lvl}, "hackers")
+		var dfar: Dictionary = await bh.decide(ofar, CTX)
+		check_commands(t, ofar, dfar, "hold %s" % lvl)
+		var holds: bool = dfar.thinking.contains("outmatch the army") and dfar.thinking.contains("hold at the hq")
+		t.eq(holds, lvl == "normal", "%s holds beside the hq against a bigger attack still far from it: %s" % [lvl, dfar.thinking])
+		if lvl == "normal":
+			var mv := first(dfar, func(c): return c.tool == "move" and c.units.size() >= 4 and c.units.all(func(id): return id >= 200))
+			t.check(not mv.is_empty() and Vector2(mv.x, mv.y).distance_to(bh._home) <= 3.5, "the army moves next to the hq: %s" % [mv])
+			for c in tools_of(dfar, "build"):
+				var fpb: Vector2i = bh._fp(String(c.building))
+				var cc := Vector2(int(c.x) + fpb.x / 2.0, int(c.y) + fpb.y / 2.0)
+				t.check(ofar.visible_enemies.all(func(e): return cc.distance_to(Vector2(e.x, e.y)) >= BotV2.ENEMY_CLEAR),
+					"no %s started next to the enemy army: %s" % [c.building, c])
+			# only two of the eight still in sight (less than the army alone): the attack keeps its largest value in
+			# this defence, so the army keeps holding instead of going out to the part it sees
+			var opart: Dictionary = big_attack.call(21.0, 5.0)
+			opart.tick = 6021
+			opart.visible_enemies = opart.visible_enemies.slice(0, 2)
+			var dpart: Dictionary = await bh.decide(opart, CTX)
+			t.check(dpart.thinking.contains("defend: 2 enemies") and dpart.thinking.contains("hold at the hq"),
+				"a part of the attack in sight does not pull the army out: " + dpart.thinking)
+			var bfresh = BotV2.new(0, {"level": lvl}, "hackers")
+			var dfresh: Dictionary = await bfresh.decide(big_attack.call(21.0, 5.0).merged({"visible_enemies": opart.visible_enemies}, true), CTX)
+			t.check(not dfresh.thinking.contains("hold at the hq") and dfresh.thinking.contains("defend: 2 enemies near base"),
+				"while two alone, met fresh, are fought: " + dfresh.thinking)
+			# the same two as the vanguard of an army seen a moment ago (far from our buildings, so no defence then):
+			# the army we know of counts, so the army holds
+			var bvg = BotV2.new(0, {"level": lvl}, "hackers")
+			var ovg0: Dictionary = big_attack.call(40.0, 40.0)
+			ovg0.tick = 5979
+			var dvg0: Dictionary = await bvg.decide(ovg0, CTX)
+			t.check(not dvg0.thinking.contains("defend:"), "an army far from our buildings is no threat: " + dvg0.thinking)
+			var dvg: Dictionary = await bvg.decide(big_attack.call(21.0, 5.0).merged({"visible_enemies": opart.visible_enemies}, true), CTX)
+			t.check(dvg.thinking.contains("defend: 2 enemies") and dvg.thinking.contains("hold at the hq"),
+				"a vanguard of a bigger army seen before is met at the hq: " + dvg.thinking)
+	# counter_attack (hard): an attack that broke on our defence is answered at once, but not when what the enemy
+	# still has (here: the eight tanks seen, now out of sight) is worth more than our army
+	for big in [false, true]:
+		var bca = BotV2.new(0, {"level": "hard", "tune": {"mast_squad": 0, "expand_at": -1, "scout_at": -1}}, "hackers")
+		var oca1: Dictionary = big_attack.call(14.0, 8.0)
+		oca1.visible_enemies = oca1.visible_enemies.slice(0, 8 if big else 2)
+		var dca1: Dictionary = await bca.decide(oca1, CTX)
+		t.check(dca1.thinking.contains("defend: %d enemies near base" % oca1.visible_enemies.size()), "the attack is fought: " + dca1.thinking)
+		var oca2 := obs_mid("hackers", 6021)
+		oca2.resources.pop = 34
+		var dca2: Dictionary = await bca.decide(oca2, CTX)
+		t.eq(dca2.thinking.contains("counter-attack:"), not big, "counter-attack after %s attack: %s" % ["a big" if big else "a small", dca2.thinking])
+	var onear: Dictionary = big_attack.call(14.0, 8.0)
+	var dnear: Dictionary = await BotV2.new(0, {"level": "normal"}, "hackers").decide(onear, CTX)
+	t.check(not dnear.thinking.contains("hold at the hq") and dnear.thinking.contains("defend: 8 enemies near base"),
+		"an attack at the hq is fought: " + dnear.thinking)
 
 	# --- abilities ------------------------------------------------------------------------------------------------
 	var oh := obs_mid("hackers", 6000)
@@ -586,6 +672,8 @@ func run(t) -> bool:
 	t.check(String(dtch.raw.get("plan", "")) != "", "teacher PLAN line: " + String(dtch.raw.get("plan", "")))
 	t.check(not String(dtch.raw.plan).contains("wave size"), "PLAN line has no private knobs")
 	t.eq(BotV2.plan_text(["expand: depot at (26,7) natural with worker 101"], []), "Expand with a depot at (26,7).", "PLAN: expand")
+	t.eq(BotV2.plan_text(["defend: 8 enemies (their army 1680) outmatch the army (900) -> hold at the hq (13,11)"], []),
+		"8 enemy units outmatch my army, so it waits beside the hq at (13,11) where the hq fights too.", "PLAN: hold at the hq")
 	t.eq(BotV2.plan_text(["siege: 2 siege shell turret 9 at (30,31), 6 units hold at (25,26)"], []),
 		"Siege shells the turret at (30,31) from range while 6 units hold at (25,26).", "PLAN: siege")
 	t.eq(BotV2.plan_text(["wave 2: attacking with 14 units (enemy est 9)", "doctrine overclock at lab 48"], []),

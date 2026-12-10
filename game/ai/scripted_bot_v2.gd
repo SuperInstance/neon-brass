@@ -31,6 +31,7 @@ const STALL_TICKS := 900     # an unfinished site whose progress has not moved f
 const LOST_TICKS := 40       # ... or this long with nobody building it: resumed by a free worker, or written off
 const MAX_RESUMES := 3       # resume orders per construction site at most
 const EXP_WALK_TICKS := 1500 # a worker sent to explore an expansion site gets this long
+const EXP_SEE := 2.5         # ... and the depot is ordered once a unit is within its vision minus this of the site
 const MAST_COOL := 1500      # a mast where the squad lost a unit or fell back is left alone this long
 const ESCORT := 2            # army units that guard an expansion while it is scouted and built
 const FLOAT_TICKS := 300     # brass floating this long with all production busy buys extra production
@@ -40,6 +41,8 @@ const FOCUS_EVERY := 40      # focus fire: re-issue at least this often while th
 const CELL := 4              # explored-memory cell size in tiles
 const CROWD_R := 13          # a crowded base: tiles this far from each base centre are searched for a spot
 const CROWD_RETRY := 150     # ... and when none passes, the search waits this long before running again
+const HOLD_R := 9.0          # hold_home: an outmatching attack is met beside the hq until it comes this close
+const ENEMY_CLEAR := 8.0     # no building is started this close to a visible enemy army unit
 const TEACHER_PROMPT := {"native_tools": true, "plan": true, "max_commands": 12}
 
 ## Command priorities: when a decision has more than 11 commands, the highest numbers are dropped.
@@ -64,7 +67,7 @@ const DEFAULTS := {
 	"comp": {"infantry": 3, "antiarmor": 1, "tank": 2, "siege": 0.5, "drone": 0},
 	"counter": 0.3,
 	# defence
-	"turrets": 1, "turret_at": 4800, "defend_radius": 14.0, "home_guard": 0,
+	"turrets": 1, "turret_at": 4800, "defend_radius": 14.0, "home_guard": 0, "hold_home": true,
 	# tech
 	"lab_at": 4800, "upgrades": ["weapons", "armor"], "doctrine": "auto", "doctrine_at": 6000, "jam": true,
 	# map
@@ -87,16 +90,18 @@ const LEVELS := {
 		"turrets": 0, "defend_radius": 10.0, "lab_at": -1, "upgrades": [], "doctrine": "none", "jam": false,
 		"mast_squad": 0, "scout_at": -1, "rescout": 0, "sweeps": false, "sensors": 0,
 		"attack_after": 7200, "first_wave": 8, "wave_growth": 2, "advantage": 0.0, "retreat_frac": 0.0,
-		"regroup": false, "focus_hq": false, "hijack": false, "value_compare": false},
+		"regroup": false, "focus_hq": false, "hijack": false, "value_compare": false, "hold_home": false},
 	"normal": {},
-	# Measured against normal: pop is capped at 60, so workers past two saturated bases shrink the maxed
-	# army, early tech delays it, and deciding every 10 ticks lost to every 20. Hard wins by expanding
-	# sooner, teching later, taking masts sooner, scouting and countering more, re-issuing faster, reading
-	# the enemy plan (adaptive) and hitting back when an attack breaks on its defence. As Hackers it scouts
-	# later with infantry instead of a worker, so the scout can hijack the enemy's expansion builder.
-	"hard": {"reissue": 60, "expand_at": 2400, "turret_at": 3600, "lab_at": 7200, "doctrine_at": 8400,
-		"counter": 0.6, "mast_squad": 3, "mast_at": 3000, "scout_at": 1200, "rescout": 2400,
-		"adaptive": true, "counter_attack": true, "hackers": {"scout_at": 2400}},
+	# Measured against normal (docs/ai.md): pop is capped at 60, so more workers shrink the maxed army, but
+	# a node takes one miner at a time, so the same workers over three bases mine more; early tech delays the
+	# army, and deciding every 10 ticks lost to every 20. Hard wins by expanding sooner and to a third base,
+	# spending on army rather than turrets, teching later, taking masts sooner, scouting and countering more,
+	# re-issuing faster, attacking at a smaller edge and hitting back when an attack breaks on its defence.
+	# As Hackers it scouts later with infantry instead of a worker, so the scout can hijack the enemy's
+	# expansion builder. (Adaptive and turrets lost games against normal once normal held at home.)
+	"hard": {"reissue": 60, "expand_at": 2400, "max_bases": 3, "turrets": 0, "lab_at": 7200, "doctrine_at": 8400,
+		"counter": 0.6, "advantage": 1.1, "mast_squad": 3, "mast_at": 3000, "scout_at": 1200, "rescout": 2400,
+		"counter_attack": true, "hackers": {"scout_at": 2400}},
 }
 
 ## Style overlays on a level: {"level": "hard", "preset": "turtle"}. Each one leans on one mechanic.
@@ -1086,6 +1091,24 @@ func _defend() -> void:
 			break
 		picked.append(u)
 		pv += _Rules.cost(String(u.type), faction, RS)
+	# hold_home: a real attack worth more than our army that has not reached the hq yet is met beside the hq,
+	# where the hq (and the turrets around it) fight too, instead of in the open at an outer building. The attack
+	# is valued at its largest seen in this defence (_def_peak, set above) or at the enemy army we know of, if
+	# larger, so the army does not go out to the vanguard in sight, nor units arriving one at a time to a part of it.
+	var att_val := maxf(_def_peak, _e_val_est)
+	if all_in and _knob_bool("hold_home") and not _hq.is_empty() and att_val > _value(pool, faction) \
+			and tp.distance_to(_home) > HOLD_R:
+		var hold := _home + (tp - _home).normalized() * 3.0
+		var hwhy := "defend: %d enemies (their army %.0f) outmatch the army (%.0f) -> hold at the hq (%d,%d)" % [threats.size(),
+			att_val, _value(pool, faction), hold.x, hold.y]
+		_defending = true
+		if not _fresh("hold", hold, _ids(picked), maxi(40, int(P.reissue) / 2)):
+			for u in picked:
+				_claim(int(u.id))
+			_why.append(hwhy)
+			return
+		_order(PR_DEFEND, "move", _ids(picked), _sp(hold), hwhy)
+		return
 	var why := "defend: %d enemies near base -> army to (%d,%d)" % [threats.size(), tp.x, tp.y]
 	if _focus_fire(picked, _body_center(picked), PR_DEFEND):
 		_why.append(why)
@@ -1548,11 +1571,12 @@ func _army() -> void:
 		var def := _static_def(_wave_target(_body_center(army)), 10.0)
 		strong = my_val >= (maxf(e_val, prior) + def) * float(P.advantage)
 	# counter_attack: a real enemy attack just broke on our defence and we kept most of our army, so their
-	# army is spent and ours goes now, whatever its size
+	# army is spent and ours goes now, whatever its size; not when what they have left (an attack that pulled
+	# back rather than died) is still worth more than our army
 	var counter := false
 	if not _defending and _def_peak > 0.0:
 		if _knob_bool("counter_attack") and not _attack_active and _def_peak >= 3.0 * _ecost("infantry") \
-				and army.size() >= 4 and my_val >= 0.6 * _def_start_val:
+				and army.size() >= 4 and my_val >= 0.6 * _def_start_val and my_val >= e_val:
 			counter = true
 			_why.append("counter-attack: their attack (%.0f) broke, we kept %.0f of %.0f" % [_def_peak, my_val, _def_start_val])
 		_def_peak = 0.0
@@ -2375,6 +2399,16 @@ func _exp_tl(site: Dictionary) -> Vector2i:
 	return best
 
 
+## A 3x3 footprint centred on c has been seen whole: one of our units or buildings stands within its vision
+## radius minus EXP_SEE of c (the sim stamps vision per tile, so this leaves room for tile rounding).
+func _sees_footprint(c: Vector2) -> bool:
+	for e in _units + _bld:
+		var vis := _Rules.stat(String(e.type), faction, "vision", 6000.0, RS) / 1000.0
+		if _v(e).distance_to(c) <= vis - EXP_SEE:
+			return true
+	return false
+
+
 ## A drop-off footprint near an expansion site: on the map, on open ground, not touching a node and clear
 ## of buildings. (No explored check: the site itself is explored, our cell memory is coarser than the
 ## sim's, and a rejected spot is marked bad so the next one is tried.)
@@ -2411,17 +2445,21 @@ func _expand() -> bool:
 			_bad_spots[_spot_key("depot", Vector2i(int(site.x), int(site.y)))] = true
 			_why.append("expand: no open depot spot at the %s site (%d,%d)" % [site.kind, int(site.x), int(site.y)])
 			return false
-		# the worker that went to look builds it; else the nearest free one
-		var w := _exp_worker if _exp_worker >= 0 and not _claimed.has(_exp_worker) else -1
-		_exp_worker = -1
-		_builders.erase(w)
-		if w < 0:
-			w = _pick_builder(_free(_workers), cp)
-		if w < 0:
-			return false
-		_issue_build(w, "depot", tl, true)
-		_why.append("expand: depot at (%d,%d) %s with worker %d" % [tl.x, tl.y, site.kind, w])
-		return true
+		cp = Vector2(tl.x + 1.5, tl.y + 1.5)
+		# a site is listed once its centre tile is explored, but the sim wants every footprint tile explored:
+		# build once something of ours stands close enough to have seen all of it (else a worker walks there)
+		if _sees_footprint(cp):
+			# the worker that went to look builds it; else the nearest free one
+			var w := _exp_worker if _exp_worker >= 0 and not _claimed.has(_exp_worker) else -1
+			_exp_worker = -1
+			_builders.erase(w)
+			if w < 0:
+				w = _pick_builder(_free(_workers), cp)
+			if w < 0:
+				return false
+			_issue_build(w, "depot", tl, true)
+			_why.append("expand: depot at (%d,%d) %s with worker %d" % [tl.x, tl.y, site.kind, w])
+			return true
 	if _exp_worker >= 0:
 		_claim(_exp_worker)
 		return false   # still walking there
@@ -2499,6 +2537,10 @@ func _spot_ok(tl: Vector2i, fp: Vector2i, gap: float, lanes: bool) -> bool:
 	for b in _bld:
 		var bfp := _fp(String(b.type))
 		if c.distance_to(_v(b)) < (fp.x + bfp.x) / 2.0 + gap:
+			return false
+	# not next to an enemy army: a site started there is lost with its builder
+	for e in _enemies:
+		if ARMY.has(String(e.get("type", ""))) and _v(e).distance_to(c) < ENEMY_CLEAR:
 			return false
 	for p in _pending:
 		var pfp := _fp(String(p.type))
@@ -2919,6 +2961,8 @@ const PLAN_RULES_V2 := [
 	["^scout (\\d+) done", "m", "bring the scout home"],
 	["^regroup (\\d+) idle units at staging", "m", "gather idle units at the staging point"],
 	["^defend: recall the wave", "m", "bring the army home to defend"],
+	["^defend: (\\d+) enemies \\(their army \\d+\\) outmatch the army \\(\\d+\\) -> hold at the hq \\((\\d+),(\\d+)\\)", "m",
+		"$1 enemy units outmatch my army, so it waits beside the hq at ($2,$3) where the hq fights too"],
 	["^expand: depot at \\((\\d+),(\\d+)\\) (\\w+)", "e", "expand with a depot at ($1,$2)"],
 	["^expand: worker (\\d+) looks at the (\\w+) site \\((\\d+),(\\d+)\\)", "e", "send a worker to the expansion site at ($3,$4)"],
 	["^build depot for supply at \\((\\d+),(\\d+)\\)", "e", "build a depot at ($1,$2) for population"],
