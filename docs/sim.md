@@ -9,6 +9,8 @@ This document covers `game/sim/` and `game/data/`. The binding contract is `docs
 | `game/sim/sim.gd` | `class_name Sim` (RefCounted): the whole deterministic simulation and the spec §2 API |
 | `game/sim/pathfinder.gd` | grid A* (preloaded by `sim.gd`, no `class_name`) |
 | `game/sim/selftest.gd` | headless self-test, scripted bot, perf bench and balance sweep |
+| `game/sim/selftest_v2.gd` | ruleset v2 self-test (mechanics, determinism, replay, perf); see "Ruleset v2" |
+| `game/data/v2/*.json` | ruleset v2 rules, units, buildings and tech (spec-v2) |
 | `game/data/units.json`, `buildings.json` | per-faction stats (display names are ours) |
 | `game/data/rules.json` | global rules: start brass and workers, pop cap, queue size, tick cap, fog and scan intervals, ranges |
 | `game/data/maps/district_one.json` | the 64×64 ladder map (point-symmetric) |
@@ -203,3 +205,169 @@ On an Apple M4, headless, the bench in the self-test (~120 entities with a large
 - Only HQs accept brass. With no depots, workers at expansion nodes walk all the way home.
 - The `submit()` result is provisional when the world changes before `apply_tick`. A failure at apply time appears in `observe().events`, not in the original result.
 - Fog uses a 10-tick (0.5 s) cadence, so a unit can stay hidden for up to 0.5 s after entering vision.
+
+## Ruleset v2
+
+The contract is `docs/spec-v2.md`. This section covers how `sim.gd` implements it, what it chose where the spec is silent, and what the other lanes need to know. **v1 is unchanged:** every v2 behaviour sits behind `v2` (set only when the config says `"ruleset": "v2"`) or behind a field that only v2 data has.
+
+### Checks
+
+```sh
+godot --headless --path game -s res://sim/selftest.gd       # v1, unchanged behaviour (+ win_reason checks)
+godot --headless --path game -s res://sim/selftest_v2.gd    # v2, ~16 s, exit code 0 = pass
+python3 harness/v1_lock.py check --parallel 3 --replays <v1 replays dir> --n 40
+```
+
+`selftest_v2.gd` uses inline map dictionaries for the unit checks, and the three v2 map files for a load, mirror-fairness and bot smoke check. It covers:
+- saturation, depots and population, drop-off re-routing, turrets;
+- every weapon against every armour class (direct and splash), siege `min_range`, drones;
+- research (cost, reservation, cancel, effects, `hp_pct`), doctrines, `requires_tech`, jam, sweep, sensors;
+- masts and mast victory, `win_reason` and the check order;
+- the v2 observation and the unchanged v1 shape;
+- `state_hash` coverage of every v2 field, determinism and replay, a deep copy through `runner/state_clone.gd`, and a perf bench.
+
+Besides the v1 lock, the v1 outputs were compared byte for byte against the pre-v2 sim (`cb1f526`) over four ScriptedBot matches (hard vs normal, both seats, seeds 11 and 23). The comparison covered `observe(0/1)` every 20 ticks, every `submit()` result, and `view(0/1/-1)`, `stats()`, events and `state_hash` every 50 ticks. All were identical.
+
+### Selection, data and maps
+
+- `"ruleset": "v2"` loads `res://data/v2/{rules,units,buildings,tech}.json`. Anything else (missing, `"v1"`, `""`) is v1; an unknown value warns and runs v1.
+- Per-match `rules` overrides merge **one level deep** in v2, so `{"mast": {"victory_ticks": 0}}` keeps the other mast keys. v1 keeps its flat merge.
+- Map: no `map` (or `""`) gives `rules.default_map`; `"pool"` gives `rules.map_pool[posmod(seed, len)]`; a bare name such as `"canal_cross"` resolves like v1 names do. `observe().map.name` is the map used.
+- Masts are `Mast` objects in `sim.masts` (ascending id), kept out of `ents`/`_order`, so unit, combat and economy code never see them. Their ids come from `next_id` after the resources. Each blocks its tile with block code 4. Sites are kept as `sim.sites` (`[{x, y, kind}]`).
+- New `TYPE_CODES`: antiarmor 4, siege 5, drone 6, depot 13, turret 14, lab 15, sensor 16, mast 21. Validation uses `unit_types`, `build_types` and `tools`, which hold the v2 lists in v2; the v1 constants are unchanged.
+
+### Economy (spec-v2 §3)
+
+- **Saturation.**
+  - A node keeps `miners`, the ids holding a mining slot. A worker that reaches a node takes a slot if fewer than `node_miners` valid holders are mining it; stale ids are pruned at that point. Otherwise it waits beside the node (`waiting = true`, state `gathering`).
+  - Slots are taken in entity id order. The slot frees when the trip's brass is taken.
+  - After `miner_wait_switch_ticks` of waiting, the worker moves to the nearest explored node with a free slot within `node_search_tiles` of itself (ties: lower id). If there is none, it keeps waiting and checks again every 20 ticks.
+  - A worker whose node is gone picks a free node first, then any node.
+- **Yield.** A trip carries `carry * yield_pct / 100` (`yield_pct` 150 gives 12 brass with carry 8).
+- **Drop-offs.** Workers return to their nearest finished own `dropoff` building.
+  - The cache (`Ent.drop`) is dropped when that building dies (checked on use), and for every worker of the owner when a drop-off finishes.
+  - A returning worker whose nearest drop-off changes re-routes at once (`Ent.dpath`).
+- **Population.** `pop_cap = min(pop_max, sum(pop_provided of finished own buildings))`.
+- **Turret anchor.** `placement_error` also applies `anchor_radius`, measured from the footprint centre to the centre of a finished own `hq` or `depot`, inclusive. The `bad_placement` detail names the rule.
+- **Jam.** A jammed building (`tick < jammed_until`) skips its turret logic, so it neither fires nor counts down its cooldown.
+
+### Counters (§4)
+
+- `rules.damage_table` is read into `[light, armoured, structure]` percents per weapon. An unknown weapon deals 100 %.
+  - Impact: `max(1, dmg * pct / 100 - armor)`.
+  - Splash: `max(1, dmg * splash_pct / 100 * pct / 100 - armor)`, with the victim's own class. Splash still hits **units only**, as in v1.
+- **Siege.** `min_range` uses the same edge distance as range.
+  - Auto-acquire skips targets inside it, and an auto-acquired target that comes inside it is dropped.
+  - An explicit `attack` on a target inside it holds position with the order kept, and fires once the target is in the band.
+  - Siege vision (7) is shorter than its range (9). An idle v2 unit therefore keeps a target out to `max(vision, range + 1.5 tiles)`, the radius it acquires at. In v2 data this only affects siege, and v1 is untouched.
+- **Drones.**
+  - `flying` units fly straight to the exact goal point (blocked tiles included), clamped to the map. They skip A*, the path budget, separation and eviction.
+  - A group made only of flyers takes slots around the exact point, blocked tiles included. A mixed group uses the ground rules for everyone.
+
+### Commitments and information (§5)
+
+- **Research** reuses `cancel`: `cancel {building, index:0}` on a researching building cancels the research with a full refund. While a building researches, its `queue[0]` therefore can't be cancelled. Only the Suits lab both trains and researches.
+- **Research rejection order:**
+  1. unfinished building: `requires_building`
+  2. the other faction's tech: `bad_args`
+  3. not in this building's `researches`: `bad_args`
+  4. already done: `bad_args`
+  5. in progress or queued anywhere: `bad_args`
+  6. this building busy, or one already queued for it: `queue_full`
+  7. another doctrine chosen (done, in progress or queued): `limit_reached`
+  8. tech `requires` unmet: `requires_building`
+  9. not enough brass: `cant_afford`
+- **Effects.**
+  - When a research finishes, every own unit and building is rebuilt from data base values plus every done effect (`Player.fx`, never compounded). Effects also apply at spawn.
+  - Percent effects round half up: `(v * pct + 50) / 100`. This is deliberate: truncation would make `weapons` (+15 %) a no-op on the 6-damage Cutout and the 5-damage drone.
+  - `hp_pct` raises current hp by the max-hp increase, including on buildings under construction.
+  - Hijack recomputes the worker for its new owner.
+- **Doctrine** is stored on the lab (`Ent.doctrine`) from the start of its research. It is shown on visible enemy labs and remembered with the building in `known`, as a ninth field of the known entry.
+- **Abilities.**
+  - `use_ability.unit` may be a building.
+  - An ability gated by `ability_requires_tech` does not exist before the tech: `use_ability` returns `no_ability` with a detail naming the tech, and `observe` has no `ability` key.
+  - Jam has a per-tank cooldown and no player-wide cooldown.
+  - Sweep checks, in order: cooldown; a sweep from that HQ already queued (`on_cooldown`); missing or off-map `x,y` (`bad_args`); brass (`cant_afford`, with the cost reserved at submit).
+  - The sweep reveal is stamped into `visible`/`explored` at once, and again at every fog update until `until`.
+- **Sensors.**
+  - Detection is a per-sensor bitmask (`Ent.det`), recomputed at the start of each fog update. An enemy detects a sensor while one of its units or buildings is within `stealth_radius`, centre to centre.
+  - `_vis` skips undetected sensors, which covers `observe`, `view`, `attack` validation and building memory. `_acquire` skips them too.
+  - Enemy `build_spots` treat undetected sensor tiles as open, so the list does not give them away.
+
+### Map control (§6)
+
+- Every 10 ticks (`tick % 10 == 0`), after the HQ and elimination checks, each mast counts each player's alive non-worker units within `capture_radius`. Drones count.
+  - Both present: `contested`, and nothing changes.
+  - One non-owner present: if it is not the current `capturer`, progress restarts at 0. Progress then rises by 10. At `capture_ticks` the mast changes owner directly, so an enemy mast does not pass through neutral.
+  - Nobody present, **or only the owner**: progress decays by 10 to 0, and `capturer` clears at 0. Defending a mast therefore undoes the enemy's capture progress.
+- Income is paid at `tick % income_ticks == 0`.
+- Mast victory: a player with at least `floor(n/2)+1` masts gains 10 hold ticks per check, and losing the majority resets the count to 0. `victory_ticks: 0` turns it off.
+
+### Observation and view (§7)
+
+- **Key order.** v2 `observe()` keys: `tick, clock, ruleset, you, faction, map, resources (+pop_max), last_decision, own, bases, tech, visible_enemies, visible_resources, known_enemy_buildings, masts, mast_hold, summary (+waiting_workers), available (+research, +expansions), events`.
+- **`bases[]`.** `miners` counts own workers gathering from those nodes, whether walking, mining or waiting. `waiting` is the waiting subset.
+- **`available` lists.** None of them account for commands still queued.
+  - `train` lists only units trainable now.
+  - `build` leaves out types at their `max_count`.
+  - `research` lists the techs each finished idle lab can start, ignoring brass.
+- **`available.expansions`** lists explored sites, meaning the site's centre tile is explored. Distances are from the depot centre `(x+1.5, y+1.5)`.
+  - `nodes` and `brass_left` count explored nodes within `base_radius_tiles` of the depot centre. A `kind: "home"` site counts around the nearer start's HQ centre instead, which gives all 5 home nodes.
+  - `taken` is `"you"` for any own drop-off within 6 tiles, including one under construction. Otherwise it is `"enemy"` for a remembered enemy drop-off within 6 tiles.
+- **`available.build_spots`.** In v2, `"3x3"` (near the HQ) and `"2x2"` (valid turret spots around each anchor, only while a turret is buildable) are both searched in each player's mirrored frame. On a symmetric state, player 1's list is therefore exactly the mirror of player 0's. The v1 `_build_spots` is untouched.
+- **Masts.** `masts[].progress` is 0–100, and `mast_hold` is `{you, enemy, need: victory_ticks, majority}`.
+- **`observe_full(p)`** is `observe(p)` with fog ignored: every enemy entity, every node and every site is visible, and `known_enemy_buildings` lists all enemy buildings now (`last_seen_tick` = now). Placement suggestions still use the player's explored map. It has the same shape in v1.
+- **`view()` additions** in v2:
+  - buildings: `research`, `research_progress`, `doctrine`, `jammed`, `stealth`
+  - resources: `yield_pct` (when not 100)
+  - units: `flying`, `waiting`
+  - ghosts keep `doctrine`
+  - masts, appended for every viewer: `{id, owner (-1|0|1), kind:"mast", type:"mast", x, y, tx, ty, w:1, h:1, hp:0, max_hp:0, state:"idle"|"contested", progress: 0..1, capturer, contested, ...}`
+- `is_visible_to(p, mast_id)` is true.
+- `stats()` adds `mast_income` and `techs` (done techs in order) in v2.
+
+### Events (v2)
+
+Every event has `tick, type, x, y` (float tiles).
+
+| type | position | fields |
+|---|---|---|
+| `research_done` | the building | `from` (building id), `owner`, `tech`, `unit_type` (building type) |
+| `mast_capture` | the mast | `to` (mast id), `owner` (new), `prev_owner` (-1 if neutral), `unit_type: "mast"` |
+| `mast_victory` | map centre | `owner`, `masts` (count held), `hold_ticks` |
+| `sweep` | the circle centre | `from` (HQ id), `owner`, `radius` (tiles), `until` (tick), `unit_type: "sweep"` |
+| `jam` | the tank | `from` (tank id), `to` (building id), `owner`, `tx, ty` (target, tiles), `until` (tick), `unit_type: "jam"` |
+
+Each event also writes a note to `observe().events`:
+- research start, done and cancel: the owner
+- sweep: the owner
+- jam: both sides
+- mast capture and mast victory: both sides
+
+### Winning and `win_reason()`
+
+- Order inside a tick: HQ destroyed (on cleanup), elimination (every 100 ticks), mast victory (every 10), tick cap.
+- `win_reason()` returns `"hq" | "elimination" | "mast" | "tick_cap" | ""` in both rulesets. It is not part of `state_hash`.
+- When looking for the cheapest trainable unit, elimination ignores units whose `requires_tech` is not done. Sensors and masts never keep a player alive.
+
+### `state_hash` (v2 only, v1 unchanged)
+
+| scope | fields |
+|---|---|
+| unit | `wait_t, waiting, dpath, gnode, slowed_until, max_hp, dmg, speed` |
+| building | research tech and progress, doctrine, `jammed_until`, `ab_ready`, sensor detection bits, `max_hp` |
+| node | its slot holders |
+| player | `tech_mask`, `mast_income`, `mast_hold`, active reveals |
+| mast | id, owner, capturer, progress, contested |
+
+The `state_hash covers ...` checks in the self-test mutate each field and confirm the hash moves.
+
+### Known limitations (v2)
+
+- Sensor information can still leak through side channels: a `build` on a hidden sensor tile is rejected (`bad_placement`), and ground paths route around its tile.
+- Sensor detection and sweep vision follow the 10-tick fog cadence, though a sweep is visible at once when cast.
+- Mast capture counts in 10-tick steps, so a capture takes 300–310 ticks from first presence.
+
+### Performance (v2)
+
+On an Apple M4, headless, the v2 bench runs at about **4000 ticks/s**, the same as v1. The bench has about 120 entities, including every unit type and drones, on a 48×48 map with masts. A v2 `observe()` takes about 0.6 ms and is about 2.8k chars (~700 tokens) on the test map.

@@ -338,14 +338,17 @@ func test_combat() -> void:
 	var h1 = s4.debug_ent(first_of(s4, 1, "hq"))
 	h1.hp = 5
 	var k := s4.debug_spawn(0, "infantry", 24.0, 26.0)
+	check(s4.win_reason() == "", "win_reason empty while running")
 	s4.submit(0, {"tool": "attack", "units": [k], "target": h1.id})
 	run(s4, 200)
 	check(s4.winner() == 0, "destroying enemy HQ wins (winner=%d)" % s4.winner())
+	check(s4.win_reason() == "hq", "win_reason hq (%s)" % s4.win_reason())
 	# tick cap -> winner by HQ hp %
 	var s5 := SimScript.new({"seed": 3, "map": SMALL, "max_ticks": 50})
 	s5.debug_ent(first_of(s5, 0, "hq")).hp -= 100
 	run(s5, 60)
 	check(s5.winner() == 1 and s5.tick == 50, "tick cap: higher HQ hp%% wins (winner=%d tick=%d)" % [s5.winner(), s5.tick])
+	check(s5.win_reason() == "tick_cap", "win_reason tick_cap (%s)" % s5.win_reason())
 
 
 func test_fog() -> void:
@@ -606,6 +609,7 @@ func test_smoke_match() -> void:
 	print("  p0 %s" % [st[0]])
 	print("  p1 %s" % [st[1]])
 	check(s.winner() == 0 or s.winner() == 1, "match reaches a decisive winner")
+	check(s.win_reason() == "hq" or s.win_reason() == "elimination", "win_reason hq or elimination (%s)" % s.win_reason())
 	check(st[0]["units_built"] > 5 and st[1]["units_built"] > 5, "both sides trained units")
 	check(st[0]["kills"] > 0 and st[1]["kills"] > 0, "both sides fought")
 	var evs := s.events_since(s.tick - 600)
