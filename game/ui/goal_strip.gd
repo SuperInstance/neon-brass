@@ -38,10 +38,13 @@ func _chip() -> RichTextLabel:
 ## Called from GameScreen._update_resources (every 0.2 s).
 func refresh(gs: GameScreen) -> void:
 	var who: Array = [0, 1] if gs.spectate else [gs.local_player]
-	while _chips.size() < who.size():
+	# v2 maps with masts: one more chip, the mast race (owners + both hold timers)
+	var mast_row := GameData.is_v2() and not (gs.driver.obs_cache[who[0]].get("masts", []) as Array).is_empty()
+	var rows := who.size() + (1 if mast_row else 0)
+	while _chips.size() < rows:
 		_chips.append(_chip())
 	for i in _chips.size():
-		_chips[i].get_parent().visible = i < who.size()
+		_chips[i].get_parent().visible = i < rows
 	var tick := int(gs.sim.tick)
 	var stats: Dictionary = gs.sim.stats() if gs.sim.has_method("stats") else {}
 	for i in who.size():
@@ -49,6 +52,8 @@ func refresh(gs: GameScreen) -> void:
 		var s: Dictionary = stats.get(p, stats.get(str(p), {}))
 		var rate := _income(p, tick, int(s.get("resources_gathered", -1)))
 		_chips[i].text = line(p, gs.driver.obs_cache[p], gs.factions[p], rate, gs.spectate)
+	if mast_row:
+		_chips[who.size()].text = mast_line(who[0], gs.driver.obs_cache[who[0]], gs.spectate)
 
 ## Brass gathered per minute over the last WINDOW_TICKS, or -1 while there is too little data.
 func _income(p: int, tick: int, gathered: int) -> int:
@@ -108,26 +113,82 @@ static func line(p: int, o: Dictionary, fac: String, rate: int, spectate: bool) 
 	if rate >= 0:
 		eco += "  [color=#%s]+%d[/color] [color=#%s]brass/min[/color]" % [amber, rate, dim]
 	parts.append(eco)
-	parts.append(_icon("ui.icon.build", Art.LIME) + _goal(blds, brass, fac, spectate))
-	if inf + tanks > 0 or _has(blds, "barracks"):
+	var goal := _goal(blds, brass, fac, spectate)
+	if GameData.is_v2():
+		# v2 supply: a capped population needs a depot (+10, up to pop_max) before anything else
+		var res: Dictionary = o.get("resources", {})
+		var cap := int(res.get("pop_cap", 0))
+		if cap > 0 and int(res.get("pop", 0)) >= cap and cap < int(res.get("pop_max", 60)) and not _has(blds, "depot", false, true):
+			goal = "Population capped: build a [color=#9dff5a]%s[/color] (+%d pop)%s" % [GameData.display_name("depot", fac),
+				int(GameData.stat("depot", fac, "pop_provided", 10)), "" if spectate else " — select a worker, press E"]
+	parts.append(_icon("ui.icon.build", Art.LIME) + goal)
+	# v2 armies have more types (anti-armour, siege, drones): count every non-worker type
+	var extra := {}
+	if GameData.is_v2():
+		for u in units:
+			var ut := str(u.get("type", "")) if u is Dictionary else ""
+			if ut != "" and not ut in ["worker", "infantry", "tank"]:
+				extra[ut] = int(extra.get(ut, 0)) + int(u.get("count", 1))
+	var n_extra := 0
+	for ut in extra:
+		n_extra += int(extra[ut])
+	if inf + tanks + n_extra > 0 or _has(blds, "barracks"):
 		var army := _icon("ui.icon.attack", Color(1, 0.4, 0.4))
-		if inf + tanks == 0:
+		if inf + tanks + n_extra == 0:
 			army += "[color=#%s]No army yet[/color]" % dim
 		elif attacking > 0:
-			army += "[color=#ff6a6a]Attacking[/color] with %d" % (inf + tanks)
+			army += "[color=#ff6a6a]Attacking[/color] with %d" % (inf + tanks + n_extra)
 		else:
 			var mix: PackedStringArray = []
 			if inf > 0:
 				mix.append("%d %s" % [inf, GameData.display_name("infantry", fac)])
 			if tanks > 0:
 				mix.append("%d %s" % [tanks, GameData.display_name("tank", fac)])
+			for ut in extra:
+				mix.append("%d %s" % [int(extra[ut]), GameData.display_name(str(ut), fac)])
 			army += "Massing army: " + ", ".join(mix)
 		parts.append(army)
 	return "    ".join(parts)
 
-static func _has(blds: Array, type: String, done_only := true) -> bool:
+static func _mmss(ticks: int) -> String:
+	var s := maxi(ticks, 0) / 20
+	return "%d:%02d" % [s / 60, s % 60]
+
+## v2 mast race chip from player p's observation: one diamond per mast in its holder's colour
+## (pale violet = neutral, with the capture % while one runs) and both hold timers against the
+## mast-victory time (spec-v2 §6). Pure; unit-testable.
+static func mast_line(p: int, o: Dictionary, spectate: bool) -> String:
+	var ms: Array = o.get("masts", [])
+	var mh: Dictionary = o.get("mast_hold", {}) if o.get("mast_hold") is Dictionary else {}
+	var side := func(rel: String) -> int:
+		return p if rel == "you" else (1 - p if rel == "enemy" else -1)
+	var dots: PackedStringArray = []
+	for m in ms:
+		if not (m is Dictionary):
+			continue
+		var ow: int = side.call(str(m.get("owner", "none")))
+		var col := Art.team_color(ow) if ow >= 0 else EntityVisual.MAST_NEUTRAL
+		var d := "[color=#%s]◆[/color]" % col.to_html(false)
+		var cap: Variant = m.get("capturing")
+		if int(m.get("progress", 0)) > 0 and cap != null:
+			d += "[color=#%s]%d%%[/color]" % [Art.team_color(side.call(str(cap))).to_html(false), int(m.progress)]
+		dots.append(d)
+	var out := "[color=#cbb8ff]MASTS[/color] " + " ".join(dots)
+	var need := int(mh.get("need", 0))
+	if need <= 0:
+		return out
+	var dim := Art.TEXT_DIM.to_html(false)
+	var a := ("P%d" % (p + 1)) if spectate else "You"
+	var b := ("P%d" % (2 - p)) if spectate else "Enemy"
+	out += "    [color=#%s]%s %s[/color] [color=#%s]/ %s[/color]    [color=#%s]%s %s[/color]" % [Art.team_color(p).to_html(false), a, _mmss(int(mh.get("you", 0))),
+		dim, _mmss(need), Art.team_color(1 - p).to_html(false), b, _mmss(int(mh.get("enemy", 0)))]
+	out += "    [color=#%s]hold %d of %d to win[/color]" % [dim, int(mh.get("majority", 0)), ms.size()]
+	return out
+
+static func _has(blds: Array, type: String, done_only := true, building_only := false) -> bool:
 	for b in blds:
-		if b is Dictionary and str(b.get("type", "")) == type and (not done_only or bool(b.get("done", true))):
+		if b is Dictionary and str(b.get("type", "")) == type and (not done_only or bool(b.get("done", true))) \
+				and (not building_only or not bool(b.get("done", true))):
 			return true
 	return false
 

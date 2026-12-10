@@ -260,10 +260,22 @@ func death(pos: Vector3, unit_type: String, team: Color) -> void:
 		"tank":
 			explosion(pos, 1.5, team)
 			burn(pos, 1.0, 3.5)
-		"hq", "barracks", "factory":
+		"hq", "barracks", "factory", "depot", "lab":
 			explosion(pos, 2.6, team)
 			burn(pos + Vector3(0.6, 0, -0.4), 1.6, 6.0)
 			burn(pos + Vector3(-0.7, 0, 0.5), 1.2, 5.0)
+		"siege", "turret":
+			explosion(pos, 1.5, team)
+			burn(pos, 1.0, 3.5)
+		"drone":
+			# blows apart in the air: no ground blast, the chunks fall
+			var air := pos + Vector3(0, EntityVisual.FLY_ALT, 0)
+			flipbook("vfx.fireball", air, 1.4, 0.6, false, Color(1, 1, 1, 0.95))
+			flipbook("vfx.flash", air, 1.8, 0.25, true, Color(1.0, 0.9, 0.7, 0.9))
+			sparks(air, Color(1.0, 0.6, 0.2), int(16 * quality) + 3, 4.0)
+			sparks(air, team, 6, 3.0)
+			pulse(pos, team, 1.0, 0.45)
+			smoke(air - Vector3(0, 0.5, 0), 0.6)
 		_:
 			explosion(pos, 0.6, team)
 			pulse(pos, team, 1.2, 0.45)
@@ -525,3 +537,141 @@ func steam_burst(pos: Vector3, amount: int = 8) -> void:
 	p.global_position = pos
 	p.emitting = true
 	get_tree().create_timer(p.lifetime + 0.3).timeout.connect(p.queue_free)
+
+# ------------------------------------------------------------------ ruleset v2 (#50)
+const SWEEP_SHADER := preload("res://render/shaders/sweep.gdshader")
+
+## Siege shell: a glowing round lobbed in a high arc over `flight` seconds with a smoke trail;
+## it lands as a blast in the team colour, with a scorch. `b` is on the street.
+func mortar(a: Vector3, b: Vector3, shell: Color, team: Color, flight: float) -> void:
+	var dist := Vector2(b.x - a.x, b.z - a.z).length()
+	var apex := 2.0 + dist * 0.3
+	var f := _fx(a, maxf(0.1, flight))
+	var core := MeshInstance3D.new()
+	var sm := SphereMesh.new()
+	sm.radius = 0.11
+	sm.height = 0.22
+	sm.radial_segments = 8
+	sm.rings = 4
+	core.mesh = sm
+	core.material_override = Mats.glow(shell.lerp(Color.WHITE, 0.4), 3.5)
+	core.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	f.add_child(core)
+	var halo := _billboard(f, Color(shell.r, shell.g, shell.b, 0.9), 0.9)
+	var puff := [0.0]
+	f.on_update = func(n: Fx, k: float, d: float) -> void:
+		var q := a.lerp(b, k)
+		q.y += 4.0 * apex * k * (1.0 - k)
+		n.global_position = q
+		halo.scale = Vector3.ONE * (0.8 + 0.15 * sin(n.age * 40.0))
+		puff[0] += d
+		if puff[0] > 0.06 and get_child_count() < FX_SOFT:
+			puff[0] = 0.0
+			_trail_puff(q)
+	f.on_done = func(_n: Fx) -> void:
+		explosion(b, 1.0, team)
+
+func _trail_puff(pos: Vector3) -> void:
+	var f := _fx(pos, 0.55)
+	var b := _billboard(f, Color(0.8, 0.72, 0.6, 0.3), 0.3)
+	f.on_update = func(_n: Fx, k: float, _d: float) -> void:
+		b.scale = Vector3.ONE * (0.3 + k * 0.5)
+		(b.material_override as StandardMaterial3D).albedo_color.a = 0.3 * (1.0 - k)
+
+## Anti-armour charge: a fat hot-orange orb with a flickering team halo, fast and nearly flat;
+## it bursts on the target with a flash, a ground ring and sparks.
+func charge(a: Vector3, b: Vector3, team: Color) -> void:
+	var f := _fx(a, clampf(a.distance_to(b) / 24.0, 0.08, 0.4))
+	var core := _billboard(f, Color(1.0, 0.5, 0.15, 1.0), 0.55)
+	_billboard(f, Color(1.0, 0.95, 0.8, 1.0), 0.25)
+	var ring := _billboard(f, Color(team.r, team.g, team.b, 0.7), 0.8)
+	f.on_update = func(n: Fx, k: float, _d: float) -> void:
+		var q := a.lerp(b, k)
+		q.y += sin(k * PI) * 0.25
+		n.global_position = q
+		core.scale = Vector3.ONE * 0.55 * (1.0 + 0.25 * sin(n.age * 50.0))
+		ring.scale = Vector3.ONE * (0.6 + 0.3 * sin(n.age * 33.0))
+	f.on_done = func(_n: Fx) -> void:
+		impact(b, EntityVisual.CHARGE_COL, 1.0)
+		pulse(Vector3(b.x, 0.0, b.z), EntityVisual.CHARGE_COL, 1.1, 0.35)
+		flipbook("vfx.flash", b, 1.2, 0.2, true, Color(1.0, 0.7, 0.4, 0.9))
+
+## Jammed building: white-cyan static crackling at a random spot over it.
+func jam_static(pos: Vector3, fp: float, h: float) -> void:
+	if saturated():
+		return
+	var q := pos + Vector3(randf_range(-0.4, 0.4) * fp, randf_range(0.3, 1.0) * h, randf_range(-0.4, 0.4) * fp)
+	sparks(q, Color(0.7, 0.95, 1.0), 6, 2.2)
+	var f := _fx(q, 0.12)
+	var b := _billboard(f, Color(0.75, 0.95, 1.0, 0.9), 0.5 + 0.2 * fp)
+	f.on_update = func(_n: Fx, k: float, _d: float) -> void:
+		(b.material_override as StandardMaterial3D).albedo_color.a = (1.0 - k) * randf_range(0.4, 1.0)
+
+## A mast changes hands: a column of light up the pylon, rings racing out over the capture
+## radius, sparks off the crown.
+func mast_flash(pos: Vector3, col: Color) -> void:
+	pos.y = 0.0
+	pulse(pos, col, 3.2, 0.9)
+	pulse(pos, col, 2.0, 0.6)
+	pulse(pos, Color.WHITE.lerp(col, 0.5), 1.2, 0.45)
+	sparks(pos + Vector3(0, 3.4, 0), col, 20, 4.0)
+	var f := _fx(pos, 0.9)
+	var beam := MeshInstance3D.new()
+	var cm := CylinderMesh.new()
+	cm.top_radius = 0.25
+	cm.bottom_radius = 0.5
+	cm.height = 8.0
+	cm.radial_segments = 12
+	cm.rings = 1
+	beam.mesh = cm
+	var m := Mats.additive_unique(Color(col.r, col.g, col.b, 0.5), false)
+	beam.material_override = m
+	beam.position = Vector3(0, 4.0, 0)
+	beam.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	f.add_child(beam)
+	var l := _flash_light(f, col, 6.0, 9.0)
+	if l:
+		l.position = Vector3(0, 2.5, 0)
+	f.on_update = func(_n: Fx, k: float, _d: float) -> void:
+		m.albedo_color.a = 0.5 * (1.0 - k)
+		beam.scale = Vector3(1.0 - k * 0.6, 1.0, 1.0 - k * 0.6)
+		if l:
+			l.light_energy = 6.0 * (1.0 - k)
+
+## Suits HQ sweep: a radar circle of radius r on the street with a turning beam (sweep.gdshader).
+## It stays up until finish() (WorldView calls it at the sweep's last tick), then fades.
+class Sweep extends Node3D:
+	var mat: ShaderMaterial
+	var age := 0.0
+	var out := -1.0
+	func _process(delta: float) -> void:
+		age += delta
+		var a := clampf(age / 0.35, 0.0, 1.0)
+		if out >= 0.0:
+			out += delta
+			a *= 1.0 - clampf(out / 0.6, 0.0, 1.0)
+			if out >= 0.6:
+				queue_free()
+		mat.set_shader_parameter("t", age)
+		mat.set_shader_parameter("fade", a)
+	func finish() -> void:
+		if out < 0.0:
+			out = 0.0
+
+func sweep(p: Vector3, r: float, col: Color) -> Node3D:
+	var s := Sweep.new()
+	s.mat = ShaderMaterial.new()
+	s.mat.shader = SWEEP_SHADER
+	s.mat.set_shader_parameter("color", Color(col.r, col.g, col.b, 1.0))
+	s.mat.set_shader_parameter("fade", 0.0)
+	var mi := MeshInstance3D.new()
+	var pm := PlaneMesh.new()
+	pm.size = Vector2(r * 2.0, r * 2.0)
+	mi.mesh = pm
+	mi.material_override = s.mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	s.add_child(mi)
+	add_child(s)
+	s.global_position = Vector3(p.x, 0.06, p.z)
+	pulse(Vector3(p.x, 0.0, p.z), col, r, 0.8)
+	return s

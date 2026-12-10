@@ -167,6 +167,9 @@ func _update_lightmap() -> void:
 		elif v.kind == "resource":
 			points.append([Vector2(v.position.x, v.position.z), Art.AMBER, 1.5, 0.9])
 			key.append("r%d" % id)
+		elif v.kind == "mast":
+			points.append([Vector2(v.position.x, v.position.z), v.mast_color(), 2.6, 1.1])
+			key.append("m%d_%d" % [id, v.owner_id])
 	var ks := ",".join(key)
 	if ks == _lm_key:
 		return
@@ -331,6 +334,12 @@ func _prewarm_spawn() -> void:
 		vfx.click_marker(p, c)
 		for ut in ["infantry", "tank", "hq"]:
 			vfx.death(p, ut, c)
+		if GameData.is_v2():
+			vfx.mortar(p, p + Vector3(4, 0, 0), Art.AMBER, c, 0.2)
+			vfx.charge(p, p + Vector3(2, 0, 0), c)
+			vfx.jam_static(p, 2.0, 1.5)
+			vfx.mast_flash(p, c)
+			_end_sweep(vfx.sweep(p, 3.0, c))
 	vfx.explosion(at, 4.0, Art.team_color(0))
 	vfx.steam_burst(at, 4)
 	vfx.steam_puff(at)
@@ -342,13 +351,19 @@ func _prewarm_spawn() -> void:
 	cam._shake = shake
 	# every entity look (ASSETS models included), plus the faded-tower twins
 	var types := {}
-	for kind in ["unit", "building"]:
-		var d = JSON.parse_string(FileAccess.get_file_as_string("res://data/%ss.json" % kind))
-		types[kind] = (d as Dictionary).keys().filter(func(k): return not str(k).begins_with("_")) if d is Dictionary else []
+	if GameData.is_v2():
+		# ruleset v2: its own type lists, plus the masts (neutral and both owners)
+		types = {"unit": GameData.unit_types(), "building": GameData.building_types(), "mast": ["mast"]}
+	else:
+		for kind in ["unit", "building"]:
+			var d = JSON.parse_string(FileAccess.get_file_as_string("res://data/%ss.json" % kind))
+			types[kind] = (d as Dictionary).keys().filter(func(k): return not str(k).begins_with("_")) if d is Dictionary else []
 	var n := 0
 	for owner in factions.size():
 		for kind in types:
 			for t in types[kind]:
+				if kind != "mast" and GameData.is_v2() and not GameData.faction_has(t, str(factions[owner])):
+					continue   # drone (Suits) / sensor (Hackers): not this faction's
 				for progress in ([1.0, 0.5] if kind == "building" else [1.0]):
 					n += 1
 					var e := {"id": -100000 - n, "kind": kind, "type": t, "owner": owner, "x": at.x + (n % 8) * 3.0,
@@ -880,9 +895,15 @@ func _build_props() -> void:
 	# street lamps along open tiles next to sidewalks, sparse
 	var lamp_mat := Mats.glow(Color(1.0, 0.75, 0.45), 2.2)
 	var count := 0
+	var mast_tiles := {}    # v2 maps: keep lamps off the Neon Mast tiles (v1 maps have none)
+	for mt in map.get("masts", []):
+		if mt is Dictionary:
+			for dy in range(-1, 2):
+				for dx in range(-1, 2):
+					mast_tiles[Vector2i(int(mt.get("x", -9)) + dx, int(mt.get("y", -9)) + dy)] = true
 	for y in range(2, H - 2, 6):
 		for x in range(2, W - 2, 6):
-			if _tile(x, y) != "." or count > 40:
+			if _tile(x, y) != "." or count > 40 or mast_tiles.has(Vector2i(x, y)):
 				continue
 			var near_block := false
 			for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
@@ -973,6 +994,8 @@ func _process_inner(delta: float) -> void:
 	if _puff_t > 0.18:
 		_puff_t = 0.0
 		_puff_steam()
+	if not _jam_until.is_empty() or GameData.is_v2():
+		_jam_sparks(delta)
 	# Units grow a little as the camera pulls back so armies stay readable when zoomed out.
 	var us := clampf(cam.dist / 26.0, 1.0, 1.45) if cam else 1.0
 	for id in visuals:
@@ -1025,10 +1048,15 @@ func sync(view: Dictionary) -> void:
 			v.update_from(e)
 		if str(e.kind) == "building" and int(e.get("owner", -1)) != local_player:
 			v.set_last_known(bool(e.get("ghost", false)))
+		if v.type == "sensor" and v.kind == "building":
+			# stealth (v2): its owner (and a spectator) sees it cloaked; the enemy sees it
+			# only while the sim reports it, then plainly
+			v.set_cloak(local_player < 0 or v.owner_id == local_player)
 	for id in visuals.keys():
 		if not seen.has(id):
 			visuals[id].queue_free()
 			visuals.erase(id)
+	_sync_v2(int(view.get("tick", 0)))
 	_update_lightmap()
 	if fog_enabled:
 		var pt := Perf.t0()
@@ -1055,6 +1083,115 @@ func _update_fog(vis: PackedByteArray, expl: PackedByteArray) -> void:
 func fog_image() -> Image:
 	return _fog_img
 
+# ------------------------------------------------------------------ ruleset v2 state
+## Mast state is public (spec-v2 §6): its events skip the fog gate.
+const PUBLIC_EVENTS := ["mast_capture", "mast_victory"]
+## Effects that outlive the moment (a sweep circle) or end the match: never culled off-screen.
+const UNCULLED_EVENTS := ["mast_victory", "sweep"]
+var _sim_speed := 1.0
+var _tick := 0
+var _jam_until := {}        # building id -> tick its jam ends (from jam events)
+var _sweeps: Array = []     # [{node, until}] live sweep circles, freed at their end tick
+var _v2_seen := {}          # "type:from:tick" of jam / sweep events already drawn
+var _jam_fx_t := 0.0
+
+## A jam lasts the jamming tank's jam_ticks on its target building (spec-v2 §C4).
+func _track_jam(ev: Dictionary) -> void:
+	var owner := int(ev.get("owner", -1))
+	var fac: String = factions[owner] if owner >= 0 and owner < factions.size() else "hackers"
+	var dur := int(GameData.stat("tank", fac, "jam_ticks", GameData.stat("tank", "hackers", "jam_ticks", 200)))
+	_jam_until[int(ev.get("to", -1))] = int(ev.get("until", int(ev.get("tick", _tick)) + dur))
+
+## Per view: jam flags on buildings, sweep circles that have run out, dedupe memory.
+func _sync_v2(tick: int) -> void:
+	_tick = tick
+	for bid in _jam_until.keys():
+		var on: bool = tick < int(_jam_until[bid])
+		var v: EntityVisual = visuals.get(bid)
+		if v:
+			v.jam_event = on
+			v.jammed = on or v._view_jammed
+		if not on:
+			_jam_until.erase(bid)
+	for s in _sweeps.duplicate():
+		if tick >= int(s.until) or not is_instance_valid(s.node):
+			_end_sweep(s.node)
+			_sweeps.erase(s)
+	if _v2_seen.size() > 64:
+		for k in _v2_seen.keys():
+			if int(_v2_seen[k]) < tick - 40:
+				_v2_seen.erase(k)
+
+func _end_sweep(n: Variant) -> void:
+	if n is Node and is_instance_valid(n) and n.has_method("finish"):
+		n.finish()
+
+## The mast an event is about: by id, else the nearest mast within 2 tiles of `p`.
+func _mast_at(p: Vector3, id: int) -> EntityVisual:
+	var v: EntityVisual = visuals.get(id)
+	if v and v.kind == "mast":
+		return v
+	var best: EntityVisual = null
+	var bd := 4.0
+	for m in visuals.values():
+		var mv: EntityVisual = m
+		if mv.kind == "mast":
+			var d := Vector2(mv.position.x - p.x, mv.position.z - p.z).length_squared()
+			if d < bd:
+				bd = d
+				best = mv
+	return best
+
+## Static crackle on jammed buildings in view, a few times a second.
+func _jam_sparks(dt: float) -> void:
+	_jam_fx_t += dt
+	if _jam_fx_t < 0.22:
+		return
+	_jam_fx_t = 0.0
+	var view := _view_rect(2.0)
+	for v in visuals.values():
+		var ev: EntityVisual = v
+		if ev.jammed and not ev.last_known and view.has_point(Vector2(ev.position.x, ev.position.z)):
+			vfx.jam_static(ev.global_position, ev.footprint, ev.height)
+
+# ------------------------------------------------------------------ ground rings (v2 UI)
+## Turret anchor rings (placing a turret: radius around each own hq / depot) and the sweep
+## target preview, drawn with ground_ring.gdshader. GameScreen drives them.
+var _rings: Array = []
+
+func show_rings(rings: Array) -> void:
+	# rings: [[centre Vector2 (tiles), radius, Color]]
+	while _rings.size() < rings.size():
+		var mi := MeshInstance3D.new()
+		var pm := PlaneMesh.new()
+		pm.size = Vector2(2, 2)
+		mi.mesh = pm
+		var m := ShaderMaterial.new()
+		m.shader = EntityVisual.GROUND_RING
+		m.set_shader_parameter("width", 0.03)
+		m.set_shader_parameter("fill", 0.1)
+		m.set_shader_parameter("dashes", 40.0)
+		mi.material_override = m
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(mi)
+		_rings.append(mi)
+	for i in _rings.size():
+		var mi: MeshInstance3D = _rings[i]
+		mi.visible = i < rings.size()
+		if not mi.visible:
+			continue
+		var r: Array = rings[i]
+		var c: Color = r[2]
+		mi.position = Vector3((r[0] as Vector2).x, 0.05, (r[0] as Vector2).y)
+		mi.scale = Vector3(float(r[1]), 1.0, float(r[1]))
+		(mi.material_override as ShaderMaterial).set_shader_parameter("base", c)
+		# keep the ring width ~0.12 tiles whatever the radius
+		(mi.material_override as ShaderMaterial).set_shader_parameter("width", clampf(0.12 / maxf(float(r[1]), 0.5), 0.01, 0.2))
+
+func hide_rings() -> void:
+	for mi in _rings:
+		(mi as MeshInstance3D).visible = false
+
 # ------------------------------------------------------------------ events -> VFX
 var cull_fx := true   # skip effects outside the view (perf A/B: --perf-exp=nocull)
 
@@ -1075,13 +1212,29 @@ func _view_rect(margin: float) -> Rect2:
 
 func play_events(events: Array, sim_speed: float = 1.0) -> void:
 	vfx.quality = clampf(1.5 / maxf(sim_speed, 1.0), 0.25, 1.0)
+	_sim_speed = sim_speed
 	# Effects far outside the view are never seen; skip them (#18). Shots also test their target.
 	var view := _view_rect(4.0) if cull_fx else Rect2(-1e6, -1e6, 2e6, 2e6)
 	for ev in events:
 		var p := Vector3(float(ev.get("x", 0)), 0, float(ev.get("y", 0)))
-		if fog_enabled and not _tile_visible(p.x, p.z) and int(ev.get("owner", -2)) != local_player:
+		var et := str(ev.get("type", ""))
+		if et == "ability" and str(ev.get("unit_type", "")) in ["jam", "sweep"]:
+			# a v2 ability may come as "ability" and / or as its own event type: draw it once
+			et = str(ev.unit_type)
+			ev = ev.duplicate()
+			ev.type = et
+		if et == "jam" or et == "sweep":
+			var key := "%s:%d:%d" % [et, int(ev.get("from", -1)), int(ev.get("tick", 0))]
+			if _v2_seen.has(key):
+				continue
+			_v2_seen[key] = int(ev.get("tick", 0))
+			if et == "jam":
+				_track_jam(ev)
+			elif ev.has("tx"):
+				p = Vector3(float(ev.tx), 0, float(ev.get("ty", 0)))   # the swept spot, not the HQ
+		if fog_enabled and not _tile_visible(p.x, p.z) and int(ev.get("owner", -2)) != local_player and not et in PUBLIC_EVENTS:
 			continue
-		if not view.has_point(Vector2(p.x, p.z)) and str(ev.type) != "hq_destroyed":
+		if not view.has_point(Vector2(p.x, p.z)) and et != "hq_destroyed" and not et in UNCULLED_EVENTS:
 			var tgt: EntityVisual = visuals.get(int(ev.get("to", -1))) if str(ev.type) == "shot" else null
 			if tgt == null or not view.has_point(Vector2(tgt.position.x, tgt.position.z)):
 				continue
@@ -1099,7 +1252,7 @@ func _play_event(ev: Dictionary, p: Vector3, owner: int, col: Color) -> void:
 			var src: EntityVisual = visuals.get(int(ev.get("from", -1)))
 			var dst: EntityVisual = visuals.get(int(ev.get("to", -1)))
 			var a := src.muzzle_world() if src else p + Vector3(0, 0.5, 0)
-			var b := dst.global_position + Vector3(0, dst.height * 0.45, 0) if dst else a + Vector3(1, 0, 0)
+			var b := dst.aim_world() if dst else a + Vector3(1, 0, 0)
 			var ut := str(ev.get("unit_type", src.type if src else "infantry"))
 			if src:
 				src.on_fire()
@@ -1116,6 +1269,24 @@ func _play_event(ev: Dictionary, p: Vector3, owner: int, col: Color) -> void:
 						cam.add_shake(0.06)
 				"worker":
 					vfx.impact(b, col, 0.3)
+				"siege":
+					# slow high lob: flight time follows the sim's travel_ticks at the current speed
+					var fl := clampf(float(ev.get("travel_ticks", 18)) / Sim.TICKS_PER_SEC / maxf(_sim_speed, 0.25), 0.25, 1.6)
+					var shell := Color(1.0, 0.78, 0.4) if fac == "hackers" else Art.AMBER
+					vfx.mortar(a, dst.global_position if dst else b, shell, col, fl)
+					vfx.muzzle(a, Color(1.0, 0.7, 0.3), 1.0)
+					vfx.steam_burst(a, 5)
+					cam.add_shake(0.04)
+				"antiarmor":
+					vfx.charge(a, b, col)
+					vfx.muzzle(a, EntityVisual.CHARGE_COL, 0.6)
+				"turret":
+					if fac == "hackers":
+						vfx.arc(a, b, Art.LIME, 0.22)
+						vfx.muzzle(a, Art.LIME, 0.6)
+					else:
+						vfx.bolt(a, b, col, "laser")
+						vfx.muzzle(a, col, 0.6)
 				_:
 					vfx.bolt(a, b, col, "laser")
 					vfx.muzzle(a, col, 0.45)
@@ -1125,17 +1296,18 @@ func _play_event(ev: Dictionary, p: Vector3, owner: int, col: Color) -> void:
 		"death":
 			var ut := str(ev.get("unit_type", ""))
 			var size := 0.7
-			if ut == "tank":
+			var heavy := ut == "tank" or ut == "siege" or ut == "turret"
+			if heavy:
 				size = 1.4
-			elif ut in ["hq", "barracks", "factory"]:
+			elif ut in ["hq", "barracks", "factory", "depot", "lab"]:
 				size = 2.6
 			vfx.death(p, ut, col)
 			if marks:
 				# what the fight leaves behind (#49): scorch (cracked paving under big blasts)
 				# and a few chunks of the thing that died
 				var big := size > 2.0
-				marks.scorch(p, size * (1.9 if big else 1.7), 1.0 if big else (0.6 if ut == "tank" else 0.0))
-				marks.debris(p, 14 if big else (7 if ut == "tank" else 3), size * 0.8, col)
+				marks.scorch(p, size * (1.9 if big else 1.7), 1.0 if big else (0.6 if heavy else 0.0))
+				marks.debris(p, 14 if big else (7 if heavy else 3), size * 0.8, col)
 		"build_start":
 			vfx.pulse(p, Art.AMBER, 2.0, 0.6)
 		"build_done":
@@ -1157,6 +1329,36 @@ func _play_event(ev: Dictionary, p: Vector3, owner: int, col: Color) -> void:
 			if marks:
 				marks.scorch(p, 8.0, 1.0)
 				marks.debris(p, 30, 3.2, col)
+		"sweep":
+			# sim event: x,y = the swept spot, radius in tiles, until = the end tick
+			var r := float(ev.get("radius", float(GameData.stat("hq", "suits", "sweep_radius", 10000)) / 1000.0))
+			var ticks := int(GameData.stat("hq", "suits", "sweep_ticks", 160))
+			var until := int(ev.get("until", int(ev.get("tick", _tick)) + ticks))
+			_sweeps.append({"node": vfx.sweep(p, r, col), "until": until})
+			var hq: EntityVisual = visuals.get(int(ev.get("from", -1)))
+			if hq:
+				vfx.pulse(hq.global_position, col, 3.0, 0.7)
+		"jam":
+			var src3: EntityVisual = visuals.get(int(ev.get("from", -1)))
+			var dst3: EntityVisual = visuals.get(int(ev.get("to", -1)))
+			var b3 := dst3.aim_world() if dst3 else p + Vector3(0, 0.8, 0)
+			if src3:
+				vfx.arc(src3.muzzle_world(), b3, Art.LIME, 0.4)
+				src3.on_fire()
+			if dst3:
+				vfx.jam_static(dst3.global_position, dst3.footprint, dst3.height)
+		"mast_capture":
+			var mv := _mast_at(p, int(ev.get("to", ev.get("from", -1))))
+			vfx.mast_flash(mv.global_position if mv else p, col)
+		"mast_victory":
+			for v in visuals.values():
+				if (v as EntityVisual).kind == "mast" and (v as EntityVisual).owner_id == owner:
+					vfx.mast_flash((v as EntityVisual).global_position, col)
+			cam.add_shake(0.5)
+		"research_done":
+			if local_player < 0 or owner == local_player:   # the enemy's research stays secret
+				vfx.pulse(p, Art.VIOLET, 2.6, 0.9)
+				vfx.sparks(p + Vector3(0, 1.6, 0), Art.VIOLET, 14, 2.5)
 
 # ------------------------------------------------------------------ picking
 ## Picking: units / brass by a screen radius around their body, buildings by their projected
@@ -1188,7 +1390,7 @@ func entity_at_screen(sp: Vector2) -> int:
 				var d := sp.distance_to(rect.get_center()) / maxf(rect.size.length() * 0.5, 1.0)
 				score = 0.6 + 0.4 * d
 		else:
-			var c := cam.camera.unproject_position(gp + Vector3(0, v.height * 0.4, 0))
+			var c := cam.camera.unproject_position(gp + Vector3(0, v.pick_height(v.height * 0.4), 0))
 			var ppt := cam.camera.unproject_position(gp).distance_to(cam.camera.unproject_position(gp + Vector3(1, 0, 0)))
 			var r := maxf(14.0, ppt * maxf(v.footprint, 0.8) * 0.7)
 			var d := c.distance_to(sp)
@@ -1203,7 +1405,7 @@ func entities_in_rect(r: Rect2) -> Array:
 	var out: Array = []
 	for id in visuals:
 		var v: EntityVisual = visuals[id]
-		var c := cam.camera.unproject_position(v.global_position + Vector3(0, 0.3, 0))
+		var c := cam.camera.unproject_position(v.global_position + Vector3(0, v.pick_height(0.3), 0))
 		if r.has_point(c):
 			out.append(id)
 	return out
