@@ -172,17 +172,17 @@ The v2 system prompt is generated from `game/data/v2` (units, buildings, damage 
 
 `ScriptedBot.decide()` hands every v2 observation to `scripted_bot_v2.gd`, created on the first one with the same controller config and loaded at run time so the v1 path never parses it. Same contract as v1: fog-filtered observation plus public rules and the public map file only, deterministic, ordinary commands, at most 11 commands plus a `wait` (a priority order drops squads and rallies first, never defence).
 
-Controller config: `{"type": "scripted", "level": "easy|normal|hard", "preset": "<name>", "tune": {...}}`. Knobs resolve as `DEFAULTS` → level → preset → `tune` (a `preset` key inside `tune` also works; a nested dict such as `comp` is replaced whole). Per-faction overrides go under `"hackers"` / `"suits"`, as in v1.
+Controller config: `{"type": "scripted", "level": "easy|normal|hard", "preset": "<name>", "tune": {...}}`. Knobs resolve as `DEFAULTS` → level → preset → `tune` (a `preset` key inside `tune` also works; a nested dict such as `comp` is replaced whole). Per-faction overrides go under `"hackers"` / `"suits"`, as in v1, in any layer (the hard level uses one); each layer's override applies right after that layer, so a `tune` value beats a level's faction override, and a `tune` faction override merges with the level's key by key.
 
 What it does each decision:
 - **Economy.** Each node takes one miner at a time, so income comes from nodes, not workers. Idle workers go to the least-loaded node of their nearest base (`workers_per_node`), workers move from an over-full base to one with free nodes, and the hq rally points at the least-loaded node. The worker target is nodes × `workers_per_node` + 2, capped by `workers`, and counts the nodes of a depot still being built.
-- **Depots.** A supply depot when the future cap (finished plus building plus ordered) is within `depot_slack` (+2 per production building beyond the first) of the pop in use. Expansions from `available.expansions`, else from the map file's `sites` (a worker walks there first, since placement needs explored tiles): natural, then thirds, then the centre, only on our side, never next to known enemy buildings or armies. Further expansions when the bases are `expand_sat` saturated or running dry, up to `max_bases`. The depot goes on the site unless that makes a ring trap (below); every natural and third site on the three v2 maps does, so it goes on the trap-free spot within two tiles with the shortest total walk to the site's nodes (district_two natural (26,7) → (26,8)).
+- **Depots.** A supply depot when the future cap (finished plus building plus ordered) is within `depot_slack` (+2 per production building beyond the first) of the pop in use. Expansions from `available.expansions`, else from the map file's `sites` (a worker walks there first, since placement needs explored tiles): natural, then thirds, then the centre, only on our side, never next to known enemy buildings or armies. Further expansions when the bases are `expand_sat` saturated or running dry, up to `max_bases`. The depot goes on the site unless that makes a ring trap (below); every natural and third site on the three v2 maps does, so it goes on the trap-free spot within two tiles with the shortest total walk to the site's nodes (district_two natural (26,7) → (26,8)). Two army units (not siege, easy never) escort an expansion from the scouting walk until its depot is up, standing 4 tiles off the site toward the map centre: a lone builder is easy prey for a Hackers hijack, and a lost site is lost for good.
 - **Spending order.** Each decision: essential builds (supply, expansion, first barracks and factory, the lab when a doctrine or logistics is planned, turrets when turtling or attacked) and the doctrine/logistics commitment, then workers, then army units, then optional builds (extra production, sensors, other turrets) and combat upgrades from what is left. Extra production needs brass left over for `FLOAT_TICKS` (300) with every production building busy, so the decision rate does not change how much is built.
 - **Placement.** Home buildings keep 1.5+ tiles from other footprints (2 inside the hq's sight), off the hq→node mining lanes, away from nodes, masts and expansion sites, and never make a ring trap.
 - **Construction sites.** No command resumes a site, so a site whose builder died or was hijacked (Hackers infantry hijack lone expansion builders often) is written off 40 ticks after its progress stops and no longer counts toward supply or bases; any other site whose progress has not moved for 900 ticks is written off too (the only check while own units are grouped and have no ids).
 - **Production and tech.** Barracks, factory, lab and extra production as above. Research: the doctrine at `doctrine_at`, then `upgrades` in order (the lab is held for the doctrine in the 900 ticks before it). Units by the largest value deficit against `comp`, bent toward counters by `counter`.
 - **Defence.** Turrets per base within the anchor radius, facing the enemy. A small raid gets the nearest units worth twice its value; a real attack gets everyone, and recalls a wave if it is big or at the hq.
-- **Army.** v1 wave logic in brass value: launch at `first_wave` units with a value `advantage` over the enemy estimate plus the hq and turrets at the target (or when pop is maxed), regroup, advance as a blob, retreat when outnumbered (counting the static defence there), focus the hq. With `focus_fire` the army and the defenders shoot the weakest armed enemies near them (three at most, shooters split by the targets' hp) instead of each unit's nearest one. Known enemy turrets on the way trigger a siege push: siege attack the turret from range while the rest hold just outside its reach as spotters; siege with an enemy inside `min_range` steps back. Hackers tanks jam shooting buildings they are fighting (Overclock).
+- **Army.** v1 wave logic in brass value: launch at `first_wave` units with a value `advantage` over the enemy estimate plus the hq and turrets at the target (or when pop is maxed), regroup, advance as a blob, retreat when outnumbered (counting the static defence there), focus the hq. With `counter_attack`, when a real enemy attack (worth 3+ infantry) breaks on our defence and our defenders kept 60% of their value, the army goes at once whatever its size. With `focus_fire` the army and the defenders shoot the weakest armed enemies near them (three at most, shooters split by the targets' hp) instead of each unit's nearest one. Known enemy turrets on the way trigger a siege push: siege attack the turret from range while the rest hold just outside its reach as spotters; siege with an enemy inside `min_range` steps back. Hackers tanks jam shooting buildings they are fighting (Overclock).
 - **Map and information.** A mast squad takes masts (one of ours being captured first); a mast where it lost a unit or had to fall back is left alone for 1500 ticks (`MAST_COOL`) instead of being fed one squad at a time, and with nothing to take the squad rejoins the army. If the enemy holds a mast majority, the main army contests an enemy mast. A harass squad raids known enemy depots, else the mirrored mining area. Scouts: a fast unit (a worker only in the opening) visits the enemy natural and start; Suits sweep on the `rescout` clock and to spot turrets in front of a wave; Hackers place sensors ahead of the staging point and along the approach; a Suits drone patrols the enemy sites and masts.
 - **Adaptive** (`adaptive: true`). Every 300 ticks it infers the enemy plan from what it has seen and overlays a response on its base knobs:
 
@@ -233,6 +233,7 @@ Before the fix, one side's army froze in most games of a 156-game v2 batch, ofte
 | `attack_after`, `first_wave`, `wave_growth`, `advantage`, `retreat_frac`, `regroup`, `focus_hq`, `stage_fwd`, `all_in`, `hijack`, `value_compare` | the v1 wave knobs | 4800, 14, 3, 1.3, 0.3, true, true, 7, false, true, true |
 | `target` | `hq`, `economy` (known depots first), `army`, `masts` | hq |
 | `harass`, `harass_at` | raid squad size, from tick | 0, 2400 |
+| `counter_attack` | attack right after beating off a real enemy attack (new in v2) | false |
 | `focus_fire` | in fights, shoot the weakest armed enemies near the army (new in v2) | false |
 
 v1 knobs the v2 bot ignores: `carry_scaled_workers` (v2 worker targets come from nodes × `workers_per_node`) and `pull_workers` (v2 never pulls workers into fights). The harness can drop them from its v2 knob table.
@@ -242,9 +243,9 @@ Levels differ from normal in:
 | Level | Differences |
 |---|---|
 | easy | every 40, 12 workers, one base, 1 barracks, factory at 7200, no lab, turrets, masts, scouting or counters, first wave 8 at 7200, no regroup or focus |
-| hard | expands at 2400, army before tech (lab at 7200, doctrine at 8400), turret at 3600, mast squad 3 at 3000, scouts at 1200 and every 2400, counter 0.6, army orders repeated every 60 ticks |
+| hard | expands at 2400, army before tech (lab at 7200, doctrine at 8400), turret at 3600, mast squad 3 at 3000, scouts at 1200 and every 2400 (Hackers: first scout at 2400, so it is infantry and can hijack), counter 0.6, army orders repeated every 60 ticks, `adaptive`, `counter_attack` |
 
-Why hard looks like this (measured in v2 batches against normal, 48 games per variant): pop is capped at 60 and most games are decided when the first side to max out attacks, so workers past two saturated bases shrink the maxed army (the old hard with 34 workers and 3 bases won 12% against the new normal); early tech delays the army; deciding every 10 ticks instead of 20 lost (33 to 40%), while re-issuing army orders every 60 ticks won (62%). Earlier expansion and an earlier mast squad helped (60% and 58%); logistics, more production buildings, a third base, two turrets per base, a larger mast squad and earlier upgrades did not. `focus_fire` measured neutral for normal and slightly negative on top of hard, so it is off at every level.
+Why hard looks like this (measured in v2 batches against normal, 48 games per variant): pop is capped at 60 and most games are decided when the first side to max out attacks, so workers past two saturated bases shrink the maxed army (the old hard with 34 workers and 3 bases won 12% against the new normal); early tech delays the army; deciding every 10 ticks instead of 20 lost (33 to 40%), while re-issuing army orders every 60 ticks won (62%). Earlier expansion and an earlier mast squad helped (60% and 58%); logistics, more production buildings, a third base, two turrets per base, a larger mast squad and earlier upgrades did not. `focus_fire` measured neutral for normal and slightly negative on top of hard, so it is off at every level. Later, 96 games per variant on seeds 500-503 (both orders, all faction pairs, three maps): the mast cooldown and the expansion escort changed both levels (the old mast squad fed normal's units into hard's squad one at a time, which had been a large part of hard's lead; the escort stopped normal's scout from hijacking hard's early natural builder, which had cost hard nearly every Hackers mirror on district_two). Before the escort, hard without the last two knobs won 61.5%, with `counter_attack` 62.5%, with `adaptive` 63.5% and with both 67.7%; without its mast squad 40.6%, with a squad of 5 57.3%, a squad of 4 from 2400 68.8% and a first wave of 10 59.4%. With the escort, hard without the last two knobs won 65.6%, a squad of 4 from 2400 62.5% (64.6% adding `adaptive`, 67.7% adding both). The spread between these variants is within the noise of 96 games (about ±5 points). Hard's Hackers games were the weak part (about 40% won): its worker scout at 1200 can hijack nothing, while normal's infantry scout at 2400 hijacked hard's natural builder. With the Hackers scout at 2400 (infantry), hard as Hackers won 33 of 48 instead of 20 of 48 (expanding at 1800 instead: 27, at 3600: 15). The final setting was confirmed on other seeds (Results below).
 
 Presets (overlays on any level):
 
@@ -263,6 +264,55 @@ Presets (overlays on any level):
 | `adaptive` | `adaptive`, counter 0.7, early scouting and rescouting, sweeps, 2 sensors |
 
 A doctrine preset played by the other faction takes the same-style doctrine of its own faction (`swarm` as Suits plays Drone Wing).
+
+#### Results (real headless v2 games)
+
+All games are real headless matches on district_two, canal_cross and long_haul, with all four faction pairs, both seat orders and `max_ticks` 72000, run three at a time. The level batches used seeds 600–603, which were not used for tuning (96 games per pairing). Hard vs normal was run on the final code; normal vs easy was run one change earlier, and that change (hard's Hackers scouting and the per-faction layering) leaves normal and easy identical:
+
+| Pairing | Result | Minutes, median [range] | 8–20 min | End reasons |
+|---|---|---|---|---|
+| normal vs easy | normal wins 82/96 (85.4%) | 10.7 [8.3–17.1] | 100% | hq 95, elimination 1 |
+| hard vs normal | hard wins 74/96 (77.1%) | 9.5 [7.2–25.8] | 85% | hq 77, mast 16, elimination 3 |
+
+Rejected commands: easy 0 of 14,905 and normal 0 of 52,730 (normal vs easy); hard 33 of 38,058 (0.09%) and normal 4 of 26,802 (hard vs normal), all expansion depots on a spot that was blocked or not yet explored. No game reached the tick cap and no bot got stuck.
+
+Hard against normal, by hard's faction and opponent (wins out of 8):
+
+| hard / normal | canal_cross | district_two | long_haul |
+|---|---|---|---|
+| Suits / Hackers | 8 | 8 | 7 |
+| Suits / Suits | 7 | 8 | 5 |
+| Hackers / Hackers | 8 | 3 | 8 |
+| Hackers / Suits | 4 | 3 | 5 |
+
+Hard won 43 of 48 games as Suits and 31 of 48 as Hackers. Before hard's Hackers scouted with infantry (the previous code, same seeds) it won 61 of 96, only 18 of 48 as Hackers, and none of its 16 Hackers games on district_two. The factions are far apart: Suits beat Hackers in 21 of 24 normal-vs-normal games on seeds 720–723 (Hackers 0 of 12 in the first seat, 3 of 12 in the second). That is a balance question for the sim lane; hard is measured across all four faction pairs anyway.
+
+Presets at level normal against plain normal (seeds 700–701, 12 games each, the preset seat plays both factions). The win rates say how strong each style is against a balanced build; the counts are per game and show that each preset plays its own way:
+
+| Preset | Wins vs normal | What it did per game |
+|---|---|---|
+| rush | 5/12 | 49 infantry and 15 antiarmor, no factory or lab, 2.4 barracks, waves 1–3 in most games, raids their economy |
+| timing | 2/12 | 2.2 labs, weapons and armor, 7 tanks and 3.5 siege out of 32 units, one late wave |
+| boom | 2/12 | 13 depots (four bases), 8.6 barracks, 10 turrets, logistics, mobility, weapons and armor |
+| turtle | 0/12 | 7 turrets, Fortress or Overclock, armor first, about 24 units, never launched a wave in these games (lost 6 to masts) |
+| swarm | 2/12 | Swarm (Drone Wing as Suits), 4.4 barracks, 29 infantry and 11 antiarmor |
+| overclock | 5/12 | Overclock (Fortress as Suits), 3 factories, 17 tanks, jam |
+| fortress | 1/12 | Fortress (Overclock as Hackers), 5.6 turrets, 5.3 siege |
+| drone_wing | 3/12 | Drone Wing (Swarm as Hackers), 14 drones, drone scout, harass squad raids their economy |
+| mast | 3/12 | mast squad of 6 from 1800, waves at the masts (`take masts`), 2.8 labs |
+| harass | 3/12 | raid squad of 6 at their economy, 42 infantry and 8.5 drones |
+| adaptive | 5/12 | reads the enemy plan (`adapt:`), 4.2 sweeps, 14 antiarmor |
+| (plain normal, for comparison) | | 1.6 barracks, 1.3 factories, 2.8 turrets, 30 infantry, 9 antiarmor, 8.5 tanks, 4.4 siege |
+
+Adaptive (level normal) against each preset (seeds 710, 12 games per preset, both factions each). It named the expected plan in every pairing: rush → turrets and counters at home; turtle and Fortress → siege and expand; boom → timing attack on the expansion; mast → mast squad of 7; Swarm → tanks and splash; Drone Wing → rifle infantry guard and turrets; Overclock → antiarmor. It also switches back and forth as evidence comes and goes (a turret sighting reads as a turtle, a brief enemy mast lead as a mast plan). It won 61 of 96: rush 8, boom 5, turtle 11, swarm 9, overclock 4, fortress 8, drone_wing 10, mast 6 (of 12 each).
+
+Known weaknesses:
+- Suits beat Hackers in most games at equal level (above); hard as Hackers still loses most of its games against Suits on district_two, and the Hackers mirror there.
+- A lone builder is still hijacked fairly often. The escort does not always reach the builder before the enemy scout does, and a lost site blocks its spot for good because no command resumes a site.
+- Above 30 own units the observation groups own units by type, so per-unit micro (focus fire, siege spacing, the stuck-builder check) works from type centres for most of a mid game.
+- The turtle and fortress presets rarely attack and lose to plain normal, by masts or by a maxed army. They suit league variety, not strength.
+- Adaptive's plan can flip between responses within a game.
+- `focus_fire` did not pay off in measurement and is off at every level.
 
 #### Reasons (`thinking`)
 
@@ -440,3 +490,6 @@ I checked both download paths end to end (#11):
 - Resolved (#24, sim lane): multi-unit commands used to be rejected whole when one listed unit had died during the think delay (error `dead`). That was the most common LLM rejection, because an LLM's unit lists are 50–200 ticks old when applied. Now dead or unknown ids are skipped and listed in the result's `"skipped"` (docs/spec.md §5).
 - Observation compaction for prompts happens in this lane (`AiPrompt.compact_obs`). The exact user prompt is recorded in `prompt_meta.user_prompt`.
 - `note` is returned as the first command and `wait` as the last. Both count toward the 12-command cap, matching the runner.
+- Request (sim lane), ruleset v2 ring trap: a gatherer or builder whose stopping point is inside its target's one-tile ring but more than 0.9 tiles from it gets an empty path from `pf.find` (start already in the goal rect), "arrives", fails the range check and asks for the same path next tick, forever. It never moves, and a few such workers use the whole `PATH_BUDGET_PER_TICK` of their player, so the army stops moving (`need_path`). Seen first on district_two, Suits mirror, seed 200, with a depot on the natural site (26,7): its miner of node (24,4) stops at (25.5, 6.2). Suggested fix: when the start is in the goal rect but out of range, path to an in-range tile (or treat the ring as in range), and do not re-path every tick after an empty path. The v2 bot avoids every trap footprint (see "Ring trap" above), but an LLM player cannot.
+- Request (sim lane): no command resumes or cancels a construction site. A site whose builder dies or is hijacked stays at its progress forever and blocks its tiles (a lost natural cannot be retaken there). Suggested: `build` of the same type by another worker on an own unfinished site resumes it, and `cancel` with a site id removes it with a partial refund.
+- Request (sim lane): above 30 own units, `own.units` becomes per-type groups (ids, centre, summed hp, state counts). Every v2 mid game passes 30 (about 20 workers plus the army), so from then on bots lose per-unit positions, hp and states: focus fire, siege spacing and the stuck-builder check fall back to type centres. A per-unit compact list for v2 (id, x, y, hp, state), or a higher threshold, would fix it.
