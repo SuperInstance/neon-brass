@@ -60,6 +60,7 @@ const EXPANSION_TAKEN_MT := 6000   # observe().available.expansions: a drop-off 
 
 const DATA_DIR := "res://data/"
 const PATH_BUDGET_PER_TICK := 4    # A* searches per player per tick (per player, so id order gives no side an edge)
+const NOPATH_WAIT := 20            # v2: ticks a unit waits before searching again after A* found no step
 
 
 class Ent:
@@ -173,6 +174,7 @@ class Ent:
 	var sweep_t := 0
 	var stealth := 0           # sensor: enemies see it only from within this centre distance
 	var det := 0               # sensor: bit p set = currently detected by player p (fog cadence)
+	var nopath_until := 0      # unit: no new A* search before this tick (the last one found no step)
 
 
 class Mast:
@@ -529,6 +531,7 @@ func _hash_ent_v2(hsh: int, e: Ent) -> int:
 		hsh = _mix(hsh, e.max_hp)
 		hsh = _mix(hsh, e.dmg)
 		hsh = _mix(hsh, e.speed)
+		hsh = _mix(hsh, e.nopath_until)
 	elif e.kind == K_BUILDING:
 		hsh = _mix(hsh, tech_ids.find(e.rtech) + 1)
 		hsh = _mix(hsh, e.rprog)
@@ -2120,6 +2123,7 @@ func _clear_orders(u: Ent) -> void:
 	u.chase_tile = -1
 	u.waiting = false    # v2 saturation state (never set in v1)
 	u.wait_t = 0
+	u.nopath_until = 0   # v2: a new order may search at once (never set in v1)
 
 
 func _set_idle(u: Ent) -> void:
@@ -2286,6 +2290,14 @@ func _compute_path(u: Ent) -> void:
 	var tiles := pf.find(block, st % W, st / W, u.rx0, u.ry0, u.rx1, u.ry1, 5000, u.owner == 1)
 	var wp := PackedInt32Array()
 	var n := tiles.size()
+	var no_step := false
+	if v2 and n == 0 and not _start_in_goal(u):
+		# v2: the search found no step (the goal is unreachable and this tile is the closest to it).
+		# The unit has arrived as far as it can; searching again next tick would find the same
+		# nothing, so the next search waits NOPATH_WAIT ticks (_advance). v1 walks straight at a
+		# point goal instead, clips the wall and searches again every tick.
+		u.nopath_until = tick + NOPATH_WAIT
+		no_step = true
 	var pdx := 0
 	var pdy := 0
 	var prev := st
@@ -2308,11 +2320,29 @@ func _compute_path(u: Ent) -> void:
 		else:
 			wp.append((last % W) * MT + MT / 2)
 			wp.append((last / W) * MT + MT / 2)
-	elif point_goal:
+	elif point_goal and not no_step:
 		wp.append(u.gx)
 		wp.append(u.gy)
 	u.path = wp
 	u.path_i = 0
+
+
+## True when the unit's tile lies inside its goal rect (pf.find would return an empty path).
+func _start_in_goal(u: Ent) -> bool:
+	var st := _tile_of_p(u.x, u.y, u.owner)
+	var sx := st % W
+	var sy := st / W
+	return sx >= u.rx0 and sx <= u.rx1 and sy >= u.ry0 and sy <= u.ry1
+
+
+## v2 chase rings: tiles of slack k around a footprint (goal rect = footprint grown by 1 + k) such
+## that the centre of every rect tile is within edge distance r: the largest k with
+## (k + 0.5) * sqrt(2) * MT <= r. (v1 uses r / MT - 1, whose corner tiles can be out of range.)
+func _ring_slack(r: int) -> int:
+	var k := 0
+	while (2 * k + 3) * (2 * k + 3) * MT * MT <= 2 * r * r:
+		k += 1
+	return k
 
 
 ## Follow the current path. Returns true when the destination has been reached (or no path).
@@ -2320,11 +2350,26 @@ func _advance(u: Ent) -> bool:
 	if u.flying:
 		return _advance_fly(u)
 	if u.need_path:
-		if _budget[u.owner] <= 0:
-			u.state = S_MOVING
-			return false
-		_budget[u.owner] -= 1
-		_compute_path(u)
+		if v2 and (u.rx0 != u.rx1 or u.ry0 != u.ry1) and _start_in_goal(u):
+			# v2 ring trap: already on a tile of the goal ring but out of range (callers only advance
+			# while out of range). A* would return an empty path and the caller would ask again every
+			# tick, forever. Walk to the centre of this tile instead: every rect goal is sized so that
+			# each of its tile centres is in range (one-tile rings: <= 0.71 tiles; chase rings:
+			# _ring_slack). No search, no path budget. (Point goals keep _compute_path: it walks to
+			# the exact point.)
+			var st := _tile_of_p(u.x, u.y, u.owner)
+			u.need_path = false
+			u.path = PackedInt32Array([(st % W) * MT + MT / 2, (st / W) * MT + MT / 2])
+			u.path_i = 0
+		if u.need_path:
+			if v2 and u.nopath_until > tick:
+				u.state = S_MOVING
+				return false
+			if _budget[u.owner] <= 0:
+				u.state = S_MOVING
+				return false
+			_budget[u.owner] -= 1
+			_compute_path(u)
 	if u.path_i >= u.path.size():
 		return true
 	u.state = S_MOVING
@@ -2510,7 +2555,7 @@ func _engage(u: Ent, t: Ent) -> void:
 		if t.kind == K_UNIT:
 			_set_dest(u, t.ox, t.oy, tt % W, tt / W, tt % W, tt / W)
 		else:
-			var rt := maxi(0, u.rng / MT - 1)
+			var rt := _ring_slack(u.rng) if v2 else maxi(0, u.rng / MT - 1)
 			_set_dest(u, t.x, t.y, t.tx - 1 - rt, t.ty - 1 - rt, t.tx + t.w + rt, t.ty + t.h + rt)
 	_advance(u)
 	u.state = S_MOVING
@@ -3176,7 +3221,7 @@ func _ability_jam(u: Ent) -> void:
 		return
 	if (u.path_i >= u.path.size() and not u.need_path) or u.chase_tile == -1:
 		u.chase_tile = t.ty * W + t.tx
-		var rt := maxi(0, u.ab_range / MT - 1)
+		var rt := _ring_slack(u.ab_range)
 		_set_dest(u, t.x, t.y, t.tx - 1 - rt, t.ty - 1 - rt, t.tx + t.w + rt, t.ty + t.h + rt)
 	_advance(u)
 

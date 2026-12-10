@@ -36,6 +36,7 @@ func _init() -> void:
 	test_win_reasons()
 	test_observation()
 	test_real_maps()
+	test_ring_trap()
 	test_hash_coverage()
 	test_determinism()
 	test_perf()
@@ -1513,6 +1514,185 @@ func test_real_maps() -> void:
 
 
 ## Every piece of new v2 state moves state_hash (mutate, compare, restore).
+## A* searches player p made in the tick just stepped (the budget refills at the start of a tick).
+func searches(s: SimScript, p: int) -> int:
+	return SimScript.PATH_BUDGET_PER_TICK - s._budget[p]
+
+
+## Put unit id at (x, y) tiles (test shortcut).
+func place(s: SimScript, id: int, x: float, y: float) -> void:
+	var e = s.debug_ent(id)
+	e.x = int(round(x * 1000))
+	e.y = int(round(y * 1000))
+	e.ox = e.x
+	e.oy = e.y
+
+
+## True when unit u stands on a tile of building b's one-tile goal ring (footprint excluded).
+func in_ring(s: SimScript, u, b) -> bool:
+	var tx: int = u.x / 1000
+	var ty: int = u.y / 1000
+	var inside: bool = tx >= b.tx and tx < b.tx + b.w and ty >= b.ty and ty < b.ty + b.h
+	return not inside and tx >= b.tx - 1 and tx <= b.tx + b.w and ty >= b.ty - 1 and ty <= b.ty + b.h
+
+
+func test_ring_trap() -> void:
+	section("ring trap: in the goal ring but out of range, unreachable goals")
+	if not FileAccess.file_exists("res://data/maps/district_two.json"):
+		check(false, "district_two map file exists")
+		return
+	# The reported case: district_two, Suits mirror, seed 200, a depot on the natural site (26,7).
+	# The miner of node (24,4) stops at (25.5, 6.2): inside the depot's ring, 0.94 tiles from it.
+	var cfg := {"ruleset": "v2", "seed": 200, "map": "district_two", "players": [{"faction": "suits"}, {"faction": "suits"}]}
+	var s := SimScript.new(cfg)
+	var dep := s.debug_spawn(0, "depot", 26, 7)
+	var nd := node_at(s, 24, 4)
+	var w: int = ids_of(s, 0, "worker")[0]
+	var u = s.debug_ent(w)
+	place(s, w, 25.5, 6.2)
+	check(in_ring(s, u, s.debug_ent(dep)) and s._dist_to(u, s.debug_ent(dep)) > 900 and s._dist_to(u, s.debug_ent(nd)) <= 1300,
+		"(25.5, 6.2): in gather range of (24,4), in the depot ring, %d mt from the depot (> deposit range)" % s._dist_to(u, s.debug_ent(dep)))
+	u.carrying = u.carry_cap
+	check(s.submit(0, {"tool": "gather", "units": [w], "node": nd})["ok"], "the miner is sent to (24,4) carrying a full load")
+	var g0: int = s.players[0].resources_gathered
+	var first_dep := -1
+	var used := 0
+	var max_run := 0
+	var run_len := 0
+	var t0: int = s.tick
+	for i in 900:
+		s.step()
+		var k := searches(s, 0)
+		used += k
+		run_len = run_len + 1 if k > 0 else 0
+		max_run = maxi(max_run, run_len)
+		if first_dep < 0 and s.players[0].resources_gathered > g0:
+			first_dep = i + 1
+	var deps := 0
+	for ev in s.events_since(t0):
+		if ev["type"] == "deposit" and int(ev["from"]) == w and int(ev["to"]) == dep:
+			deps += 1
+	check(first_dep > 0 and first_dep <= 10, "the trapped miner deposits at the depot within 10 ticks (tick %d)" % first_dep)
+	check(deps >= 5, "and keeps cycling: %d deposits at the depot in 900 ticks" % deps)
+	check(used <= deps + 2 and max_run <= 1, "no search every tick: %d searches in 900 ticks, at most %d ticks in a row" % [used, max_run])
+	# Four workers on four corner points of the depot ring (each > 0.9 tiles away) plus an army unit
+	# ordered to move on the same tick: before the fix the workers took the whole path budget
+	# (4 searches per tick, served in id order) and the army never got a path.
+	var s2 := SimScript.new(cfg)
+	var dep2 := s2.debug_spawn(0, "depot", 26, 7)
+	var nd2 := node_at(s2, 24, 4)
+	var ws2 := ids_of(s2, 0, "worker")
+	var pts := [[25.5, 6.2], [29.9, 6.1], [25.1, 10.9], [29.9, 10.9]]
+	var far_ok := ws2.size() >= 4
+	for i in mini(4, ws2.size()):
+		place(s2, ws2[i], pts[i][0], pts[i][1])
+		var e = s2.debug_ent(ws2[i])
+		e.carrying = e.carry_cap
+		if s2._dist_to(e, s2.debug_ent(dep2)) <= 900 or not in_ring(s2, e, s2.debug_ent(dep2)):
+			far_ok = false
+	check(far_ok, "four points in the depot ring, each out of deposit range")
+	var inf := s2.debug_spawn(0, "infantry", 20.5, 14.5)
+	var iu = s2.debug_ent(inf)
+	check(inf > ws2[3], "the army unit is served after the workers (higher id)")
+	s2.submit(0, {"tool": "gather", "units": ws2.slice(0, 4), "node": nd2})
+	s2.submit(0, {"tool": "move", "units": [inf], "x": 40.5, "y": 20.5})
+	var ix: int = iu.x
+	var used2 := 0
+	for i in 3:
+		s2.step()
+		used2 += searches(s2, 0)
+	check(iu.x > ix, "the army unit moves within 3 ticks (x %d -> %d)" % [ix, iu.x])
+	for i in 60:
+		s2.step()
+		used2 += searches(s2, 0)
+	var depositors := {}
+	for ev in s2.events_since(0):
+		if ev["type"] == "deposit" and int(ev["to"]) == dep2:
+			depositors[int(ev["from"])] = true
+	check(depositors.size() == 4, "all four ring-corner workers deposit at the depot (%d)" % depositors.size())
+	check(used2 <= 12, "%d searches in 63 ticks for the 5 units (4 per tick before the fix)" % used2)
+	# gather side: a worker on a tile next to its node but out of gather range mines without a search
+	var s3 := SimScript.new(cfg)
+	var nd3 := node_at(s3, 24, 4)
+	var w3: int = ids_of(s3, 0, "worker")[0]
+	var u3 = s3.debug_ent(w3)
+	place(s3, w3, 23.05, 3.05)
+	check(s3._dist_to(u3, s3.debug_ent(nd3)) > 1300, "(23.05, 3.05) is next to node (24,4) but out of gather range")
+	s3.step()    # fog update: the node becomes visible
+	check(s3.submit(0, {"tool": "gather", "units": [w3], "node": nd3})["ok"], "gather (24,4)")
+	var mined := -1
+	var used3 := 0
+	for i in 30:
+		s3.step()
+		used3 += searches(s3, 0)
+		if u3.gphase == SimScript.G_MINING:
+			mined = i + 1
+			break
+	check(mined > 0 and used3 == 0, "it starts mining (tick %d) with %d searches" % [mined, used3])
+	# attack chase: v2 rings around a building are sized so that every ring tile centre is in range
+	var ok_slack := true
+	for r in [900, 1300, 2000, 2121, 2122, 2200, 3000, 3500, 4000, 5000, 5500, 6000, 7000, 9000, 9500]:
+		var k: int = s._ring_slack(r)
+		if k > maxi(0, r / 1000 - 1):
+			ok_slack = false
+		# the farthest tile centre of a ring grown by 1 + k around a footprint is a corner one
+		if sqrt(2.0) * (k + 0.5) * 1000.0 > r or sqrt(2.0) * (k + 1.5) * 1000.0 <= r:
+			ok_slack = false
+	check(ok_slack, "_ring_slack: the largest ring whose tile centres are all in range, never larger than v1's")
+	var a := SimScript.new({"ruleset": "v2", "seed": 3, "map": "district_two", "players": [{"faction": "suits"}, {"faction": "suits"}]})
+	var hq = a.debug_ent(first_of(a, 1, "hq"))
+	var k5: int = a._ring_slack(5000)
+	# the far corner of the ring's corner tile: inside the goal rect, out of range
+	var cx: float = hq.tx - 1 - k5 + 0.05
+	var cy: float = hq.ty - 1 - k5 + 0.05
+	var ai := a.debug_spawn(0, "infantry", cx, cy)
+	place(a, ai, cx, cy)
+	var au = a.debug_ent(ai)
+	check(a._dist_to(au, hq) > au.rng, "infantry at the ring corner (%.2f, %.2f) is %d mt from the HQ (range %d)" % [cx, cy, a._dist_to(au, hq), au.rng])
+	check(a.submit(0, {"tool": "attack", "units": [ai], "target": hq.id})["ok"], "attack the HQ")
+	var used4 := 0
+	var ta: int = a.tick
+	for i in 40:
+		a.step()
+		used4 += searches(a, 0)
+	check(shots_from(a, ai, ta) > 0 and used4 == 0, "it steps into range and fires (%d shots, %d searches)" % [shots_from(a, ai, ta), used4])
+	# an unreachable goal: one search per NOPATH_WAIT ticks, not one per tick. A walled box holds an
+	# enemy worker 6 tiles from the nearest reachable tile (infantry range 5).
+	var walls := [[3, 29, 14, 29], [3, 40, 14, 40], [3, 30, 3, 39], [14, 30, 14, 39]]
+	var b := v2(open_map(64, 64, walls), 1, "suits", "suits")
+	b.debug_spawn(0, "worker", 6.5, 34.5)    # inside the box too: gives vision of the prey
+	var prey := b.debug_spawn(1, "worker", 8.5, 34.5)
+	var hunter := b.debug_spawn(0, "infantry", 8.5, 20.5)
+	var hu = b.debug_ent(hunter)
+	b.step()
+	check(b.submit(0, {"tool": "attack", "units": [hunter], "target": prey})["ok"], "attack a worker inside a walled box")
+	var settled := -1
+	for i in 200:
+		b.step()
+		if hu.nopath_until > b.tick:
+			settled = i
+			break
+	var used5 := 0
+	var maxrun5 := 0
+	var run5 := 0
+	var hx: int = hu.x
+	var hy: int = hu.y
+	for i in 200:
+		b.step()
+		var k := searches(b, 0)
+		used5 += k
+		run5 = run5 + 1 if k > 0 else 0
+		maxrun5 = maxi(maxrun5, run5)
+	check(settled >= 0 and b._dist_to(hu, b.debug_ent(prey)) > hu.rng, "the hunter reaches the closest tile (tick %d) and stays out of range" % settled)
+	check(used5 <= 200 / SimScript.NOPATH_WAIT + 1 and maxrun5 <= 1, "then searches %d times in 200 ticks (once per %d ticks)" % [used5, SimScript.NOPATH_WAIT])
+	check(absi(hu.x - hx) + absi(hu.y - hy) <= 1000, "and stays put instead of walking into the wall")
+	check(b.submit(0, {"tool": "move", "units": [hunter], "x": 30.5, "y": 20.5})["ok"], "a new order")
+	var hx2: int = hu.x
+	b.step()
+	b.step()
+	check(hu.x > hx2, "a new order searches at once (no leftover wait)")
+
+
 func test_hash_coverage() -> void:
 	section("state_hash covers every v2 state field")
 	var s := v2(open_map(48, 48, [], [[14, 7, 1000]], [[12, 30]]))
@@ -1548,6 +1728,7 @@ func test_hash_coverage() -> void:
 		["unit dmg", func(): u.dmg += 1, func(): u.dmg -= 1],
 		["unit speed", func(): u.speed += 1, func(): u.speed -= 1],
 		["unit max_hp", func(): u.max_hp += 1, func(): u.max_hp -= 1],
+		["unit nopath_until", func(): u.nopath_until = 77, func(): u.nopath_until = 0],
 		["node slots", func(): r.miners.append(w), func(): r.miners.clear()],
 	]
 	for cs in cases:

@@ -223,6 +223,7 @@ python3 harness/v1_lock.py check --parallel 3 --replays <v1 replays dir> --n 40
 - every weapon against every armour class (direct and splash), siege `min_range`, drones;
 - research (cost, reservation, cancel, effects, `hp_pct`), doctrines, `requires_tech`, jam, sweep, sensors;
 - masts and mast victory, `win_reason` and the check order;
+- the ring trap (the district_two natural case, four trapped workers next to an army order, the gather side, attack rings) and unreachable goals;
 - the v2 observation and the unchanged v1 shape;
 - `state_hash` coverage of every v2 field, determinism and replay, a deep copy through `runner/state_clone.gd`, and a perf bench.
 
@@ -250,6 +251,15 @@ Besides the v1 lock, the v1 outputs were compared byte for byte against the pre-
 - **Population.** `pop_cap = min(pop_max, sum(pop_provided of finished own buildings))`.
 - **Turret anchor.** `placement_error` also applies `anchor_radius`, measured from the footprint centre to the centre of a finished own `hq` or `depot`, inclusive. The `bad_placement` detail names the rule.
 - **Jam.** A jammed building (`tick < jammed_until`) skips its turret logic, so it neither fires nor counts down its cooldown.
+
+### Movement (v2): the ring trap and unreachable goals
+
+Gather, deposit and build walk to the one-tile ring around the node or building (goal rect `tx-1 .. tx+w`) and act within `gather_range` / `deposit_range` / `build_range`; an attacker walks to a wider ring around a building. A unit can stop on a ring tile and still be out of range: a miner mines from the first point within 1.3 tiles of its node, and that point can lie in a drop-off's ring more than 0.9 tiles from it (district_two natural (26,7), node (24,4): the miner stops at (25.5, 6.2), 0.94 tiles away). In v1 `pf.find` then returns an empty path (the start is already in the goal rect), the unit "arrives", fails the range check and asks for the same path next tick, forever: it never moves and spends one of its player's 4 searches per tick, so a few such units starve the army of paths. v1 keeps this behaviour (the v1 lock); v2 fixes it:
+
+- **Already in the goal ring.** When a unit needs a path to a rect goal and its tile is inside the rect, it walks to the centre of that tile. No A*, no path budget. Every v2 rect goal is sized so that each of its tile centres is in range:
+  - one-tile rings (gather, deposit, build): a ring tile centre is at most 0.71 tiles from the footprint;
+  - attack and jam rings around a building: the slack is `_ring_slack(range)`, the largest `k` with `(k + 0.5) * sqrt(2) <= range` in tiles. v1 uses `range - 1`, whose corner tiles can be out of range: for infantry (range 5) a corner tile centre is 6.4 tiles away, and an attacker that arrives there stands still.
+- **No step found.** When an A* search from outside the goal finds no step (the goal is unreachable and the unit already stands on the closest tile), the unit has arrived as far as it can, and it does not search again for `NOPATH_WAIT` = 20 ticks (`Ent.nopath_until`; a new order clears it). v1 walks straight at a point goal instead, clips the wall and searches again every tick.
 
 ### Counters (§4)
 
@@ -354,7 +364,7 @@ Each event also writes a note to `observe().events`:
 
 | scope | fields |
 |---|---|
-| unit | `wait_t, waiting, dpath, gnode, slowed_until, max_hp, dmg, speed` |
+| unit | `wait_t, waiting, dpath, gnode, slowed_until, max_hp, dmg, speed, nopath_until` |
 | building | research tech and progress, doctrine, `jammed_until`, `ab_ready`, sensor detection bits, `max_hp` |
 | node | its slot holders |
 | player | `tech_mask`, `mast_income`, `mast_hold`, active reveals |
