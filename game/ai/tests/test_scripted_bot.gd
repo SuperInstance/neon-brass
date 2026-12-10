@@ -161,9 +161,12 @@ func run(t) -> bool:
 		"4 enemy units are at my base, so the whole army defends at (10,12). Send 3 idle workers to brass.", "plan: defend + eco")
 	t.eq(Bot.plan_text(["wave 2: attacking with 14 units (enemy est 9)", "build factory at (20,8) with worker 5"],
 		[{"tool": "train", "building": 3, "unit": "tank", "count": 2}]),
-		"Send attack wave 2 with 14 units. Build a factory at (20,8), keep the barracks training army units.", "plan: wave + build + train")
-	t.eq(Bot.plan_text(["army 20/14 gathering at staging"], []),
-		"Hold the army of 20 at the staging point until the attack wave is called.", "plan: army over target")
+		"Attack now with 14 units (about 9 enemy units seen). Build a factory at (20,8), keep the barracks training army units.", "plan: wave + build + train")
+	t.eq(Bot.plan_text(["wave 1: attacking with 22 units (enemy est 30) pop maxed 39/40"], []),
+		"My population is maxed (39 of 40), so all 22 units attack now.", "plan: wave called by the population cap")
+	t.eq(Bot.plan_text(["army 9/14 gathering at staging (pop 30/40)"], []),
+		"Gather the army at the staging point (9 units, population 30 of 40).", "plan: gather states only what the student sees")
+	t.check(not Bot.plan_text(["army 9/14 gathering at staging (pop 30/40)"], []).contains("14"), "plan: no private wave size")
 	t.eq(Bot.plan_text([], []), "Nothing needs new orders right now, so I wait for production.", "plan: idle")
 
 	# --- whole matches in the fake world ----------------------------------------

@@ -513,7 +513,11 @@ func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:
 			_waves_sent += 1
 			_last_attack_order = -100000
 			_regroup_until = tick + 400 if P.regroup else -1
-			why.append("wave %d: attacking with %d units (enemy est %.0f)" % [_waves_sent, army.size(), _enemy_army_est])
+			# "pop maxed" when the cap, not the wave size, called this wave: the PLAN line can then say why in numbers the
+			# student sees (its population and cap), not the bot's private wave size.
+			var by_cap: bool = maxed and not (army.size() >= _wave_size and strong_enough)
+			why.append("wave %d: attacking with %d units (enemy est %.0f)%s" % [_waves_sent, army.size(), _enemy_army_est,
+				(" pop maxed %d/%d" % [pop, pop_cap]) if by_cap else ""])
 		var fwd_rally := home + fwd * (stage_d + 7.0)
 		if _attack_active and tick < _regroup_until:
 			var near_rally := army.filter(func(u): return _v(u).distance_to(fwd_rally) < 5.0).size()
@@ -588,7 +592,7 @@ func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:
 					if not idle_army.is_empty() and not P.regroup:
 						cmds.append({"tool": "attack_move", "units": _ids(idle_army), "x": target.x, "y": target.y})
 		else:
-			why.append("army %d/%d gathering at staging" % [army.size(), _wave_size])
+			why.append("army %d/%d gathering at staging (pop %d/%d)" % [army.size(), _wave_size, pop, pop_cap])
 
 	# --- 5b. Harass squad: N units kept apart, raiding the enemy mining area ----------
 	var hz := int(P.get("harass", 0))
@@ -667,12 +671,16 @@ const _PLAN_RULES := [
 	["^defend: (\\d+) enemies near base -> army to \\((\\d+),(\\d+)\\)", "m", "$1 enemy units are at my base, so the whole army defends at ($2,$3)"],
 	["^pull (\\d+) workers", "m", "pull $1 workers in to help defend"],
 	["^retreat: army (\\d+) vs (\\d+)", "m", "retreat, my $1 units are outnumbered by $2"],
-	["^wave (\\d+): attacking with (\\d+) units", "m", "send attack wave $1 with $2 units"],
+	["^wave (\\d+): attacking with (\\d+) units \\(enemy est (\\d+)\\) pop maxed (\\d+)/(\\d+)", "m", "my population is maxed ($4 of $5), so all $2 units attack now"],
+	["^wave (\\d+): attacking with (\\d+) units \\(enemy est (\\d+)\\)", "m", "attack now with $2 units (about $3 enemy units seen)"],
+	["^wave (\\d+): attacking with (\\d+) units", "m", "attack now with $2 units"],
 	["^regroup (\\d+)/(\\d+) at \\((\\d+),(\\d+)\\)", "m", "regroup the army at ($3,$4) before pushing ($1 of $2 there)"],
 	["^focus enemy HQ", "m", "focus fire on the enemy hq"],
 	["^advance (\\d+) units.*\\((\\d+),(\\d+)\\)", "m", "push $1 units toward ($2,$3)"],
 	["^attack-move (\\d+) units -> \\((\\d+),(\\d+)\\)", "m", "attack-move $1 units to ($2,$3)"],
-	["^army (\\d+)/(\\d+) gathering", "m", "build the army up to $2 units at the staging point ($1 so far)"],
+	# The wave size ($2) is the bot's private knob: the student cannot see it, so the PLAN line states only what it can.
+	["^army (\\d+)/(\\d+) gathering at staging \\(pop (\\d+)/(\\d+)\\)", "m", "gather the army at the staging point ($1 units, population $3 of $4)"],
+	["^army (\\d+)/(\\d+) gathering", "m", "gather the army at the staging point ($1 units)"],
 	["^hijack worker (\\d+)", "m", "hijack enemy worker $1"],
 	["^raid economy at \\((\\d+),(\\d+)\\)", "m", "hit the enemy mining area at ($1,$2)"],
 	["^hunt army at \\((\\d+),(\\d+)\\)", "m", "go after the enemy army at ($1,$2)"],
@@ -698,8 +706,6 @@ static func plan_text(why: Array, cmds: Array) -> String:
 			if m == null:
 				continue
 			var text := String(rule[2])
-			if text.begins_with("build the army") and m.get_string(1).to_int() >= m.get_string(2).to_int():
-				text = "hold the army of $1 at the staging point until the attack wave is called"
 			for g in range(m.get_group_count(), 0, -1):
 				text = text.replace("$%d" % g, m.get_string(g))
 			if rule[1] == "m":

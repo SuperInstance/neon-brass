@@ -162,6 +162,15 @@ class LeagueRateTest(unittest.TestCase):
             names = [c["function"]["name"] for m in out[0]["prompt"] for c in m.get("tool_calls", [])]
             self.assertEqual(names, ["train"])
             self.assertEqual(out[0]["metadata"]["opponent"], "normal")
+            # --keep-wait-only: the wait-only turn stays, as one wait(20) call; mixed turns still lose their wait
+            st = vl.select(argparse.Namespace(batch=str(td / "b.json"), ratings=str(td / "r.json"),
+                                              inp=str(td / "x.jsonl"), min_opp_elo=0.0, out=str(td / "o.jsonl"),
+                                              cap_per_variant=0, balance_factions=False, batch_tag="", seed=0,
+                                              keep_wait_only=True, wait_ticks=20))
+            self.assertEqual((st["kept"], st["wait_only_kept"], st.get("wait_only", 0)), (2, 1, 0))
+            calls = [[(c["function"]["name"], c["function"]["arguments"]) for m in json.loads(x)["prompt"]
+                      for c in m.get("tool_calls", [])] for x in (td / "o.jsonl").read_text().splitlines()]
+            self.assertEqual(sorted(calls), [[("train", {})], [("wait", {"ticks": 20})]])
             st = vl.select(argparse.Namespace(batch=str(td / "b.json"), ratings=str(td / "r.json"),
                                               inp=str(td / "x.jsonl"), min_opp_elo=5000.0, out=str(td / "o.jsonl"),
                                               cap_per_variant=0, balance_factions=False, batch_tag="", seed=0))

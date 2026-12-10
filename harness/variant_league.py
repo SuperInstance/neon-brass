@@ -479,6 +479,21 @@ def _strip_wait(row: dict) -> dict | None:
     return dict(row, prompt=msgs)
 
 
+def _wait_row(row: dict, ticks: int) -> dict | None:
+    """A turn whose only call was wait(): keep it as one wait(ticks) call, the student's way of saying "nothing to do
+    now" (the teacher's own wait length is just its pace). None if the row has no wait call to keep."""
+    msgs, found = [], False
+    for m in row["prompt"]:
+        if m.get("role") == "assistant" and m.get("tool_calls"):
+            calls = m["tool_calls"]
+            if not calls or any((c.get("function") or {}).get("name") != "wait" for c in calls):
+                return None
+            m = dict(m, tool_calls=[{"type": "function", "function": {"name": "wait", "arguments": {"ticks": int(ticks)}}}])
+            found = True
+        msgs.append(m)
+    return dict(row, prompt=msgs) if found else None
+
+
 def select(a) -> dict:
     """Winning turns of recording seats against opponents rated >= --min-opp-elo, wait() stripped. Then, so no
     style or side dominates: at most --cap-per-variant rows per variant and, with --balance-factions, as many
@@ -518,9 +533,11 @@ def select(a) -> dict:
             stats["not_won"] += 1
         elif elo.get(v[1 - p], 0.0) < a.min_opp_elo:
             stats["weak_opponent"] += 1
-        elif (sr := _strip_wait(row)) is None:
+        elif (sr := _strip_wait(row) or (_wait_row(row, a.wait_ticks) if getattr(a, "keep_wait_only", False) else None)) is None:
             stats["wait_only"] += 1
         else:
+            if not any(c.get("function", {}).get("name") != "wait" for m in sr["prompt"] for c in m.get("tool_calls") or []):
+                stats["wait_only_kept"] += 1
             key = hashlib.sha1(json.dumps(sr["prompt"][1:], sort_keys=True).encode()).hexdigest()
             if key in seen_rows:            # same state text and same answer (e.g. an opening two games share)
                 stats["duplicate"] += 1
@@ -554,7 +571,7 @@ def select(a) -> dict:
             md = row.get("metadata") or {}
             v = league_seat(md)
             p = int(md["player"])
-            r = _strip_wait(row)
+            r = _strip_wait(row) or _wait_row(row, a.wait_ticks)
             r["metadata"] = dict(md, source="league", variant=v[p], opponent=v[1 - p],
                                  opponent_elo=elo.get(v[1 - p], 0.0), every=every.get(v[p]))
             fo.write(json.dumps(r, ensure_ascii=False, separators=(",", ":")) + "\n")
@@ -584,7 +601,8 @@ def harvest(a) -> dict:
                 halo_export.main([*files[i:i + a.chunk], "--winner-only", "--controller-type", "scripted",
                                   "--plan-placement", "split", "--thinking-style", "none", "--out", str(tmp)])
             st = select(argparse.Namespace(batch=a.batch, ratings=a.ratings, inp=str(tmp), min_opp_elo=a.min_opp_elo,
-                                           out=str(sel), cap_per_variant=0, balance_factions=False, batch_tag="", seed=0))
+                                           out=str(sel), cap_per_variant=0, balance_factions=False, batch_tag="", seed=0,
+                                           keep_wait_only=a.keep_wait_only, wait_ticks=a.wait_ticks))
             for k, v in st.items():
                 if k not in ("games", "variants"):
                     total[k] += v
@@ -637,6 +655,9 @@ def main(argv=None) -> int:
     hv.add_argument("trace_dir")
     hv.add_argument("--min-opp-elo", type=float, default=0.0)
     hv.add_argument("--chunk", type=int, default=200, help="trace files per export chunk")
+    for x in (hv,):
+        x.add_argument("--keep-wait-only", action="store_true", help="keep turns whose only call is wait() as one wait call")
+        x.add_argument("--wait-ticks", type=int, default=20, help="ticks of that kept wait() call")
     hv.add_argument("--out", required=True)
     s = sub.add_parser("select")
     s.add_argument("batch")
@@ -647,6 +668,8 @@ def main(argv=None) -> int:
     s.add_argument("--balance-factions", action="store_true", help="as many Hackers rows as Suits rows")
     s.add_argument("--batch-tag", default="", help="batch_id of the export when several batches are passed")
     s.add_argument("--seed", type=int, default=0)
+    s.add_argument("--keep-wait-only", action="store_true", help="keep turns whose only call is wait() as one wait call")
+    s.add_argument("--wait-ticks", type=int, default=20, help="ticks of that kept wait() call")
     s.add_argument("--out", required=True)
     a = ap.parse_args(argv)
     if a.cmd == "gen":
