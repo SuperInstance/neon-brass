@@ -10,11 +10,15 @@ extends Node
 ##   --match=<cfg.json>        rendered match when the config has "headless": false
 ##   --replay=<replay.json>    rendered replay playback (thinking from the sidecar)
 ##   --seed= --p0= --p1= --f0= --f1= --speed=   overrides (same syntax as runner/cli.gd)
+##   --ruleset=v2              --play / --spectate under ruleset v2 (docs/spec-v2.md); the map
+##                             defaults to rules.default_map (district_two); --map=<name|path|pool>
+##                             picks another. v1 (no flag) is unchanged.
 ##   --ui-selftest[=<png>]    DEV: drive the UI with synthetic input, print pass/fail JSON
 ##   --playtest=<dir> [--playtest-speed=4]   DEV: play a full match through the UI, screenshots + JSON
 ##   --perf[=<secs>] [--perf-label=x] [--perf-exp=a,b]  DEV: frame-time profile, one JSON line
 ##                                    (toggles and scenarios: ui/dev/perf_run.gd)
 ##   --hotseat-check[=dir]            DEV: --play --p1=human, F4 handover through real input (#20)
+##   --v2-ui-check[=dir]              DEV: --play --ruleset=v2 [--f0=suits]: v2 HUD through real input
 ##   --panel-fit[=png]                DEV: thinking cards stay on screen with worst-case text (#28)
 ##   --perf-census                    DEV: count meshes/casters/lights per entity type
 ##   --screenshot=<png> [--shot-after=<sec>] [--cam=x,y[,dist]]  save a frame and quit (verification)
@@ -57,9 +61,9 @@ func _ready() -> void:
 	elif opts.has("spectate"):
 		var c0: Dictionary = {"type": "scripted", "level": "normal"}
 		var c1: Dictionary = {"type": "scripted", "level": "hard"}
-		_start_match(MatchSetup.quick_config(str(opts.get("f0", "hackers")), str(opts.get("f1", "suits")), c0, c1), _args)
+		_start_match(_ruleset_cfg(MatchSetup.quick_config(str(opts.get("f0", "hackers")), str(opts.get("f1", "suits")), c0, c1), opts), _args)
 	elif opts.has("play"):
-		_start_match(MatchSetup.quick_config(str(opts.get("f0", "hackers")), str(opts.get("f1", "suits"))), _args)
+		_start_match(_ruleset_cfg(MatchSetup.quick_config(str(opts.get("f0", "hackers")), str(opts.get("f1", "suits"))), opts), _args)
 	else:
 		_show_menu()
 	if opts.has("movie") and _screen is GameScreen:
@@ -89,6 +93,11 @@ func _ready() -> void:
 		if str(opts["hotseat-check"]) != "true":
 			hc.out_dir = str(opts["hotseat-check"])
 		add_child(hc)
+	if opts.has("v2-ui-check"):
+		var vc: Node = load("res://ui/dev/v2_ui_check.gd").new()
+		if str(opts["v2-ui-check"]) != "true":
+			vc.out_dir = str(opts["v2-ui-check"])
+		add_child(vc)
 	if opts.has("panel-fit"):
 		var pf: Node = load("res://ui/dev/panel_fit.gd").new()
 		if str(opts["panel-fit"]) != "true":
@@ -106,7 +115,7 @@ func _ready() -> void:
 ## HiDPI (#33): project.godot's 1600x900 is in physical pixels, so on a 2x Retina display the
 ## window would open at a quarter of the screen with half-size text. Interactive runs open at
 ## 1600x900 x screen scale, shrunk to fit the usable screen. Dev/capture runs keep 1600x900.
-const DEV_FLAGS := ["movie", "screenshot", "playtest", "ui-selftest", "panel-fit", "hotseat-check", "perf", "perf-census"]
+const DEV_FLAGS := ["movie", "screenshot", "playtest", "ui-selftest", "panel-fit", "hotseat-check", "perf", "perf-census", "v2-ui-check"]
 
 func _fit_window(opts: Dictionary) -> void:
 	for f in DEV_FLAGS:
@@ -137,6 +146,13 @@ func _opts() -> Dictionary:
 		else:
 			o[body.substr(0, eq)] = body.substr(eq + 1)
 	return o
+
+## --ruleset=v2: switch a quick config to v2 with the v2 default map (a --map= flag still
+## overrides it in Runner.prepare_match). Without the flag (or with v1) the config is untouched.
+func _ruleset_cfg(cfg: Dictionary, opts: Dictionary) -> Dictionary:
+	if str(opts.get("ruleset", "v1")) != "v2":
+		return cfg
+	return MatchSetup.as_v2(cfg, str(opts.map) if opts.has("map") else "")
 
 func _set_cursor() -> void:
 	UiTheme.set_cursor("ui.cursor.default")
