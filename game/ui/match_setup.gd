@@ -20,7 +20,8 @@ var _slots: Array = []     # [{faction:OptionButton, ctrl:OptionButton, model:Op
 var _catalog: Array = []
 var _seed: SpinBox
 var _map: OptionButton
-var _maps: Array = []
+var _maps: Array = []          # config "map" values of the _map items (v1: paths, v2: names / "pool")
+var _ruleset: OptionButton     # 0 = v1 (default: the Halo training work depends on it), 1 = v2
 var _speed: OptionButton
 var _warn: Label
 
@@ -52,15 +53,41 @@ static func quick_config(f0: String, f1: String, c0: Dictionary = {"type": "huma
 		"headless": false,
 	}
 
+## v1 maps: every res://data/maps/*.json except ruleset v2 maps ("ruleset": "v2"), which a v1
+## match must never pick (they carry masts / sites the v1 rules don't use).
 static func list_maps() -> Array:
 	var out: Array = []
 	var d := DirAccess.open("res://data/maps")
 	if d:
 		for f in d.get_files():
-			if f.ends_with(".json"):
+			if f.ends_with(".json") and not _is_v2_map("res://data/maps/" + f):
 				out.append("res://data/maps/" + f)
 	out.sort()
 	return out
+
+static func _is_v2_map(path: String) -> bool:
+	var fa := FileAccess.open(path, FileAccess.READ)
+	if fa == null:
+		return false
+	var d = JSON.parse_string(fa.get_as_text())
+	return d is Dictionary and str(d.get("ruleset", "")) == "v2"
+
+## Ruleset v2 map choices: [label, config "map" value]. Named maps from rules.map_pool, then
+## "pool" (the sim picks map_pool[seed % n]). A missing map file is still listed (the sim
+## lane's error explains it at start); _refresh warns about it.
+static func v2_map_choices() -> Array:
+	var out: Array = []
+	for m in GameData.v2_map_pool():
+		out.append([str(m).replace("_", " ").capitalize(), str(m)])
+	out.append(["Pool by seed", "pool"])
+	return out
+
+## A v1 quick config switched to ruleset v2 (main.gd --ruleset=v2, match setup).
+static func as_v2(cfg: Dictionary, map: String = "") -> Dictionary:
+	var c := cfg.duplicate(true)
+	c["ruleset"] = "v2"
+	c["map"] = map if map != "" else GameData.v2_default_map()
+	return c
 
 static func default_map() -> String:
 	var maps := list_maps()
@@ -97,13 +124,19 @@ func _ready() -> void:
 	_seed.max_value = 999999
 	_seed.value = randi() % 10000
 	opts.add_child(_seed)
+	opts.add_child(UiTheme.label("   Rules", 14, Art.TEXT_DIM))
+	_ruleset = OptionButton.new()
+	_ruleset.add_item("Classic (v1)")
+	_ruleset.add_item("Depth (v2)")
+	_ruleset.set_item_tooltip(0, "The original rules (default)")
+	_ruleset.set_item_tooltip(1, "Ruleset v2: depots, turrets, lab research and doctrines, siege, drones, sensors, Neon Masts")
+	_ruleset.select(0)
+	_ruleset.item_selected.connect(func(_i): _fill_maps(); _refresh())
+	opts.add_child(_ruleset)
 	opts.add_child(UiTheme.label("   Map", 14, Art.TEXT_DIM))
 	_map = OptionButton.new()
-	_maps = list_maps()
-	if _maps.is_empty():
-		_maps = [default_map()]
-	for m in _maps:
-		_map.add_item(str(m).get_file().get_basename().replace("_", " ").capitalize())
+	_map.item_selected.connect(func(_i): _refresh())
+	_fill_maps()
 	opts.add_child(_map)
 	opts.add_child(UiTheme.label("   Speed", 14, Art.TEXT_DIM))
 	_speed = OptionButton.new()
@@ -136,6 +169,50 @@ func _ready() -> void:
 func _exit_tree() -> void:
 	for dl in _downloads.values():
 		dl.cancel()
+
+## Map dropdown for the selected ruleset (v1: the classic maps, district_one first-choice).
+func _fill_maps() -> void:
+	_map.clear()
+	_maps = []
+	if is_v2():
+		for ch in v2_map_choices():
+			_maps.append(ch[1])
+			_map.add_item(str(ch[0]))
+		_map.select(maxi(0, _maps.find(GameData.v2_default_map())))
+		return
+	_maps = list_maps()
+	if _maps.is_empty():
+		_maps = [default_map()]
+	for m in _maps:
+		_map.add_item(str(m).get_file().get_basename().replace("_", " ").capitalize())
+	_map.select(maxi(0, _maps.find(default_map())))
+
+func is_v2() -> bool:
+	return _ruleset != null and _ruleset.selected == 1
+
+## True once the sim understands config "ruleset" (spec-v2 §1); before the v2 sim lands a v2
+## pick would silently play v1 rules, so setup warns.
+static func v2_sim_ready() -> bool:
+	var s: Script = load("res://sim/sim.gd")
+	if s == null:
+		return false
+	for p in s.get_script_property_list():
+		if str(p.get("name", "")) == "ruleset":
+			return true
+	return false
+
+## Problems with the v2 selection ("" when fine): the v2 sim, the map files.
+func v2_warning() -> String:
+	if not is_v2():
+		return ""
+	if not v2_sim_ready():
+		return "Ruleset v2 needs the v2 sim, which isn't in this build yet: the match would play v1 rules."
+	var sel: String = _maps[_map.selected] if _map.selected >= 0 and _map.selected < _maps.size() else ""
+	var need: Array = GameData.v2_map_pool() if sel == "pool" else [sel]
+	for m in need:
+		if not FileAccess.file_exists(SimFactory.map_path(str(m))):
+			return "Map %s is missing (%s)." % [str(m), SimFactory.map_path(str(m))]
+	return ""
 
 func _slot_card(i: int) -> Control:
 	var col := Art.team_color(i)
@@ -290,6 +367,9 @@ func _refresh() -> void:
 		if CONTROLLERS[s.ctrl.selected][1].type == "remote_api" and remote_key(s).key == "":
 			w.append("A Remote API slot has no key: paste one (or set its env var and relaunch). START is blocked until then.")
 			break
+	if _ruleset != null and is_v2():
+		var vw := v2_warning()
+		w.append(vw if vw != "" else "Ruleset v2: depots, turrets, research, siege, drones, sensors and Neon Masts (hold most of them long enough to win).")
 	_warn.text = "  ".join(w)
 
 ## Where a Remote API slot's key comes from: {key, env, msg}. A key pasted into either field
@@ -341,7 +421,10 @@ func build_config() -> Dictionary:
 				base["max_think_ms"] = 30000
 		c.append(base)
 	var cfg := quick_config(f[0], f[1], c[0], c[1], int(_seed.value))
-	cfg["map"] = _maps[_map.selected] if _map.selected >= 0 and _map.selected < _maps.size() else default_map()
+	if is_v2():   # v2 only: a v1 config carries no "ruleset" key (spec-v2 §1)
+		cfg = as_v2(cfg, _maps[_map.selected] if _map.selected >= 0 and _map.selected < _maps.size() else "")
+	else:
+		cfg["map"] = _maps[_map.selected] if _map.selected >= 0 and _map.selected < _maps.size() else default_map()
 	cfg["speed"] = [0.5, 1.0, 2.0, 4.0, 8.0][_speed.selected]
 	return cfg
 

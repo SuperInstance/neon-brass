@@ -10,6 +10,9 @@ extends Node
 ##   --match=<cfg.json>        rendered match when the config has "headless": false
 ##   --replay=<replay.json>    rendered replay playback (thinking from the sidecar)
 ##   --seed= --p0= --p1= --f0= --f1= --speed=   overrides (same syntax as runner/cli.gd)
+##   --ruleset=v2              --play / --spectate under ruleset v2 (docs/spec-v2.md); the map
+##                             defaults to rules.default_map (district_two); --map=<name|path|pool>
+##                             picks another. v1 (no flag) is unchanged.
 ##   --ui-selftest[=<png>]    DEV: drive the UI with synthetic input, print pass/fail JSON
 ##   --playtest=<dir> [--playtest-speed=4]   DEV: play a full match through the UI, screenshots + JSON
 ##   --perf[=<secs>] [--perf-label=x] [--perf-exp=a,b]  DEV: frame-time profile, one JSON line
@@ -57,9 +60,9 @@ func _ready() -> void:
 	elif opts.has("spectate"):
 		var c0: Dictionary = {"type": "scripted", "level": "normal"}
 		var c1: Dictionary = {"type": "scripted", "level": "hard"}
-		_start_match(MatchSetup.quick_config(str(opts.get("f0", "hackers")), str(opts.get("f1", "suits")), c0, c1), _args)
+		_start_match(_ruleset_cfg(MatchSetup.quick_config(str(opts.get("f0", "hackers")), str(opts.get("f1", "suits")), c0, c1), opts), _args)
 	elif opts.has("play"):
-		_start_match(MatchSetup.quick_config(str(opts.get("f0", "hackers")), str(opts.get("f1", "suits"))), _args)
+		_start_match(_ruleset_cfg(MatchSetup.quick_config(str(opts.get("f0", "hackers")), str(opts.get("f1", "suits"))), opts), _args)
 	else:
 		_show_menu()
 	if opts.has("movie") and _screen is GameScreen:
@@ -137,6 +140,13 @@ func _opts() -> Dictionary:
 		else:
 			o[body.substr(0, eq)] = body.substr(eq + 1)
 	return o
+
+## --ruleset=v2: switch a quick config to v2 with the v2 default map (a --map= flag still
+## overrides it in Runner.prepare_match). Without the flag (or with v1) the config is untouched.
+func _ruleset_cfg(cfg: Dictionary, opts: Dictionary) -> Dictionary:
+	if str(opts.get("ruleset", "v1")) != "v2":
+		return cfg
+	return MatchSetup.as_v2(cfg, str(opts.map) if opts.has("map") else "")
 
 func _set_cursor() -> void:
 	UiTheme.set_cursor("ui.cursor.default")
