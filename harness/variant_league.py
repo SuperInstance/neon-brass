@@ -377,7 +377,7 @@ V2_COMMON = {
     "retreat_frac": (0.1, 0.4), "regroup": [True, True, False], "focus_hq": [True, True, False], "stage_fwd": (5.0, 10.0),
     "all_in": [False, False, False, True], "hijack": [True, False], "value_compare": [True, True, False],
     "target": ["hq", "hq", "economy", "army", "masts"], "harass": [0, 0, 0, 2, 3], "harass_at": (1800, 4800),
-    "focus_fire": [False, False, True],
+    "focus_fire": [False, False, True], "counter_attack": [False, True],
 }
 _NO_DOCTRINE = {"hackers": {"doctrine": "none"}, "suits": {"doctrine": "none"}}
 V2_ARCHETYPES = {
@@ -408,7 +408,8 @@ V2_ARCHETYPES = {
                "hackers": {"doctrine": ["overclock", "none"]}, "suits": {"doctrine": "fortress"},
                "defend_radius": (16.0, 22.0), "home_guard": (0, 3), "stage_fwd": (3.0, 6.0), "mast_squad": 0,
                "harass": 0, "comp": {"infantry": (1, 3), "antiarmor": (1, 3), "tank": (1, 3), "siege": (2, 4), "drone": 0},
-               "first_wave": (18, 24), "attack_after": (10800, 14400), "advantage": (1.3, 2.0), "all_in": False},
+               "first_wave": (18, 24), "attack_after": (10800, 14400), "advantage": (1.3, 2.0), "all_in": False,
+               "counter_attack": True},
     # tech: one archetype per doctrine (each pinned to the doctrine's faction)
     "tech_swarm": {"hackers": {"doctrine": "swarm"}, "lab_at": (1800, 2400), "doctrine_at": (2400, 3000),
                    "upgrades": [["weapons", "mobility"], ["weapons"], ["weapons", "armor"]], "max_barracks": (3, 4),
@@ -440,7 +441,7 @@ V2_ARCHETYPES = {
                "comp": {"infantry": (3, 5), "antiarmor": (0, 2), "tank": (0, 2), "siege": 0, "drone": (1, 3)}},
     # scouts, infers the enemy's plan and switches (the bot picks its own doctrine: no per-faction overrides)
     "adaptive": {"adaptive": True, "counter": (0.5, 0.9), "scout_at": [900, 1200, 1500], "rescout": (1500, 2400),
-                 "sweeps": True, "sensors": (1, 3), "hackers": {}, "suits": {}},
+                 "sweeps": True, "sensors": (1, 3), "counter_attack": [True, True, False], "hackers": {}, "suits": {}},
     "wild": {"workers": (8, 44), "workers_per_node": (1.0, 3.0), "barracks_at": (3, 12), "max_barracks": (1, 4),
              "max_factory": (1, 3), "factory_at": [-1, 1200, 3600, 6000, 9000], "first_wave": (4, 24),
              "wave_growth": (0, 6), "attack_after": (1200, 14400), "advantage": (0.0, 2.0), "harass": (0, 6),
