@@ -360,8 +360,10 @@ func run(t) -> bool:
 	t.check(not dy2.thinking.contains("escort:") and besy._escort_ids.is_empty(), "easy never escorts: " + dy2.thinking)
 
 	# --- construction sites ---------------------------------------------------------------------------------------
-	# no command resumes a site, so one whose builder is gone (dead or hijacked) is written off at once
-	for gone in [true, false]:
+	# a site whose builder is gone (dead or hijacked) is resumed by another worker (build of the same type at its
+	# top-left, free); with enemy army at the site it is written off at once
+	for case in ["gone", "here", "gone_enemy"]:
+		var gone: bool = case != "here"
 		var bsite = BotV2.new(0, {"level": "normal"}, "hackers")
 		var osite1 := obs_mid("hackers", 6000)
 		osite1.own.buildings.append(bld(90, "depot", 27.5, 9.5, false, {"tile": [26, 8], "progress": 11}))
@@ -369,10 +371,21 @@ func run(t) -> bool:
 		bsite._site_builder[90] = 999 if gone else 100
 		var osite2 := obs_mid("hackers", 6060)
 		osite2.own.buildings.append(bld(90, "depot", 27.5, 9.5, false, {"tile": [26, 8], "progress": 11}))
+		if case == "gone_enemy":
+			osite2.visible_enemies.append({"id": 940, "type": "infantry", "x": 30.0, "y": 11.0, "hp": 105, "max_hp": 105, "owner": 1})
 		var ds2: Dictionary = await bsite.decide(osite2, CTX)
-		check_commands(t, osite2, ds2, "site builder gone=%s" % gone)
-		t.eq(bsite._abandoned.has(90), gone, "site 90 written off when its builder is gone=%s" % gone)
-		t.eq(ds2.thinking.contains("site 90 (depot) lost its builder 999"), gone, "write-off reason (gone=%s): %s" % [gone, ds2.thinking])
+		check_commands(t, osite2, ds2, "site builder %s" % case)
+		var rb := first(ds2, func(c): return c.tool == "build" and c.building == "depot" and c.x == 26 and c.y == 8)
+		t.eq(not rb.is_empty(), case == "gone", "a resume build at the site's top-left (%s): %s" % [case, rb])
+		t.eq(bsite._abandoned.has(90), case == "gone_enemy", "site 90 written off only with enemy army at it (%s)" % case)
+		if case == "gone":
+			t.check(int(rb.get("unit", -1)) != 999 and int(bsite._site_builder.get(90, -1)) == int(rb.get("unit", -1)),
+				"the resuming worker becomes the site's builder")
+			t.check(ds2.thinking.contains("site 90 (depot) lost its builder 999 -> worker %d resumes it" % int(rb.get("unit", -1))), "resume reason: " + ds2.thinking)
+		elif case == "gone_enemy":
+			t.check(ds2.thinking.contains("site 90 (depot) lost its builder 999 -> written off"), "write-off reason: " + ds2.thinking)
+		else:
+			t.check(not ds2.thinking.contains("site 90 (depot) lost its builder"), "a site with its builder is left alone")
 
 	# --- defence --------------------------------------------------------------------------------------------------
 	var odf := obs_mid("hackers", 6000)

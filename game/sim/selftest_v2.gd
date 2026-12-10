@@ -35,7 +35,10 @@ func _init() -> void:
 	test_mast_victory()
 	test_win_reasons()
 	test_observation()
+	test_obs_grouping()
 	test_real_maps()
+	test_ring_trap()
+	test_site_resume()
 	test_hash_coverage()
 	test_determinism()
 	test_perf()
@@ -1308,6 +1311,86 @@ func test_observation() -> void:
 	check(v1.view(0)["entities"].size() > 0 and not v1.stats()[0].has("mast_income"), "v1 view/stats unchanged")
 
 
+## Alive own units of player p.
+func own_units_n(s: SimScript, p: int) -> int:
+	var n := 0
+	for e in s._order:
+		if e.alive and e.owner == p and e.kind == SimScript.K_UNIT:
+			n += 1
+	return n
+
+
+## Spawns units for player p (alternating infantry and workers on a grid from (x0,y0)) until p has n.
+func fill_units(s: SimScript, p: int, n: int, x0: float, y0: float) -> void:
+	var i := 0
+	while own_units_n(s, p) < n:
+		s.debug_spawn(p, "infantry" if i % 2 == 0 else "worker", x0 + (i % 10), y0 + (i / 10))
+		i += 1
+
+
+## True when every own.units entry is one unit: id, x, y, hp, state, and no group keys.
+func per_unit(units: Array) -> bool:
+	for u in units:
+		if u.has("ids") or u.has("count") or not (u.has("id") and u.has("x") and u.has("y") and u.has("hp") and u.has("state")):
+			return false
+	return true
+
+
+func test_obs_grouping() -> void:
+	section("observation: v2 own.units per unit up to pop_max, grouped above; v1 groups above 30")
+	var s := v2(open_map(), 5)
+	check(s.obs_group_over == 60, "v2 groups only above pop_max 60 (%d)" % s.obs_group_over)
+	# every v2 unit costs at least 1 pop and pop_cap <= pop_max, so a legal army is always per unit
+	var min_pop := 1000
+	for t in s.udata:
+		if String(t).begins_with("_"):
+			continue
+		for f in ["hackers", "suits"]:
+			if s.udata[t].has(f):
+				min_pop = mini(min_pop, int(s.udata[t][f]["pop"]))
+	check(min_pop >= 1, "every v2 unit costs at least 1 pop (min %d)" % min_pop)
+	for n in [31, 45, 60]:
+		fill_units(s, 0, n, 14.5, 14.5)
+		var u: Array = s.observe(0)["own"]["units"]
+		check(u.size() == n and per_unit(u), "v2: %d own units -> %d per-unit entries with id/x/y/hp/state (%d)" % [n, n, u.size()])
+		check(per_unit(s.observe_full(0)["own"]["units"]), "v2 observe_full: %d own units per unit" % n)
+	# the per-unit entries carry what the groups hid: each worker's state, each infantry's ability clock
+	var o := s.observe(0)
+	var wk: Array = o["own"]["units"].filter(func(e): return e["type"] == "worker")
+	var inf: Array = o["own"]["units"].filter(func(e): return e["type"] == "infantry")
+	check(not wk.is_empty() and wk.all(func(e): return e.has("carrying")), "v2 per-unit workers report carrying")
+	check(not inf.is_empty() and inf.all(func(e): return e.has("ability") and e.has("ability_ready_in")), "v2 per-unit hacker infantry report their ability clock")
+	# above pop_max (only reachable by debug spawns): grouped, every id still listed
+	fill_units(s, 0, 61, 14.5, 14.5)
+	var g: Array = s.observe(0)["own"]["units"]
+	var cnt := 0
+	var gids: Array = []
+	for e in g:
+		cnt += int(e.get("count", 0))
+		gids.append_array(e.get("ids", []))
+	var all_ids: Array = []
+	for e in s._order:
+		if e.alive and e.owner == 0 and e.kind == SimScript.K_UNIT:
+			all_ids.append(e.id)
+	gids.sort()
+	all_ids.sort()
+	check(g.all(func(e): return e.has("ids") and e.has("count") and e.has("center")) and cnt == 61 and gids == all_ids,
+		"v2: 61 own units -> per-type groups listing every id (%d entries, %d units)" % [g.size(), cnt])
+	check(per_unit(s.observe(1)["own"]["units"]), "the other player's own.units stay per unit")
+	# the threshold follows a per-match pop_max override, never below the v1 30
+	check(v2(open_map(), 5, "hackers", "suits", {"pop_max": 80}).obs_group_over == 80, "pop_max 80 -> per unit up to 80")
+	check(v2(open_map(), 5, "hackers", "suits", {"pop_max": 20}).obs_group_over == 30, "pop_max 20 -> per unit up to 30")
+	# v1 unchanged: per unit up to 30, grouped from 31
+	var v1 := SimScript.new({"seed": 5, "map": "res://data/maps/district_one.json"})
+	check(v1.obs_group_over == 30, "v1 threshold stays 30")
+	fill_units(v1, 0, 30, 10.5, 10.5)
+	var u30: Array = v1.observe(0)["own"]["units"]
+	check(u30.size() == 30 and per_unit(u30), "v1: 30 own units -> per unit")
+	fill_units(v1, 0, 31, 10.5, 10.5)
+	var u31: Array = v1.observe(0)["own"]["units"]
+	check(u31.all(func(e): return e.has("ids") and e.has("count")) and u31.size() == 2, "v1: 31 own units -> grouped by type (%d entries)" % u31.size())
+
+
 func resources_total(s: SimScript) -> int:
 	var n := 0
 	for e in s._order:
@@ -1513,6 +1596,293 @@ func test_real_maps() -> void:
 
 
 ## Every piece of new v2 state moves state_hash (mutate, compare, restore).
+## A* searches player p made in the tick just stepped (the budget refills at the start of a tick).
+func searches(s: SimScript, p: int) -> int:
+	return SimScript.PATH_BUDGET_PER_TICK - s._budget[p]
+
+
+## Put unit id at (x, y) tiles (test shortcut).
+func place(s: SimScript, id: int, x: float, y: float) -> void:
+	var e = s.debug_ent(id)
+	e.x = int(round(x * 1000))
+	e.y = int(round(y * 1000))
+	e.ox = e.x
+	e.oy = e.y
+
+
+## True when unit u stands on a tile of building b's one-tile goal ring (footprint excluded).
+func in_ring(s: SimScript, u, b) -> bool:
+	var tx: int = u.x / 1000
+	var ty: int = u.y / 1000
+	var inside: bool = tx >= b.tx and tx < b.tx + b.w and ty >= b.ty and ty < b.ty + b.h
+	return not inside and tx >= b.tx - 1 and tx <= b.tx + b.w and ty >= b.ty - 1 and ty <= b.ty + b.h
+
+
+func test_ring_trap() -> void:
+	section("ring trap: in the goal ring but out of range, unreachable goals")
+	if not FileAccess.file_exists("res://data/maps/district_two.json"):
+		check(false, "district_two map file exists")
+		return
+	# The reported case: district_two, Suits mirror, seed 200, a depot on the natural site (26,7).
+	# The miner of node (24,4) stops at (25.5, 6.2): inside the depot's ring, 0.94 tiles from it.
+	var cfg := {"ruleset": "v2", "seed": 200, "map": "district_two", "players": [{"faction": "suits"}, {"faction": "suits"}]}
+	var s := SimScript.new(cfg)
+	var dep := s.debug_spawn(0, "depot", 26, 7)
+	var nd := node_at(s, 24, 4)
+	var w: int = ids_of(s, 0, "worker")[0]
+	var u = s.debug_ent(w)
+	place(s, w, 25.5, 6.2)
+	check(in_ring(s, u, s.debug_ent(dep)) and s._dist_to(u, s.debug_ent(dep)) > 900 and s._dist_to(u, s.debug_ent(nd)) <= 1300,
+		"(25.5, 6.2): in gather range of (24,4), in the depot ring, %d mt from the depot (> deposit range)" % s._dist_to(u, s.debug_ent(dep)))
+	u.carrying = u.carry_cap
+	check(s.submit(0, {"tool": "gather", "units": [w], "node": nd})["ok"], "the miner is sent to (24,4) carrying a full load")
+	var g0: int = s.players[0].resources_gathered
+	var first_dep := -1
+	var used := 0
+	var max_run := 0
+	var run_len := 0
+	var t0: int = s.tick
+	for i in 900:
+		s.step()
+		var k := searches(s, 0)
+		used += k
+		run_len = run_len + 1 if k > 0 else 0
+		max_run = maxi(max_run, run_len)
+		if first_dep < 0 and s.players[0].resources_gathered > g0:
+			first_dep = i + 1
+	var deps := 0
+	for ev in s.events_since(t0):
+		if ev["type"] == "deposit" and int(ev["from"]) == w and int(ev["to"]) == dep:
+			deps += 1
+	check(first_dep > 0 and first_dep <= 10, "the trapped miner deposits at the depot within 10 ticks (tick %d)" % first_dep)
+	check(deps >= 5, "and keeps cycling: %d deposits at the depot in 900 ticks" % deps)
+	check(used <= deps + 2 and max_run <= 1, "no search every tick: %d searches in 900 ticks, at most %d ticks in a row" % [used, max_run])
+	# Four workers on four corner points of the depot ring (each > 0.9 tiles away) plus an army unit
+	# ordered to move on the same tick: before the fix the workers took the whole path budget
+	# (4 searches per tick, served in id order) and the army never got a path.
+	var s2 := SimScript.new(cfg)
+	var dep2 := s2.debug_spawn(0, "depot", 26, 7)
+	var nd2 := node_at(s2, 24, 4)
+	var ws2 := ids_of(s2, 0, "worker")
+	var pts := [[25.5, 6.2], [29.9, 6.1], [25.1, 10.9], [29.9, 10.9]]
+	var far_ok := ws2.size() >= 4
+	for i in mini(4, ws2.size()):
+		place(s2, ws2[i], pts[i][0], pts[i][1])
+		var e = s2.debug_ent(ws2[i])
+		e.carrying = e.carry_cap
+		if s2._dist_to(e, s2.debug_ent(dep2)) <= 900 or not in_ring(s2, e, s2.debug_ent(dep2)):
+			far_ok = false
+	check(far_ok, "four points in the depot ring, each out of deposit range")
+	var inf := s2.debug_spawn(0, "infantry", 20.5, 14.5)
+	var iu = s2.debug_ent(inf)
+	check(inf > ws2[3], "the army unit is served after the workers (higher id)")
+	s2.submit(0, {"tool": "gather", "units": ws2.slice(0, 4), "node": nd2})
+	s2.submit(0, {"tool": "move", "units": [inf], "x": 40.5, "y": 20.5})
+	var ix: int = iu.x
+	var used2 := 0
+	for i in 3:
+		s2.step()
+		used2 += searches(s2, 0)
+	check(iu.x > ix, "the army unit moves within 3 ticks (x %d -> %d)" % [ix, iu.x])
+	for i in 60:
+		s2.step()
+		used2 += searches(s2, 0)
+	var depositors := {}
+	for ev in s2.events_since(0):
+		if ev["type"] == "deposit" and int(ev["to"]) == dep2:
+			depositors[int(ev["from"])] = true
+	check(depositors.size() == 4, "all four ring-corner workers deposit at the depot (%d)" % depositors.size())
+	check(used2 <= 12, "%d searches in 63 ticks for the 5 units (4 per tick before the fix)" % used2)
+	# gather side: a worker on a tile next to its node but out of gather range mines without a search
+	var s3 := SimScript.new(cfg)
+	var nd3 := node_at(s3, 24, 4)
+	var w3: int = ids_of(s3, 0, "worker")[0]
+	var u3 = s3.debug_ent(w3)
+	place(s3, w3, 23.05, 3.05)
+	check(s3._dist_to(u3, s3.debug_ent(nd3)) > 1300, "(23.05, 3.05) is next to node (24,4) but out of gather range")
+	s3.step()    # fog update: the node becomes visible
+	check(s3.submit(0, {"tool": "gather", "units": [w3], "node": nd3})["ok"], "gather (24,4)")
+	var mined := -1
+	var used3 := 0
+	for i in 30:
+		s3.step()
+		used3 += searches(s3, 0)
+		if u3.gphase == SimScript.G_MINING:
+			mined = i + 1
+			break
+	check(mined > 0 and used3 == 0, "it starts mining (tick %d) with %d searches" % [mined, used3])
+	# attack chase: v2 rings around a building are sized so that every ring tile centre is in range
+	var ok_slack := true
+	for r in [900, 1300, 2000, 2121, 2122, 2200, 3000, 3500, 4000, 5000, 5500, 6000, 7000, 9000, 9500]:
+		var k: int = s._ring_slack(r)
+		if k > maxi(0, r / 1000 - 1):
+			ok_slack = false
+		# the farthest tile centre of a ring grown by 1 + k around a footprint is a corner one
+		if sqrt(2.0) * (k + 0.5) * 1000.0 > r or sqrt(2.0) * (k + 1.5) * 1000.0 <= r:
+			ok_slack = false
+	check(ok_slack, "_ring_slack: the largest ring whose tile centres are all in range, never larger than v1's")
+	var a := SimScript.new({"ruleset": "v2", "seed": 3, "map": "district_two", "players": [{"faction": "suits"}, {"faction": "suits"}]})
+	var hq = a.debug_ent(first_of(a, 1, "hq"))
+	var k5: int = a._ring_slack(5000)
+	# the far corner of the ring's corner tile: inside the goal rect, out of range
+	var cx: float = hq.tx - 1 - k5 + 0.05
+	var cy: float = hq.ty - 1 - k5 + 0.05
+	var ai := a.debug_spawn(0, "infantry", cx, cy)
+	place(a, ai, cx, cy)
+	var au = a.debug_ent(ai)
+	check(a._dist_to(au, hq) > au.rng, "infantry at the ring corner (%.2f, %.2f) is %d mt from the HQ (range %d)" % [cx, cy, a._dist_to(au, hq), au.rng])
+	check(a.submit(0, {"tool": "attack", "units": [ai], "target": hq.id})["ok"], "attack the HQ")
+	var used4 := 0
+	var ta: int = a.tick
+	for i in 40:
+		a.step()
+		used4 += searches(a, 0)
+	check(shots_from(a, ai, ta) > 0 and used4 == 0, "it steps into range and fires (%d shots, %d searches)" % [shots_from(a, ai, ta), used4])
+	# an unreachable goal: one search per NOPATH_WAIT ticks, not one per tick. A walled box holds an
+	# enemy worker 6 tiles from the nearest reachable tile (infantry range 5).
+	var walls := [[3, 29, 14, 29], [3, 40, 14, 40], [3, 30, 3, 39], [14, 30, 14, 39]]
+	var b := v2(open_map(64, 64, walls), 1, "suits", "suits")
+	b.debug_spawn(0, "worker", 6.5, 34.5)    # inside the box too: gives vision of the prey
+	var prey := b.debug_spawn(1, "worker", 8.5, 34.5)
+	var hunter := b.debug_spawn(0, "infantry", 8.5, 20.5)
+	var hu = b.debug_ent(hunter)
+	b.step()
+	check(b.submit(0, {"tool": "attack", "units": [hunter], "target": prey})["ok"], "attack a worker inside a walled box")
+	var settled := -1
+	for i in 200:
+		b.step()
+		if hu.nopath_until > b.tick:
+			settled = i
+			break
+	var used5 := 0
+	var maxrun5 := 0
+	var run5 := 0
+	var hx: int = hu.x
+	var hy: int = hu.y
+	for i in 200:
+		b.step()
+		var k := searches(b, 0)
+		used5 += k
+		run5 = run5 + 1 if k > 0 else 0
+		maxrun5 = maxi(maxrun5, run5)
+	check(settled >= 0 and b._dist_to(hu, b.debug_ent(prey)) > hu.rng, "the hunter reaches the closest tile (tick %d) and stays out of range" % settled)
+	check(used5 <= 200 / SimScript.NOPATH_WAIT + 1 and maxrun5 <= 1, "then searches %d times in 200 ticks (once per %d ticks)" % [used5, SimScript.NOPATH_WAIT])
+	check(absi(hu.x - hx) + absi(hu.y - hy) <= 1000, "and stays put instead of walking into the wall")
+	check(b.submit(0, {"tool": "move", "units": [hunter], "x": 30.5, "y": 20.5})["ok"], "a new order")
+	var hx2: int = hu.x
+	b.step()
+	b.step()
+	check(hu.x > hx2, "a new order searches at once (no leftover wait)")
+
+
+## The own building entry of id in player p's observation ({} if absent).
+func own_bld(s: SimScript, p: int, id: int) -> Dictionary:
+	var o := s.observe(p)
+	for b in o["own"]["buildings"]:
+		if int(b["id"]) == id:
+			return b
+	return {}
+
+
+## Scenario for test_site_resume: a barracks site loses its builder, a second worker resumes it.
+## Returns [sim, site id, worker ids].
+func resume_scenario() -> Array:
+	var s := v2(open_map(48, 48, [], [[30, 7, 3000]]))
+	s.debug_set_brass(0, 1000)
+	var ws := ids_of(s, 0, "worker")
+	s.submit(0, {"tool": "build", "unit": ws[0], "building": "barracks", "x": 12, "y": 4})
+	var site := -1
+	for i in 600:
+		s.step()
+		site = first_of(s, 0, "barracks")
+		if site != -1 and s.debug_ent(site).bprog > 30:
+			break
+	return [s, site, ws]
+
+
+func test_site_resume() -> void:
+	section("construction site resume")
+	var sc := resume_scenario()
+	var s: SimScript = sc[0]
+	var site: int = sc[1]
+	var ws: Array = sc[2]
+	var b = s.debug_ent(site)
+	check(site != -1 and b.bprog > 30 and not b.done, "a barracks site is under construction (%d/%d)" % [b.bprog if b else -1, b.btotal if b else -1])
+	check(own_bld(s, 0, site).get("builder", -2) == ws[0], "observe: builder is the worker building it")
+	kill(s, ws[0])
+	var prog: int = b.bprog
+	run(s, 50)
+	check(b.bprog == prog and not b.done, "without a builder the site stops at %d" % prog)
+	check(own_bld(s, 0, site).has("builder") and own_bld(s, 0, site)["builder"] == null, "observe: builder null on an unattended site")
+	# rejections: another type on the site's top-left
+	var r := s.submit(0, {"tool": "build", "unit": ws[1], "building": "depot", "x": 12, "y": 4})
+	check(err(r) == "bad_placement" and String(r.get("detail", "")).contains("build barracks there to resume it"), "a different type is rejected and the detail says how to resume (%s)" % [r])
+	r = s.submit(0, {"tool": "build", "unit": ws[1], "building": "barracks", "x": 13, "y": 4})
+	check(err(r) == "bad_placement", "the same type one tile off is not a resume (%s)" % err(r))
+	# resume: free, even with no brass
+	s.debug_set_brass(0, 0)
+	r = s.submit(0, {"tool": "build", "unit": ws[1], "building": "barracks", "x": 12, "y": 4})
+	check(r["ok"], "resume with 0 brass accepted (%s)" % [r])
+	r = s.submit(0, {"tool": "build", "unit": ws[2], "building": "barracks", "x": 12, "y": 4})
+	check(err(r) == "bad_placement" and String(r.get("detail", "")).contains("one builder per site"), "a second resume of the same site in the same tick is rejected (%s)" % [r])
+	var t0: int = s.tick
+	s.step()
+	var u1 = s.debug_ent(ws[1])
+	check(u1.order == SimScript.O_BUILD and u1.site == site, "the worker takes the site over")
+	var ev_ok := false
+	for ev in s.events_since(t0):
+		if ev["type"] == "build_start" and int(ev["from"]) == ws[1] and int(ev["to"]) == site and ev.get("resume", false):
+			ev_ok = true
+	check(ev_ok, "build_start event with resume: true")
+	check(s.players[0].brass == 0 and ids_of(s, 0, "barracks").size() == 1, "no cost and no new building (brass %d)" % s.players[0].brass)
+	check(own_bld(s, 0, site).get("builder", -2) == ws[1], "observe: the new builder")
+	r = s.submit(0, {"tool": "build", "unit": ws[2], "building": "barracks", "x": 12, "y": 4})
+	check(err(r) == "bad_placement" and String(r.get("detail", "")).contains("worker %d" % ws[1]), "a resume while another worker builds is rejected (%s)" % [r])
+	check(s.submit(0, {"tool": "build", "unit": ws[1], "building": "barracks", "x": 12, "y": 4})["ok"], "the builder itself may repeat the order")
+	var done_t := -1
+	for i in 1500:
+		s.step()
+		if b.done:
+			done_t = i
+			break
+	check(b.done and b.bprog == b.btotal and b.hp == b.max_hp, "the resumed site finishes (after %d ticks, hp %d/%d)" % [done_t, b.hp, b.max_hp])
+	check(s.players[0].brass == 0 and s.stats()[0]["buildings_built"] == 1, "still free; one building built")
+	s.debug_set_brass(0, 1000)    # the rejections below are placement ones, not cant_afford
+	r = s.submit(0, {"tool": "build", "unit": ws[2], "building": "barracks", "x": 12, "y": 4})
+	check(err(r) == "bad_placement" and String(r.get("detail", "")).contains("already stands"), "a finished building is not resumable (%s)" % [r])
+	# an enemy site is not resumable
+	var es := s._spawn_building(1, "barracks", 20, 4, false)
+	var spy := s.debug_spawn(1, "worker", 21.5, 8.5)
+	s.debug_set_brass(1, 1000)
+	place(s, ws[2], 18.5, 8.5)    # player 0 sees the enemy site (fog updates every 10 ticks)
+	run(s, 10)
+	r = s.submit(0, {"tool": "build", "unit": ws[2], "building": "barracks", "x": 20, "y": 4})
+	check(err(r) == "bad_placement" and String(r.get("detail", "")).contains("an enemy barracks"), "player 0 cannot resume player 1's site (%s)" % [r])
+	s.step()
+	check(es.owner == 1 and s.players[0].brass == 1000 and s.debug_ent(ws[2]).order != SimScript.O_BUILD, "the enemy site stays theirs, nothing paid")
+	check(s.submit(1, {"tool": "build", "unit": spy, "building": "barracks", "x": 20, "y": 4})["ok"], "its owner can resume it")
+	# v1 has no resume
+	var v1 := SimScript.new({"seed": 1, "map": open_map(48, 48, [], [[30, 7, 3000]])})
+	v1.debug_set_brass(0, 1000)
+	var vw := ids_of(v1, 0, "worker")
+	v1.submit(0, {"tool": "build", "unit": vw[0], "building": "barracks", "x": 12, "y": 4})
+	run(v1, 120)
+	var vsite := first_of(v1, 0, "barracks")
+	kill(v1, vw[0])
+	var vb: int = v1.players[0].brass
+	check(vsite != -1 and err(v1.submit(0, {"tool": "build", "unit": vw[1], "building": "barracks", "x": 12, "y": 4})) == "bad_placement" and v1.players[0].brass == vb, "v1: no resume (bad_placement)")
+	# deterministic
+	var h: Array = []
+	for k in 2:
+		var sk: Array = resume_scenario()
+		var sx: SimScript = sk[0]
+		kill(sx, sk[2][0])
+		sx.submit(0, {"tool": "build", "unit": sk[2][1], "building": "barracks", "x": 12, "y": 4})
+		run(sx, 400)
+		h.append([sx.state_hash(), sx.debug_ent(sk[1]).bprog])
+	check(h[0] == h[1], "resume is deterministic (%s)" % [h])
+
+
 func test_hash_coverage() -> void:
 	section("state_hash covers every v2 state field")
 	var s := v2(open_map(48, 48, [], [[14, 7, 1000]], [[12, 30]]))
@@ -1548,6 +1918,7 @@ func test_hash_coverage() -> void:
 		["unit dmg", func(): u.dmg += 1, func(): u.dmg -= 1],
 		["unit speed", func(): u.speed += 1, func(): u.speed -= 1],
 		["unit max_hp", func(): u.max_hp += 1, func(): u.max_hp -= 1],
+		["unit nopath_until", func(): u.nopath_until = 77, func(): u.nopath_until = 0],
 		["node slots", func(): r.miners.append(w), func(): r.miners.clear()],
 	]
 	for cs in cases:

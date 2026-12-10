@@ -73,7 +73,7 @@ func run(t) -> bool:
 	t.check(um.begins_with("You play the HACKERS. Tick limit 72000."), "v2 user message names the side")
 	for want in ["Map district_two, 72x72 tiles.", "Brass 385. Pop 46/45 (max 60).",
 			"Tech: doctrine overclock; done weapons; researching overclock at lab 61 (420 ticks left).",
-			"lab 61 at (7,17) researching overclock", "depot 73 at (20,6) (under construction 40%)", "turret 70 at (27,18) hp 310/400",
+			"lab 61 at (7,17) researching overclock", "depot 73 at (20,6) (under construction 40%, top-left 19,5, no builder)", "turret 70 at (27,18) hp 310/400",
 			"Your bases (drop-offs): hq 1 at (10,10): 5 nodes, 3650 brass left, 5 mining, 4 waiting",
 			"4 waiting at busy nodes: 110,111,112,113", "Your antiarmor: 4", "Your siege: 1", "jam ready: 134,135,136",
 			"hijack ready: 122,123,124,125,126", "1 drone [ids 310]", "lab 210 at (57,54) doctrine drone_wing",
@@ -83,6 +83,13 @@ func run(t) -> bool:
 			"Your workers: 22 [ids 100,"]:
 		t.check(um.contains(want), "v2 state shows: " + want)
 	t.check(not um.contains("ADVISOR"), "v2 user message has no advisor block")
+	var built: Dictionary = obs.duplicate(true)
+	for b in built.own.buildings:
+		if int(b.id) == 73:
+			b["builder"] = 104
+	t.check(Prompt.state_text(built).contains("depot 73 at (20,6) (under construction 40%, top-left 19,5, builder 104)"), "an attended site names its builder")
+	t.check(rs.contains("Build the same type at its x,y with another worker to resume it at no cost; one worker builds a site at a time."),
+		"v2 rules prompt states how to resume a site")
 	t.check(um.length() / 4 < STATE_BUDGET, "v2 mid-game user message under %d tokens (%d)" % [STATE_BUDGET, um.length() / 4])
 	var seen_lab: Dictionary = obs.duplicate(true)
 	seen_lab.visible_enemies.append({"id": 210, "type": "lab", "x": 57.5, "y": 54.5, "hp": 600, "max_hp": 600, "owner": 1,

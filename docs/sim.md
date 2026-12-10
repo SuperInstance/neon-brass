@@ -141,7 +141,7 @@ The error codes are exactly the ones in spec §5. Notes on when each applies:
 - `map` adds `your_start` and `enemy_start` (HQ centres; start positions are public in 1v1).
 - `available.build_spots["3x3"]`: up to 3 valid top-left tiles near the HQ with a 1-tile walkway, ready to pass to `build`.
 - `events`: human-readable lines from the last 10 s (at most 12), such as finished units and buildings, losses, kills, attack alerts, hijacks and commands rejected at apply.
-- When a player has more than 30 units, `own.units` collapses to one entry per type: `{type,count,ids,center,hp_pct,states}`.
+- When a player has more than 30 units, `own.units` collapses to one entry per type: `{type,count,ids,center,hp_pct,states}`. v2 raises the threshold to `pop_max` (see "Ruleset v2", Observation and view).
 - `last_decision` holds whatever the runner last passed to `sim.set_last_decision(p, {...})`.
 
 `view(p)` entities have every key in spec §2, plus:
@@ -223,7 +223,9 @@ python3 harness/v1_lock.py check --parallel 3 --replays <v1 replays dir> --n 40
 - every weapon against every armour class (direct and splash), siege `min_range`, drones;
 - research (cost, reservation, cancel, effects, `hp_pct`), doctrines, `requires_tech`, jam, sweep, sensors;
 - masts and mast victory, `win_reason` and the check order;
-- the v2 observation and the unchanged v1 shape;
+- the ring trap (the district_two natural case, four trapped workers next to an army order, the gather side, attack rings) and unreachable goals;
+- construction site resume (free, one builder, rejections, v1 unchanged, determinism);
+- the v2 observation and the unchanged v1 shape, per-unit `own.units` up to `pop_max` (v1 still groups above 30);
 - `state_hash` coverage of every v2 field, determinism and replay, a deep copy through `runner/state_clone.gd`, and a perf bench.
 
 Besides the v1 lock, the v1 outputs were compared byte for byte against the pre-v2 sim (`cb1f526`) over four ScriptedBot matches (hard vs normal, both seats, seeds 11 and 23). The comparison covered `observe(0/1)` every 20 ticks, every `submit()` result, and `view(0/1/-1)`, `stats()`, events and `state_hash` every 50 ticks. All were identical.
@@ -250,6 +252,21 @@ Besides the v1 lock, the v1 outputs were compared byte for byte against the pre-
 - **Population.** `pop_cap = min(pop_max, sum(pop_provided of finished own buildings))`.
 - **Turret anchor.** `placement_error` also applies `anchor_radius`, measured from the footprint centre to the centre of a finished own `hq` or `depot`, inclusive. The `bad_placement` detail names the rule.
 - **Jam.** A jammed building (`tick < jammed_until`) skips its turret logic, so it neither fires nor counts down its cooldown.
+- **Site resume.** A site whose builder dies, is hijacked or gets another order stays at its progress. `build` of the **same type at the same top-left tile** as an own unfinished building sends that worker to finish it:
+  - free: no cost, and no requirement, limit or placement check (the site passed them when placed);
+  - one builder per site: rejected (`bad_placement`, the detail names the builder) while another own worker has the build order on it, or while another resume of it is queued; the builder itself may repeat the order;
+  - a different type there, a finished building or an enemy site is not a resume: the command goes down the normal path and fails `bad_placement`, with a detail that says so ("your unfinished depot 12 is at (x,y): build depot there to resume it", "already stands", "an enemy barracks stands at (x,y)" when visible);
+  - it emits `build_start` with `resume: true` and a note; `_pending` reserves nothing for it;
+  - `observe()` gives each own unfinished building `builder`: the worker building it, or `null`.
+
+### Movement (v2): the ring trap and unreachable goals
+
+Gather, deposit and build walk to the one-tile ring around the node or building (goal rect `tx-1 .. tx+w`) and act within `gather_range` / `deposit_range` / `build_range`; an attacker walks to a wider ring around a building. A unit can stop on a ring tile and still be out of range: a miner mines from the first point within 1.3 tiles of its node, and that point can lie in a drop-off's ring more than 0.9 tiles from it (district_two natural (26,7), node (24,4): the miner stops at (25.5, 6.2), 0.94 tiles away). In v1 `pf.find` then returns an empty path (the start is already in the goal rect), the unit "arrives", fails the range check and asks for the same path next tick, forever: it never moves and spends one of its player's 4 searches per tick, so a few such units starve the army of paths. v1 keeps this behaviour (the v1 lock); v2 fixes it:
+
+- **Already in the goal ring.** When a unit needs a path to a rect goal and its tile is inside the rect, it walks to the centre of that tile. No A*, no path budget. Every v2 rect goal is sized so that each of its tile centres is in range:
+  - one-tile rings (gather, deposit, build): a ring tile centre is at most 0.71 tiles from the footprint;
+  - attack and jam rings around a building: the slack is `_ring_slack(range)`, the largest `k` with `(k + 0.5) * sqrt(2) <= range` in tiles. v1 uses `range - 1`, whose corner tiles can be out of range: for infantry (range 5) a corner tile centre is 6.4 tiles away, and an attacker that arrives there stands still.
+- **No step found.** When an A* search from outside the goal finds no step (the goal is unreachable and the unit already stands on the closest tile), the unit has arrived as far as it can, and it does not search again for `NOPATH_WAIT` = 20 ticks (`Ent.nopath_until`; a new order clears it). v1 walks straight at a point goal instead, clips the wall and searches again every tick.
 
 ### Counters (§4)
 
@@ -306,6 +323,16 @@ Besides the v1 lock, the v1 outputs were compared byte for byte against the pre-
 ### Observation and view (§7)
 
 - **Key order.** v2 `observe()` keys: `tick, clock, ruleset, you, faction, map, resources (+pop_max), last_decision, own, bases, tech, visible_enemies, visible_resources, known_enemy_buildings, masts, mast_hold, summary (+waiting_workers), available (+research, +expansions), events`.
+- **`own.units` per unit up to `pop_max`.** v1 groups own units by type above 30. v2 keeps one entry per unit (id, position, hp, state, orders, `carrying`, ability clock, ...) up to `max(30, rules.pop_max)` own units, 60 with the shipped data, so a bot or LLM keeps every unit's state in a late game. Every v2 unit costs at least 1 pop and `pop_cap <= pop_max`, so a legal army never reaches the grouped form. Only debug spawns or a data change can, and then the v1 groups `{type,count,ids,center,hp_pct,states}` are used. The threshold is `sim.obs_group_over`, set from the merged rules (a per-match `pop_max` override moves it). Sizes, measured on a district_two late game (p1 Hackers, tick 5700, 45 own units) and on the same observation padded to 60 units:
+
+  | own units | raw `observe()` JSON | `compact_obs` JSON (full prompt) | rules-only user message (text state) |
+  |---|---|---|---|
+  | 45, grouped (before) | 5,041 chars | 1,165 tokens | 690 tokens |
+  | 45, per unit | 10,453 chars | 2,287 tokens | 702 tokens |
+  | 60, grouped (before) | 5,102 chars | 1,181 tokens | 695 tokens |
+  | 60, per unit | 12,523 chars | 2,699 tokens | 707 tokens |
+
+  Tokens are chars/4 (`game/ai/dev/prompt_size.gd --obs=...`). The v2 LLM prompt is the rules-only one, whose state text lists ids by type, so per-unit entries add about 12 tokens to it. Its system prompt is 2,335 tokens (native tools).
 - **`bases[]`.** `miners` counts own workers gathering from those nodes, whether walking, mining or waiting. `waiting` is the waiting subset.
 - **`available` lists.** None of them account for commands still queued.
   - `train` lists only units trainable now.
@@ -354,7 +381,7 @@ Each event also writes a note to `observe().events`:
 
 | scope | fields |
 |---|---|
-| unit | `wait_t, waiting, dpath, gnode, slowed_until, max_hp, dmg, speed` |
+| unit | `wait_t, waiting, dpath, gnode, slowed_until, max_hp, dmg, speed, nopath_until` |
 | building | research tech and progress, doctrine, `jammed_until`, `ab_ready`, sensor detection bits, `max_hp` |
 | node | its slot holders |
 | player | `tech_mask`, `mast_income`, `mast_hold`, active reveals |

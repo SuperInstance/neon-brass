@@ -60,6 +60,7 @@ const EXPANSION_TAKEN_MT := 6000   # observe().available.expansions: a drop-off 
 
 const DATA_DIR := "res://data/"
 const PATH_BUDGET_PER_TICK := 4    # A* searches per player per tick (per player, so id order gives no side an edge)
+const NOPATH_WAIT := 20            # v2: ticks a unit waits before searching again after A* found no step
 
 
 class Ent:
@@ -173,6 +174,7 @@ class Ent:
 	var sweep_t := 0
 	var stealth := 0           # sensor: enemies see it only from within this centre distance
 	var det := 0               # sensor: bit p set = currently detected by player p (fog cadence)
+	var nopath_until := 0      # unit: no new A* search before this tick (the last one found no step)
 
 
 class Mast:
@@ -288,6 +290,7 @@ var _mast_ids := {}               # mast id -> Mast
 var sites: Array = []             # map sites [{x, y, kind}]
 var _win_reason := ""
 var _omni_p := -1                 # observe_full: the player whose observation ignores fog
+var obs_group_over := 30          # observe(): above this many own units, own.units become per-type groups (v2: pop_max)
 
 static var _json_cache := {}
 
@@ -529,6 +532,7 @@ func _hash_ent_v2(hsh: int, e: Ent) -> int:
 		hsh = _mix(hsh, e.max_hp)
 		hsh = _mix(hsh, e.dmg)
 		hsh = _mix(hsh, e.speed)
+		hsh = _mix(hsh, e.nopath_until)
 	elif e.kind == K_BUILDING:
 		hsh = _mix(hsh, tech_ids.find(e.rtech) + 1)
 		hsh = _mix(hsh, e.rprog)
@@ -713,6 +717,8 @@ func _init_v2_data(cfg: Dictionary) -> void:
 			var row: Dictionary = dt[wk]
 			dmg_table[String(wk)] = [int(row.get("light", 100)), int(row.get("armoured", 100)), int(row.get("structure", 100))]
 	node_miners = int(rules.get("node_miners", 0))
+	# per-unit own.units up to the population ceiling: every unit a player can have fits (#50)
+	obs_group_over = maxi(30, int(rules.get("pop_max", 60)))
 
 
 ## v2 map: no `map` -> rules.default_map; "pool" -> rules.map_pool[seed % len(pool)].
@@ -1695,6 +1701,7 @@ func _pending(p: int) -> Dictionary:
 	var rbusy := {}       # v2: buildings with a pending research command
 	var doctrine := ""    # v2: doctrine with a pending research command
 	var sweeps := {}      # v2: buildings with a pending sweep
+	var resumes := {}     # v2: site id -> worker of a pending resume (free, no footprint)
 	for it in _queue:
 		if it[2] != p:
 			continue
@@ -1704,6 +1711,10 @@ func _pending(p: int) -> Dictionary:
 			cost += int(st["cost"]) * int(c["count"])
 			pop += int(st["pop"]) * int(c["count"])
 			q[c["building"]] = int(q.get(c["building"], 0)) + int(c["count"])
+		elif v2 and c["tool"] == "build" and _resumable(p, c) != null:
+			var rb := _resumable(p, c)
+			if not resumes.has(rb.id):
+				resumes[rb.id] = int(c["unit"])
 		elif c["tool"] == "build":
 			cost += int(bdata[c["building"]][fac]["cost"])
 			rects.append([c["x"], c["y"], int(bdata[c["building"]]["w"]), int(bdata[c["building"]]["h"])])
@@ -1721,7 +1732,7 @@ func _pending(p: int) -> Dictionary:
 				cost += cb.ab_cost
 			sweeps[c["unit"]] = true
 	return {"cost": cost, "pop": pop, "q": q, "rects": rects, "bcount": bcount, "techs": techs, "rbusy": rbusy,
-		"doctrine": doctrine, "sweeps": sweeps}
+		"doctrine": doctrine, "sweeps": sweeps, "resumes": resumes}
 
 
 # ---------------------------------------------------------------- v2 commands
@@ -1765,6 +1776,9 @@ func _check_build_v2(p: int, c: Dictionary, ex: bool) -> Dictionary:
 	var bd: Dictionary = bdata[bt]
 	if not bd.has(pl.faction):
 		return _err("bad_args", "%s cannot build a %s (%s only)" % [pl.faction, bt, _factions_of(bd)])
+	var site := _resumable(p, c)
+	if site != null:
+		return _resume_site(p, u, site, ex)
 	var req := String(bd.get("requires", ""))
 	if req != "" and not _has_done(p, req):
 		return _err("requires_building", "%s requires a finished %s: build a %s first" % [bt, req, req])
@@ -1801,12 +1815,62 @@ func _check_build_v2(p: int, c: Dictionary, ex: bool) -> Dictionary:
 	return r
 
 
+## v2 site resume: the own unfinished building of command c's type whose top-left is c's x,y, or null.
+func _resumable(p: int, c: Dictionary) -> Ent:
+	var b := _building_at(int(c["x"]), int(c["y"]))
+	if b != null and b.owner == p and not b.done and b.type == String(c["building"]):
+		return b
+	return null
+
+
+## The alive building whose top-left tile is (tx, ty), or null.
+func _building_at(tx: int, ty: int) -> Ent:
+	for e: Ent in _order:
+		if e.alive and e.kind == K_BUILDING and e.tx == tx and e.ty == ty:
+			return e
+	return null
+
+
+## Id of the own worker building site b (order build on b), or -1. One builder per site.
+func _site_builder(b: Ent) -> int:
+	for e: Ent in _order:
+		if e.alive and e.kind == K_UNIT and e.owner == b.owner and e.order == O_BUILD and e.site == b.id:
+			return e.id
+	return -1
+
+
+## v2: `build` of the same type at the same top-left as an own unfinished site sends the worker to
+## finish it. No cost, no placement, requirement or limit check (the site already passed them when
+## placed). One builder per site: rejected while another worker builds it or is ordered to.
+func _resume_site(p: int, u: Ent, b: Ent, ex: bool) -> Dictionary:
+	var bu := _site_builder(b)
+	if bu == -1 and not ex:
+		bu = int(_pending(p)["resumes"].get(b.id, -1))
+	if bu != -1 and bu != u.id:
+		return _err("bad_placement", "your %s site %d at (%d,%d) already has a builder (worker %d); one builder per site" % [b.type, b.id, b.tx, b.ty, bu])
+	if ex:
+		_clear_orders(u)
+		u.order = O_BUILD
+		u.site = b.id
+		_set_dest(u, b.x, b.y, b.tx - 1, b.ty - 1, b.tx + b.w, b.ty + b.h)
+		_event("build_start", b.x, b.y, {"to": b.id, "from": u.id, "unit_type": b.type, "owner": p, "resume": true})
+		_note(p, "worker %d resumes %s %d (%d%% built)" % [u.id, b.type, b.id, b.bprog * 100 / b.btotal])
+	return {"ok": true}
+
+
 func _placement_detail(p: int, bt: String, tx: int, ty: int, overlap: bool) -> String:
 	var bd: Dictionary = bdata[bt]
 	var bw := int(bd["w"])
 	var bh := int(bd["h"])
 	if overlap:
 		return "footprint %dx%d at (%d,%d) overlaps another build you already queued" % [bw, bh, tx, ty]
+	var occ := _building_at(tx, ty)
+	if occ != null and occ.owner == p:
+		if occ.done:
+			return "your %s %d already stands at (%d,%d) (finished)" % [occ.type, occ.id, tx, ty]
+		return "your unfinished %s %d is at (%d,%d): build %s there to resume it" % [occ.type, occ.id, tx, ty, occ.type]
+	if occ != null and _vis(p, occ):
+		return "an enemy %s stands at (%d,%d)" % [occ.type, tx, ty]
 	var foot_ok := tx >= 0 and ty >= 0 and tx + bw <= W and ty + bh <= H
 	if foot_ok:
 		var ex: PackedByteArray = players[p].explored
@@ -2120,6 +2184,7 @@ func _clear_orders(u: Ent) -> void:
 	u.chase_tile = -1
 	u.waiting = false    # v2 saturation state (never set in v1)
 	u.wait_t = 0
+	u.nopath_until = 0   # v2: a new order may search at once (never set in v1)
 
 
 func _set_idle(u: Ent) -> void:
@@ -2286,6 +2351,14 @@ func _compute_path(u: Ent) -> void:
 	var tiles := pf.find(block, st % W, st / W, u.rx0, u.ry0, u.rx1, u.ry1, 5000, u.owner == 1)
 	var wp := PackedInt32Array()
 	var n := tiles.size()
+	var no_step := false
+	if v2 and n == 0 and not _start_in_goal(u):
+		# v2: the search found no step (the goal is unreachable and this tile is the closest to it).
+		# The unit has arrived as far as it can; searching again next tick would find the same
+		# nothing, so the next search waits NOPATH_WAIT ticks (_advance). v1 walks straight at a
+		# point goal instead, clips the wall and searches again every tick.
+		u.nopath_until = tick + NOPATH_WAIT
+		no_step = true
 	var pdx := 0
 	var pdy := 0
 	var prev := st
@@ -2308,11 +2381,29 @@ func _compute_path(u: Ent) -> void:
 		else:
 			wp.append((last % W) * MT + MT / 2)
 			wp.append((last / W) * MT + MT / 2)
-	elif point_goal:
+	elif point_goal and not no_step:
 		wp.append(u.gx)
 		wp.append(u.gy)
 	u.path = wp
 	u.path_i = 0
+
+
+## True when the unit's tile lies inside its goal rect (pf.find would return an empty path).
+func _start_in_goal(u: Ent) -> bool:
+	var st := _tile_of_p(u.x, u.y, u.owner)
+	var sx := st % W
+	var sy := st / W
+	return sx >= u.rx0 and sx <= u.rx1 and sy >= u.ry0 and sy <= u.ry1
+
+
+## v2 chase rings: tiles of slack k around a footprint (goal rect = footprint grown by 1 + k) such
+## that the centre of every rect tile is within edge distance r: the largest k with
+## (k + 0.5) * sqrt(2) * MT <= r. (v1 uses r / MT - 1, whose corner tiles can be out of range.)
+func _ring_slack(r: int) -> int:
+	var k := 0
+	while (2 * k + 3) * (2 * k + 3) * MT * MT <= 2 * r * r:
+		k += 1
+	return k
 
 
 ## Follow the current path. Returns true when the destination has been reached (or no path).
@@ -2320,11 +2411,26 @@ func _advance(u: Ent) -> bool:
 	if u.flying:
 		return _advance_fly(u)
 	if u.need_path:
-		if _budget[u.owner] <= 0:
-			u.state = S_MOVING
-			return false
-		_budget[u.owner] -= 1
-		_compute_path(u)
+		if v2 and (u.rx0 != u.rx1 or u.ry0 != u.ry1) and _start_in_goal(u):
+			# v2 ring trap: already on a tile of the goal ring but out of range (callers only advance
+			# while out of range). A* would return an empty path and the caller would ask again every
+			# tick, forever. Walk to the centre of this tile instead: every rect goal is sized so that
+			# each of its tile centres is in range (one-tile rings: <= 0.71 tiles; chase rings:
+			# _ring_slack). No search, no path budget. (Point goals keep _compute_path: it walks to
+			# the exact point.)
+			var st := _tile_of_p(u.x, u.y, u.owner)
+			u.need_path = false
+			u.path = PackedInt32Array([(st % W) * MT + MT / 2, (st / W) * MT + MT / 2])
+			u.path_i = 0
+		if u.need_path:
+			if v2 and u.nopath_until > tick:
+				u.state = S_MOVING
+				return false
+			if _budget[u.owner] <= 0:
+				u.state = S_MOVING
+				return false
+			_budget[u.owner] -= 1
+			_compute_path(u)
 	if u.path_i >= u.path.size():
 		return true
 	u.state = S_MOVING
@@ -2510,7 +2616,7 @@ func _engage(u: Ent, t: Ent) -> void:
 		if t.kind == K_UNIT:
 			_set_dest(u, t.ox, t.oy, tt % W, tt / W, tt % W, tt / W)
 		else:
-			var rt := maxi(0, u.rng / MT - 1)
+			var rt := _ring_slack(u.rng) if v2 else maxi(0, u.rng / MT - 1)
 			_set_dest(u, t.x, t.y, t.tx - 1 - rt, t.ty - 1 - rt, t.tx + t.w + rt, t.ty + t.h + rt)
 	_advance(u)
 	u.state = S_MOVING
@@ -3176,7 +3282,7 @@ func _ability_jam(u: Ent) -> void:
 		return
 	if (u.path_i >= u.path.size() and not u.need_path) or u.chase_tile == -1:
 		u.chase_tile = t.ty * W + t.tx
-		var rt := maxi(0, u.ab_range / MT - 1)
+		var rt := _ring_slack(u.ab_range)
 		_set_dest(u, t.x, t.y, t.tx - 1 - rt, t.ty - 1 - rt, t.tx + t.w + rt, t.ty + t.h + rt)
 	_advance(u)
 
@@ -3644,6 +3750,10 @@ func _bld_obs(b: Ent) -> Dictionary:
 	if b.rally_set:
 		d["rally"] = {"x": _f1(b.rally_x), "y": _f1(b.rally_y)}
 	if v2:
+		if not b.done:
+			# the worker building it, or null: an unattended site can be resumed with build
+			var bu := _site_builder(b)
+			d["builder"] = bu if bu != -1 else null
 		if b.rtech != "":
 			d["researching"] = {"tech": b.rtech, "left_ticks": b.rtotal - b.rprog}
 		if b.doctrine != "":
@@ -3754,7 +3864,7 @@ func _observe(p: int) -> Dictionary:
 			enemies.append(d)
 			if hq_ent != null and e.kind == K_UNIT and e.dmg > 0 and _dist_to(e, hq_ent) <= 12 * MT:
 				threats += 1
-	if unit_ents.size() > 30:
+	if unit_ents.size() > obs_group_over:
 		var groups := {}
 		for e: Ent in unit_ents:
 			if not groups.has(e.type):

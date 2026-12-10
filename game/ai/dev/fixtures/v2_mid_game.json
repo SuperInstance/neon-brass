@@ -153,11 +153,13 @@
     "type": "depot",
     "x": 20.5,
     "y": 6.5,
+    "tile": [19, 5],
     "hp": 120,
     "max_hp": 450,
     "done": false,
     "progress": 40,
-    "queue": []
+    "queue": [],
+    "builder": null
    },
    {
     "id": 75,

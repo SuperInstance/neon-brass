@@ -168,7 +168,9 @@ All numbers live in `game/data/v2/*.json`. The tables in this file describe what
 
 - `ruleset`, `resources.pop_max`.
 - `own.units[]`: `waiting: true` for queued miners; `flying: true` for drones.
+- `own.units[]` stays one entry per unit (id, x, y, hp, state, ...) up to `pop_max` (60) own units; v1 groups by type above 30. Every unit costs at least 1 pop, so a legal army never reaches the grouped form `{type,count,ids,center,hp_pct,states}` (only debug spawns above `pop_max` do).
 - `own.buildings[]`:
+  - `builder`: on an unfinished building, the id of the own worker building it, or `null` (resume it with `build`, §8);
   - `researching: {tech, left_ticks}`;
   - `jammed: true`;
   - `ability` and `ability_ready_in` for the HQ sweep.
@@ -184,11 +186,12 @@ All numbers live in `game/data/v2/*.json`. The tables in this file describe what
   - `research: {"<building id>": [techs startable now]}`;
   - `expansions: [{x, y, kind, nodes, brass_left, taken:"you"|"enemy"|null}]`, listing explored map `sites`. `taken` means a known drop-off of that side is within 6 tiles; `x, y` is a valid depot top-left when free.
 - `summary.waiting_workers`.
-- Size budget: a typical v2 mid-game observation stays under about 3k tokens.
+- Size budget: a typical v2 mid-game observation stays under about 3k tokens. With 60 own units, per unit, the raw observation is about 12.5k chars and `compact_obs` about 2.7k tokens. The rules-only text state stays about 700 tokens (docs/sim.md, Ruleset v2, Observation and view).
 
 ## 8. Tools (v2 schema: `game/ai/tools_v2.json`; v1 `tools.json` unchanged)
 
 - `build.building`: `barracks | factory | depot | turret | lab | sensor`.
+- `build` resumes a site (#50): the same type at the same top-left tile as an own unfinished building sends the worker to finish it, at no cost and without the requirement, limit and placement checks. One builder per site: while another own worker builds it (or is queued to resume it) the result is `bad_placement`. A different type there, a finished building or an enemy site is not a resume (normal path, `bad_placement`).
 - `train.unit`: `worker | infantry | antiarmor | tank | siege | drone`.
 - `research`: `{building:int, tech: weapons|armor|logistics|mobility|swarm|overclock|fortress|drone_wing}`.
 - `use_ability.ability`: `hijack | jam | sweep`. `unit` is a unit or building id; `target` (entity) for hijack and jam; `x, y` for sweep.

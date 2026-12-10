@@ -354,7 +354,14 @@ static func state_text_v2(obs: Dictionary) -> String:
 	for b in own.get("buildings", []):
 		var s := "%s %d at %s" % [String(b.get("type", "?")), int(b.id), _pos(b)]
 		if not b.get("done", true):
-			s += " (under construction%s)" % ((" %d%%" % int(b.progress)) if b.has("progress") else "")
+			# top-left and builder: a site without a builder is resumed with build <type> at that x,y
+			var cs := "under construction" + ((" %d%%" % int(b.progress)) if b.has("progress") else "")
+			var tl: Variant = b.get("tile")
+			if typeof(tl) == TYPE_ARRAY and tl.size() == 2:
+				cs += ", top-left %d,%d" % [int(tl[0]), int(tl[1])]
+			if b.has("builder"):
+				cs += (", builder %d" % int(b.builder)) if b.builder != null else ", no builder"
+			s += " (%s)" % cs
 		var q: Array = b.get("queue", [])
 		if not q.is_empty() or String(b.get("type", "")) in ["barracks", "factory"]:
 			s += " queue %d" % q.size()
