@@ -230,6 +230,96 @@ With the defaults, `--voi` adds about 620 games to a 3,000-game league:
 - 11 twins × 6 opponents × 3 seeds × 2 = 396 paired games;
 - 11 fixed archetypes × 20 = 220 adaptive games.
 
+## Cloud runs (HF Jobs CPUs + this Mac): `harness/cloud/hf_batch.py`
+
+A scripted batch can be split between this Mac and Hugging Face Jobs CPU machines, with all shards running at once. The CLI needs `huggingface_hub` (`uv run --with huggingface_hub python3 harness/cloud/hf_batch.py …`). The HF token comes from `~/.cache/huggingface/token`; jobs receive it as the `HF_TOKEN` secret.
+
+```sh
+B=harness/batches/X.json; L=harness/batches/X.ledger.json; H="uv run --with huggingface_hub python3 harness/cloud/hf_batch.py"
+$H determinism --sha <frozen sha> --pairings 30          # gate first: N games here and in one cloud job, at that sha
+$H split $B --sha <frozen sha> --cloud-shards 8 --flavor cpu-xl --local-rate 41 --canaries 48
+$H launch $L --flavor cpu-xl --max-cost 30                # refuses if every job running to its hard timeout costs more
+$H run-local $L --parallel 8                              # the local shard, in another terminal, while the jobs run
+$H status $L [--wait]                                     # stages, start/end, billed minutes, cost -> ledger
+$H cancel-all $L                                          # every unfinished job of the run (ledger ids + nb-run label)
+$H collect $L --out traces                                # download, verify, gate, merge -> traces/<batch_id>/
+```
+
+**Split.** The batch expands into games: one pairing × one faction order × one seed, with repeats kept together. The games are dealt into:
+- a `local` shard sized for the Mac (`--local-rate`, games/min at `--parallel 8`);
+- K cloud shards (`--cloud-rate` per job, plus `--overhead-min` of start-up), sized so every shard ends at about the same time.
+
+`--canaries N` evenly spaced games are played both in the local shard and in a cloud shard (spread over the cloud shards). Shard files are ordinary run_batch batches named `<batch_id>__local` / `__c000`… with a `shard` key, and they keep the original match ids. `split` checks that every game is in exactly one shard (canaries in exactly one local and one cloud shard). Scripted seats only: a batch with LLM seats or llama-servers is refused.
+
+**Code.** Both sides run `git archive <sha> game harness`, so the code is the commit, never the working tree:
+- `launch` uploads the archive to the private dataset repo `akshayrakheja/neon-brass-cloud-runs` (it refuses a public repo) as `code/<sha>.tar.gz`;
+- every job checks the tarball's sha256 and the commit id that git embeds in it against the run's sha before running;
+- `run-local` plays the local shard from the same archive, extracted outside the repo (`~/.cache/neon-brass-cloud/src/<sha>`);
+- traces and manifests record that sha (`NB_GIT_SHA`; a tiny `git` shim covers commits whose `common.git_sha` predates it).
+
+The in-job runner (`harness/cloud/job_entry.py`) is shipped next to the code with its own sha256, so it also works for commits that predate it.
+
+**Jobs.** One HF job per cloud shard, image `python:3.12-slim`:
+- **Godot:** downloads the official Godot 4.7.2 Linux build, checks it against the pinned SHA-512 and checks that `--version` is `4.7.2.stable.official.ed1daf0bf` (the Mac's build).
+- **Games:** runs `run_batch.py` with parallel = the job's cores.
+- **Checkpoints:** every `--checkpoint-min` (15) minutes, uploads the games finished so far as a tar part plus the manifest to `runs/<run_id>/out/<shard>/`.
+- **Soft stop:** stops before the hard timeout.
+- **Final upload:** always uploads a final part, `manifest.json`, `stats.json`, `run_batch.log` and `done.json` (host, CPU model, Godot build, phases, games/min).
+- **Timeouts:** every job has a hard timeout (`--timeout`, default 1.5 × eta + 15 min) and a `--scheduling-timeout` (30 min), so a job that cannot get hardware fails instead of starting late.
+
+**Ledger.** `<batch>.ledger.json` sits next to the batch; commit it. Per run it holds:
+- the split, shard files and hashes;
+- the code sha, `game/` tree and tarball hash;
+- for every job: id, flavor, hard timeout, launch/start/end times, billed minutes and cost;
+- events (launch, local start/end, cancel, collect) and the collect result with the gate.
+
+`launch` writes each job id as soon as the job exists. If launching fails partway, it cancels the jobs it started. `collect` refuses while any job is still running (`--partial` overrides).
+
+**Collect.**
+1. Downloads every cloud shard and checks each part's sha256 against `parts.json`.
+2. Checks per shard: `done.json` exists, its git sha and Godot build are the run's, and every ok game has a complete trace whose winner, ticks and `git_sha` match the manifest.
+3. Merges the local shard dirs (`traces/cloud/<run_id>/local/*`) and the cloud shards into `traces/<batch_id>/`: gzipped traces, replays, configs, logs, one `manifest.json` and `stats.json`.
+
+The merged manifest adds:
+- `shards`: provenance per shard: kind local/cloud, host, Godot build, git sha, job id, flavor, times, cost;
+- `shard` on every match;
+- `missing`, `failed`, `unexpected` and `duplicates_ok` match ids;
+- `quarantined`;
+- `determinism_gate`.
+
+Missing or failed games are written to a `rerunN` shard; play it with `run-local --shard rerunN`, then collect again.
+
+**Determinism gate (hard).** Every game played both locally and in the cloud (the canaries) is compared:
+- winner, ticks, `final_hash_hex`, end reason, returns, end stats;
+- a hash of the decision stream (player, tick, commands and results per decision);
+- a hash of every recorded teacher prompt (system + user text), of the bot's thinking/plan/notes, and of the rewards.
+
+The gate passes only if every declared canary was compared and all are identical. Otherwise the cloud games go to `traces/<batch_id>.cloud_quarantine/`, never into the batch dir, and `collect` exits 1. `hf_batch.py determinism --sha X` runs the same check on its own: it plays N sampled games (default 30 from league_v2r_g1) locally (`--local-parallel 2`) and in one cloud job. It writes the report to `harness/batches/cloud/<run_id>.determinism.json` next to the ledger, and exits 0 only on a pass. `compare DIR_A DIR_B` compares any two batch dirs.
+
+**Measured 2026-12-11** (league v2 scripted games, about 14k ticks; ledgers `harness/batches/cloud_det_v2.ledger.json` and `cloud_smoke_v2.ledger.json`):
+- **Determinism at d6037eb** (`game/` tree identical to be0e4bb): 30/30 games identical between the Mac (arm64, macOS 26.5, Godot 4.7.2 official) and HF Jobs (x86_64 AMD EPYC 7R13, Linux 6.12, glibc 2.41, the same Godot build). The comparison covered winner, ticks, final hash, the decision stream (18,416 decisions), all 4,672 recorded teacher prompts (byte-identical), thinking and rewards. The cloud's own replay verification passed 30/30. In the smoke run, 6/6 canaries were identical on a cpu-upgrade and a cpu-xl host.
+- **Speed per Godot process:**
+
+  | machine | ticks/s per process |
+  |---|---|
+  | Mac (41 games/min at `--parallel 8`) | ~1,200 |
+  | cpu-upgrade (8 vCPU, $0.03/h) | 270–305 |
+  | cpu-xl (16 vCPU, $1.00/h) | 633 |
+
+- **Per job at steady state:**
+
+  | flavor | games/min | cost per 1,000 games |
+  |---|---|---|
+  | cpu-upgrade | ~9–10 | ≈ $0.05 |
+  | cpu-xl | ~42 (about one Mac) | ≈ $0.40 |
+
+  cpu-performance is not measured.
+- **Overheads:** a job starts 17–32 s after launch; the Godot download and check take under 2 s. A 50-game shard uploads in 5–36 s, about 300 KB per game (16 MB per 50 games).
+- **20k games, all shards finishing together:**
+  - cpu-xl: about 8 jobs plus the Mac for about 1 h, ≈ $8–10;
+  - cpu-upgrade: about 31 jobs plus the Mac for 1 h, or 19 jobs for 1.5 h, ≈ $1;
+  - the limit on concurrent jobs per account is not documented and was not probed (at most 2 jobs ran at once here).
+
 ## Interface for main.gd (UI lane) and rendered modes
 
 ```gdscript
