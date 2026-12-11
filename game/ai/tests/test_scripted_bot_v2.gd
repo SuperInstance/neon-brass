@@ -572,6 +572,20 @@ func run(t) -> bool:
 		oca2.resources.pop = 34
 		var dca2: Dictionary = await bca.decide(oca2, CTX)
 		t.eq(dca2.thinking.contains("counter-attack:"), not big, "counter-attack after %s attack: %s" % ["a big" if big else "a small", dca2.thinking])
+	# safe_expand (hard): with two bases, a third waits while the enemy army we know of is worth more than ours;
+	# normal does not wait (it stops at two bases anyway, so here it is given a third)
+	for se_case in [["hard", {}, false], ["hard", {}, true], ["normal", {"max_bases": 3}, true]]:
+		var se_bot = BotV2.new(0, {"level": se_case[0], "tune": se_case[1].merged({"expand_sat": 0.1})}, "hackers")
+		var se_obs: Dictionary = big_attack.call(50.0, 50.0)
+		se_obs.own.buildings = se_obs.own.buildings + [bld(56, "depot", 27.5, 8.5, true, {"tile": [26, 7]})]
+		if not se_case[2]:
+			se_obs.visible_enemies = []
+		se_bot._begin(se_obs, CTX)
+		se_bot._update_intel()
+		t.eq(se_bot._base_count(), 2, "safe_expand: two bases (hq and the natural)")
+		var se_waits: bool = se_case[0] == "hard" and se_case[2]
+		t.eq(se_bot._expansion_due(), not se_waits, "safe_expand: %s %s a third base with %s enemy army known" % [se_case[0],
+			"waits for" if se_waits else "takes", "a bigger" if se_case[2] else "no"])
 	var onear: Dictionary = big_attack.call(14.0, 8.0)
 	var dnear: Dictionary = await BotV2.new(0, {"level": "normal"}, "hackers").decide(onear, CTX)
 	t.check(not dnear.thinking.contains("hold at the hq") and dnear.thinking.contains("defend: 8 enemies near base"),

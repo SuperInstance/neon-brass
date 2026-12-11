@@ -62,6 +62,7 @@ const DEFAULTS := {
 	"every": 20, "reissue": 100, "queue_depth": 2,
 	# economy
 	"workers": 22, "workers_per_node": 2, "depot_slack": 4, "expand_at": 3000, "expand_sat": 0.8, "max_bases": 2,
+	"safe_expand": false,
 	# production
 	"barracks_at": 7, "max_barracks": 2, "factory_at": 3600, "max_factory": 1,
 	"comp": {"infantry": 3, "antiarmor": 1, "tank": 2, "siege": 0.5, "drone": 0},
@@ -94,14 +95,15 @@ const LEVELS := {
 	"normal": {},
 	# Measured against normal (docs/ai.md): pop is capped at 60, so more workers shrink the maxed army, but
 	# a node takes one miner at a time, so the same workers over three bases mine more; early tech delays the
-	# army, and deciding every 10 ticks lost to every 20. Hard wins by expanding sooner and to a third base,
-	# spending on army rather than turrets, teching later, taking masts sooner, scouting and countering more,
-	# re-issuing faster, attacking at a smaller edge and hitting back when an attack breaks on its defence.
-	# As Hackers it scouts later with infantry instead of a worker, so the scout can hijack the enemy's
-	# expansion builder. (Adaptive and turrets lost games against normal once normal held at home.)
-	"hard": {"reissue": 60, "expand_at": 2400, "max_bases": 3, "turrets": 0, "lab_at": 7200, "doctrine_at": 8400,
-		"counter": 0.6, "advantage": 1.1, "mast_squad": 3, "mast_at": 3000, "scout_at": 1200, "rescout": 2400,
-		"counter_attack": true, "hackers": {"scout_at": 2400}},
+	# army, and deciding every 10 ticks lost to every 20. Hard wins by expanding sooner and to a third base
+	# (once its army is worth the enemy army it knows of), spending on army rather than turrets, teching later,
+	# taking masts sooner, scouting and countering more, re-issuing faster, attacking at a smaller edge and
+	# hitting back when an attack breaks on its defence. As Hackers it scouts later with infantry instead of a
+	# worker, so the scout can hijack the enemy's expansion builder. (Adaptive and turrets lost games against
+	# normal once normal held at home.)
+	"hard": {"reissue": 60, "expand_at": 2400, "max_bases": 3, "safe_expand": true, "turrets": 0, "lab_at": 7200,
+		"doctrine_at": 8400, "counter": 0.6, "advantage": 1.1, "mast_squad": 3, "mast_at": 3000, "scout_at": 1200,
+		"rescout": 2400, "counter_attack": true, "hackers": {"scout_at": 2400}},
 }
 
 ## Style overlays on a level: {"level": "hard", "preset": "turtle"}. Each one leans on one mechanic.
@@ -2245,6 +2247,8 @@ func _expansion_due() -> bool:
 		return false   # one expansion at a time (a supply depot at home does not count)
 	if nb <= 1:
 		return true
+	if _knob_bool("safe_expand") and _value(_army_all, faction) < _e_val_est:
+		return false   # a third base (or more) waits until our army is worth the enemy army we know of
 	var slots := 0
 	var left := 0
 	for B in _bases:
