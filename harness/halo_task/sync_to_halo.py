@@ -4,7 +4,7 @@
     python3 harness/halo_task/sync_to_halo.py --dest ~/Documents/halo-private/competition/neon_brass
 
 Layout at the destination: the exporter (halo_export.py, halo_adapter.py, tool_schema.py, common.py,
-eval_split.json, template_parity.py) beside halo_task/ (items, score, eval, backends, tools.json), grpo_env/ (the
+eval_split.json, template_parity.py) beside halo_task/ (items, score, eval, backends, tools.json, tools_v2.json), grpo_env/ (the
 branch client and service, stdlib) and game/ (the git-tracked files of the five folders the headless branch server
 needs: project.godot, ai/, runner/, sim/, data/; mirrored, so files deleted here are deleted there).
 Traces, datasets and checkpoints never go there: they live on HuggingFace.
@@ -21,12 +21,13 @@ HARNESS = Path(__file__).resolve().parent.parent
 REPO = HARNESS.parent
 FILES = ["halo_export.py", "halo_adapter.py", "tool_schema.py", "common.py", "eval_split.json", "template_parity.py",
          "halo_task/items.py", "halo_task/score.py", "halo_task/eval.py", "halo_task/backend_hf.py",
-         "halo_task/backend_openai.py", "halo_task/gemma4_calls.py", "halo_task/tools.json",
+         "halo_task/backend_openai.py", "halo_task/gemma4_calls.py", "halo_task/tools.json", "halo_task/tools_v2.json",
          "grpo_env/branch_client.py", "grpo_env/branch_service.py", "grpo_env/build_pool.py", "grpo_env/noise_study.py",
          "run_batch.py", "sft_mix.py", "cost_report.py", "relabel.py", "variant_league.py", "validate_sft.py",
          "batches/league_v2a.json", "batches/league_v2b.json",
          "batches/scripted_teacher_v2.json", "batches/sonnet_main_hackers.json", "batches/sonnet_main_mirror.json",
-         "batches/sonnet_main_suits_vs_ds.json", "batches/eval_items.json", "batches/eval_ingame.json",
+         "batches/sonnet_main_suits_vs_ds.json", "batches/eval_items.json", "batches/eval_items_v2.json",
+         "batches/eval_ingame.json",
          "batches/dagger_v1.json"]
 GAME_PATHS = ["game/project.godot", "game/ai", "game/runner", "game/sim", "game/data"]
 MAX_BYTES = 10 * 1024 * 1024

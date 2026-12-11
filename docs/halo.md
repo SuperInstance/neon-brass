@@ -79,6 +79,24 @@ python3 harness/halo_task/eval.py --backend openai --base-url http://127.0.0.1:1
 
 The secondary eval is in-game win rate: `harness/batches/eval_ingame.json` plays E2B with and without the advisor against scripted normal and hard on eval seeds. Its batch-managed `llama_servers` block starts llama-server with the game's flags.
 
+### Ruleset v2
+
+On 2026-12-11 the entry moved to ruleset v2 (docs/spec-v2.md): it is trained and judged on v2. The offline eval follows the ruleset of its items.
+- **Items.** `items.py build` reads `.jsonl` and `.jsonl.gz` traces. An item from a v2 game carries `"ruleset": "v2"` and `"map"`. Its state index carries `"ruleset": "v2"` plus the v2 options: `available.research`, tech and doctrine, ability casters and their readiness, unfinished sites (top-left tile and builder), spots by footprint, and free expansion sites. The rule facts the scorer needs come from `game/data/v2` when the item is built: footprints, turret anchors, doctrines, and which buildings fire. So build v2 items from the commit the games were played on (`--data-dir` to point elsewhere). `score.py` reads no game data. A v1 item has no ruleset key. v1 output is byte-identical to before: we checked the pool, the sample and the scores on v1 eval traces and on the published v1 file. Build, generate and eval each refuse a file that mixes rulesets.
+- **Scoring.** v2 items are scored against `halo_task/tools_v2.json`, a copy of `game/ai/tools_v2.json` (a test keeps the two equal). The state checks for each tool:
+  - `research`: the tech must be listed as startable now at that lab. A reply is checked call by call, so it cannot start two doctrines, two researches at one lab, or one tech twice.
+  - `use_ability`: the caster must have the ability, and it must be ready. Hijack takes a visible enemy worker, jam a visible enemy building that fires, and sweep an x,y on the map.
+  - `build`: one of three things passes. It resumes an own site that has no builder. Or the footprint fits in a listed spot or a free expansion site (a type with an anchor rule in the data, the turret today, must also be within its anchor radius). Or the tile is the one the game accepted for the reference in that state.
+  - Intents: `research:<tech>`, `ability:hijack|jam|sweep`; everything else as v1.
+- **Build tiles.** In v2 a worker may build on any explored open tile, and the scripted reference does so for 57% of its builds (2,837 accepted builds in 200 league games). Sensors never have a listed spot. The item therefore records the reference's accepted builds (`accepted_builds`), so the reference reply scores 1.0. A model's own unlisted tile still counts as `bad_spot`, since the prompt says to use only listed spots and expansion sites. A sensor fits any listed spot.
+- **Items batch.** `harness/batches/eval_items_v2.json` uses eval seeds 900200–900223, with the map rotating over the v2 pool (8 seeds per map). It plays hard vs normal and hard vs hard in both faction orders, and every seat records the v2 rules-only prompt. Run it only after the v2 freeze, from the frozen commit. Build the items into a new versioned path. The v1 items and the HF dataset stay as they are until `eval_command` is switched on purpose.
+
+```bash
+python3 harness/run_batch.py harness/batches/eval_items_v2.json                           # after the freeze only
+python3 harness/halo_task/items.py build traces/eval_items_v2 --out-dir <new versioned dir>
+python3 harness/halo_task/eval.py --model <checkpoint> --items <new versioned dir>/eval.jsonl --seeds 0 1 2
+```
+
 ## Assumptions and open points
 
 1. **Single-turn rows.** Each decision is its own row (spec §10: no multi-turn loop), and the prompt is rebuilt from the trace. If the AI lane's prompt adds more context (for example the rolling notes, which the runner also stores as `notes` on each decision), the exact prompt is only reproduced if the controller records `prompt_meta.messages` or `system_prompt` + `user_prompt`. **Request to the AI lane:** put those in `decide()`'s returned `prompt_meta`, at least once per match for the system prompt.
