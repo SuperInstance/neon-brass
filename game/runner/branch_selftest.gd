@@ -31,7 +31,7 @@ const SEED := 4242
 const T := 2500
 const H := 600
 
-const V2_SEED := 4343
+const V2_SEED := 4371
 const V2_TS := [3000, 6000, 8400]   # restore points (ascending; the second restores from the first's snapshot)
 const V2_LOCK := 1500               # lockstep window after each T
 const V2_STEP := 100                # digest compare every V2_STEP ticks inside a window
