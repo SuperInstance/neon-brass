@@ -161,6 +161,39 @@ class V2GenTest(unittest.TestCase):
         self.assertEqual(collections.Counter(v["archetype"] for v in paced), {a: 2 for a in V2_SPEC_ARCHETYPES})
         self.assertEqual(len({v["name"] for v in b["variants"]}), len(b["variants"]))
 
+    def test_balanced(self):
+        """--balanced: equal focus games per recording variant, each focus variant's sides and maps evenly covered,
+        opponents spread over the archetypes, the anchor share, training seeds, and the default draws unchanged."""
+        self.assertEqual(h(vl.gen(v2_args(diverse=True, candidates=8, games=60, anchor_frac=0.15))),
+                         h(vl.gen(v2_args(diverse=True, candidates=8, games=60, anchor_frac=0.15, balanced=False))))
+        b = vl.gen(v2_args(diverse=True, candidates=8, games=24 * 12, anchor_frac=0.15, balanced=True))
+        V = by_name(b)
+        focus = collections.Counter(p["focus"] for p in b["pairings"])
+        self.assertEqual(set(focus.values()), {12})
+        side, maps, opp_arch, anchors = (collections.defaultdict(collections.Counter) for _ in range(4))
+        for p in b["pairings"]:
+            x = p["focus"]
+            me = p["v"].index(x)
+            side[x][p["factions"][0][me]] += 1
+            maps[x][p["config"]["map"]] += 1
+            y = V[p["v"][1 - me]]
+            (anchors if y["archetype"] == "anchor" else opp_arch)[x][y["name"] if y["archetype"] == "anchor" else y["archetype"]] += 1
+            self.assertNotEqual(p["v"][0], p["v"][1])
+            self.assertFalse(vl.is_eval_seed(p["seeds"][0]))
+        pool = vl.v2_map_pool()
+        for x, v in V.items():
+            if not v.get("paced"):
+                continue
+            self.assertEqual(set(maps[x].values()), {12 // len(pool)}, (x, maps[x]))
+            if v.get("faction"):
+                self.assertEqual(dict(side[x]), {v["faction"]: 12})
+            else:
+                self.assertEqual(dict(side[x]), {"hackers": 6, "suits": 6})
+            self.assertEqual(sum(anchors[x].values()), 12 // 7)   # round(1 / 0.15) = 7: the 7th focus game
+            self.assertEqual(max(opp_arch[x].values()), 1)        # 10 non-anchor games over 12 archetypes: no repeat
+        seats = [i for i in range(len(b["pairings"])) if b["pairings"][i]["v"][0] == b["pairings"][i]["focus"]]
+        self.assertEqual(len(seats), len(b["pairings"]) // 2)
+
     def test_evolve_and_rematch(self):
         with tempfile.TemporaryDirectory() as td:
             td = Path(td)

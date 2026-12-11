@@ -694,4 +694,13 @@ func run(t) -> bool:
 		"Siege shells the turret at (30,31) from range while 6 units hold at (25,26).", "PLAN: siege")
 	t.eq(BotV2.plan_text(["wave 2: attacking with 14 units (enemy est 9)", "doctrine overclock at lab 48"], []),
 		"Attack now with 14 units (about 9 enemy units seen). Research the overclock doctrine.", "PLAN: v1 pattern + doctrine")
+	t.eq(BotV2.plan_text(["mast: 2 units -> mast 58 at (21,58)", "harass: 1 units -> (67,57)", "focus enemy HQ 2"], []),
+		"Focus fire on the enemy hq, then send 2 units to take the mast at (21,58), then send 1 unit to raid the enemy workers at (67,57).",
+		"PLAN: the main army's order comes before squads, up to three parts, '1 unit'")
+	t.eq(BotV2.plan_text(["army 0/14 gathering at staging (pop 12/30)"], []),
+		"Nothing needs new orders right now, so I wait for production.", "PLAN: gathering an empty army says nothing")
+	t.eq(BotV2.plan_text(["army 9/14 gathering at staging (pop 30/40)"], []),
+		"Gather the army at the staging point (9 units, population 30 of 40).", "PLAN: gathering")
+	t.eq(BotV2.plan_text(["counter-attack: their attack (900) broke, we kept 700 of 800"], []),
+		"Their attack broke on my defence, so the army hits back now.", "PLAN: counter-attack")
 	return true

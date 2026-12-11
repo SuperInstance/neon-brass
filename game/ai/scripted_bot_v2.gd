@@ -522,7 +522,7 @@ func _counter_k() -> float:
 # ---------------------------------------------------------------------------
 
 func _add(prio: int, cmd: Dictionary, why_text: String = "") -> void:
-	_cmds.append({"p": prio, "i": _cmds.size(), "c": cmd})
+	_cmds.append({"p": prio, "i": _cmds.size(), "c": cmd, "w": why_text})
 	if why_text != "":
 		_why.append(why_text)
 
@@ -2910,12 +2910,15 @@ func _finish(obs: Dictionary, ctx: Dictionary) -> Dictionary:
 	var room := _Tools.MAX_COMMANDS - 1
 	var raw: Array = []
 	var overflow := 0
+	var cut_why: Array = []      # reasons of commands cut by the batch cap: the PLAN line must not claim them
 	for i in _cmds.size():
 		var c: Dictionary = _cmds[i].c
 		if i < room:
 			raw.append(c)
 			continue
 		overflow += 1
+		if String(_cmds[i].get("w", "")) != "":
+			cut_why.append(String(_cmds[i].w))
 		if String(c.tool) == "build":
 			var tl := Vector2i(int(c.x), int(c.y))
 			var bt := String(c.building)
@@ -2941,7 +2944,10 @@ func _finish(obs: Dictionary, ctx: Dictionary) -> Dictionary:
 			"user_prompt": lm.user, "system_hash": str(String(lm.system).hash()), "prompt_opts": opts}, true)
 		var plan := ""
 		if bool(_teacher.get("plan", true)):
-			plan = plan_text(_why, out)
+			var plan_why: Array = Array(_why)
+			for w in cut_why:
+				plan_why.erase(w)
+			plan = plan_text(plan_why, out)
 			d.raw["plan"] = plan
 		var noted: Array = out.filter(func(c): return String(c.get("tool", "")) != "wait")
 		_teacher_notes.push(_t, _PromptLib.summarize(("PLAN: " + plan) if plan != "" else "", noted))
@@ -2975,10 +2981,31 @@ const PLAN_RULES_V2 := [
 	["^saving for research (\\w+) \\((\\d+)/(\\d+)\\)", "e", "save brass to research $1 ($2 of $3)"],
 	["^rebalance (\\d+) workers", "e", "move $1 workers to a base with free brass nodes"],
 	["^adapt: (.+) -> (.+)", "m", "$1, so $2"],
+	["^counter-attack: their attack", "m", "their attack broke on my defence, so the army hits back now"],
 ]
 
+## Order of the military parts of a PLAN line (first match of a substring, else squads): defence and retreat, the main
+## army's attack, squads (masts, raids, scouts, abilities), then gathering. At most PLAN_MIL parts are kept.
+const PLAN_MIL_RANK := [
+	["defend", 0], ["retreat", 0], ["outmatch", 0], ["bring the army home", 0],
+	["attack now", 1], ["population is maxed", 1], ["hits back", 1], ["focus fire", 1], ["push ", 1], ["attack-move", 1],
+	["regroup the army", 1], ["go after the enemy army", 1], ["hit the enemy mining area", 1], ["take the masts around", 1],
+	["siege shells", 1], ["retakes the mast", 1],
+	["gather the army at the staging point", 3],
+]
+const PLAN_MIL := 3
 
-## The bot's reasons as a PLAN line (as ScriptedBot.plan_text, with the v2 patterns first).
+
+static func _plan_rank(text: String) -> int:
+	for r in PLAN_MIL_RANK:
+		if text.contains(String(r[0])):
+			return int(r[1])
+	return 2
+
+
+## The bot's reasons as a PLAN line (as ScriptedBot.plan_text, with the v2 patterns first). Military parts are ordered
+## by PLAN_MIL_RANK (the main army before squads) and at most PLAN_MIL are kept; gathering an empty army says nothing;
+## "1 units" reads "1 unit".
 static func plan_text(why: Array, cmds: Array) -> String:
 	var mil := PackedStringArray()
 	var eco := PackedStringArray()
@@ -2994,7 +3021,7 @@ static func plan_text(why: Array, cmds: Array) -> String:
 			for g in range(m.get_group_count(), 0, -1):
 				text = text.replace("$%d" % g, m.get_string(g))
 			if rule[1] == "m":
-				if not text in mil:
+				if not text in mil and not text.begins_with("gather the army at the staging point (0 units"):
 					mil.append(text)
 			elif not text in eco:
 				eco.append(text)
@@ -3003,9 +3030,14 @@ static func plan_text(why: Array, cmds: Array) -> String:
 		if String(c.get("tool", "")) == "train" and ARMY.has(String(c.get("unit", ""))):
 			eco.append("keep production running")
 			break
+	var ranked := PackedStringArray()
+	for r in 4:
+		for text in mil:
+			if _plan_rank(text) == r:
+				ranked.append(text)
 	var parts := PackedStringArray()
-	if not mil.is_empty():
-		parts.append(", then ".join(mil.slice(0, 2)))
+	if not ranked.is_empty():
+		parts.append(", then ".join(ranked.slice(0, PLAN_MIL)))
 	if not eco.is_empty():
 		parts.append(", ".join(eco.slice(0, 3)))
 	if parts.is_empty():
@@ -3013,4 +3045,6 @@ static func plan_text(why: Array, cmds: Array) -> String:
 	var out := PackedStringArray()
 	for p in parts:
 		out.append(p.substr(0, 1).to_upper() + p.substr(1) + ".")
-	return " ".join(out)
+	# "1 units" -> "1 unit" (also "1 enemy units", "1 idle workers", "1 workers")
+	var one := RegEx.create_from_string("((?<![\\d.])1 )((?:enemy |idle )?(?:unit|worker))s\\b")
+	return one.sub(" ".join(out), "$1$2", true)

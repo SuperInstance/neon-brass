@@ -741,15 +741,21 @@ def gen_v2(a, rng: random.Random) -> dict:
         raise SystemExit("no paced variants: nothing would record a prompt")
     strong = [v for v in variants if v["archetype"] == "anchor" and v["name"] in ("normal", "hard")]
     seeds = _seed_stream(a.seed_start)
-    pairings = []
-    for k in range(a.games):
-        s = next(seeds)
-        x = rng.choice(paced)
-        if strong and rng.random() < a.anchor_frac:
-            y = rng.choice(strong)
-        else:
-            y = rng.choice([v for v in opponents + (paced if a.parent_batch else []) if v is not x])
-        pairings.append(_game(rng, f"g{k:05d}", s, x, y, "v2", maps))
+    if getattr(a, "balanced", False):
+        pairings = _balanced_pairings_v2(a, rng, paced, opponents, strong, seeds, maps)
+        how += ("; balanced schedule: every recording variant is the focus seat of an equal share of the games, its "
+                "focus games alternate its side (pinned archetypes keep theirs) and rotate the maps, and its opponents "
+                "go archetype by archetype")
+    else:
+        pairings = []
+        for k in range(a.games):
+            s = next(seeds)
+            x = rng.choice(paced)
+            if strong and rng.random() < a.anchor_frac:
+                y = rng.choice(strong)
+            else:
+                y = rng.choice([v for v in opponents + (paced if a.parent_batch else []) if v is not x])
+            pairings.append(_game(rng, f"g{k:05d}", s, x, y, "v2", maps))
     return _add_voi(a, {
         "batch_id": a.batch_id or Path(a.out).stem,
         "_doc": f"Scripted-variant league, ruleset v2 (free, local): {how}; paced variants record the v2 rules-only "
@@ -760,6 +766,59 @@ def gen_v2(a, rng: random.Random) -> dict:
         "base_config": _v2_base(a.max_ticks, base_map),
         "factions": [list(o) for o in ORDERS], "timeout_s": 900,
         "variants": variants, "pairings": pairings}, "v2", maps)
+
+
+def _balanced_pairings_v2(a, rng: random.Random, paced: list, opponents: list, strong: list, seeds, maps) -> list:
+    """--balanced: the recording variants take turns as the focus seat (shuffled rounds, so each is the focus of
+    games // n or one more). A variant's j-th focus game is on map (m0 + j) % len(maps) and on the side it has played
+    less so far (a tie alternates from f0; pinned archetypes keep theirs). Every round(1 / anchor_frac)-th focus game
+    is against normal and hard in turn; the rest take an opponent archetype from a shuffled cycle over all
+    archetypes (a random variant of it, never the focus itself), the first one in the cycle whose pin lets the focus
+    play its side (a pinned opponent fixes both sides). Seat order alternates game by game. Each pairing names its
+    focus variant ("focus")."""
+    if not maps:
+        raise SystemExit("--balanced writes each game's map: not with --maps pool")
+    by_arch = defaultdict(list)
+    for v in opponents:
+        if v["archetype"] != "anchor":
+            by_arch[v["archetype"]].append(v)
+    archs = sorted(by_arch)
+    order: list = []
+    while len(order) < a.games:
+        rnd = list(paced)
+        rng.shuffle(rnd)
+        order.extend(rnd)
+    every_anchor = round(1 / a.anchor_frac) if strong and a.anchor_frac > 0 else 0
+    state: dict = {}
+    pairings = []
+    for k, x in enumerate(order[:a.games]):
+        st = state.setdefault(x["name"], {"n": 0, "arch": [], "m0": rng.randrange(len(maps)),
+                                          "f0": rng.randrange(2), "anchor": 0, "side": {f: 0 for f in FACTIONS}})
+        j = st["n"]
+        st["n"] += 1
+        sd = st["side"]
+        fx = x.get("faction") or (FACTIONS[(st["f0"] + j) % 2] if sd["hackers"] == sd["suits"]
+                                  else min(FACTIONS, key=lambda f: sd[f]))
+        if every_anchor and j % every_anchor == every_anchor - 1:
+            y = strong[st["anchor"] % len(strong)]
+            st["anchor"] += 1
+        else:
+            if not st["arch"]:
+                st["arch"] = list(archs)
+                rng.shuffle(st["arch"])
+            ok = [i for i, ar in enumerate(st["arch"]) if x.get("faction") or V2_PINNED.get(ar) in (None, _other(fx))]
+            arch = st["arch"].pop(ok[-1] if ok else -1)
+            pool = [v for v in by_arch[arch] if v is not x] or \
+                [v for v in opponents if v is not x and v["archetype"] != "anchor"]
+            y = rng.choice(pool)
+        p0, p1 = (x, y) if k % 2 == 0 else (y, x)
+        want = [fx, _other(fx)] if p0 is x else [_other(fx), fx]
+        facs = _pin_order(p0, p1, want)
+        sd[facs[0 if p0 is x else 1]] += 1
+        pairings.append({"name": f"g{k:05d}", "v": [p0["name"], p1["name"]], "p0": seat(p0, "v2"),
+                         "p1": seat(p1, "v2"), "seeds": [next(seeds)], "factions": [facs],
+                         "config": {"map": maps[(st["m0"] + j) % len(maps)]}, "focus": x["name"]})
+    return pairings
 
 
 def _v2_base(max_ticks: int, base_map: str | None) -> dict:
@@ -1265,6 +1324,9 @@ def main(argv=None) -> int:
                    help="v2: variants from the v2 archetype table, base_config ruleset v2 (a league never mixes rulesets)")
     g.add_argument("--maps", default="", help="v2: comma list of maps, each game's map = maps[seed %% len] written into "
                                               "its pairing (default rules.map_pool); 'pool' leaves the draw to the sim")
+    g.add_argument("--balanced", action="store_true",
+                   help="v2: equal focus games per recording variant, sides alternated, maps rotated, opponents by "
+                        "archetype (default: random draws)")
     g.add_argument("--voi", action="store_true", help="add value-of-information games (omniscient vs fogged twins, "
                                                       "adaptive vs each fixed archetype; docs/depth.md §5)")
     g.add_argument("--voi-twins", type=int, default=8, help="voi: fixed variants played omniscient and fogged")
