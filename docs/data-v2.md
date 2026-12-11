@@ -74,8 +74,8 @@ archetypes, anchor share, seeds. `harness/tests/test_league_v2.py::test_balanced
    - `wait()` stripped from mixed turns;
    - a wait-only turn kept as one `wait(20)`, because SFT v3 never learned to hold when broke (v3b);
    - no target naming an id that the state cut from its lists ("...", "(+N more)"): the teacher sees the whole game,
-     the student only the state, and the rules say to use only listed ids. The 24-game pilot dropped 4 of 2,860
-     rows (4 attacks on an enemy past a cut list, 1 gather on an unlisted node);
+     the student only the state, and the rules say to use only listed ids. The 24-game pilot dropped 4 of 3,692
+     harvested rows (4 attacks on an enemy past a cut list, 1 gather on an unlisted node);
    - no exact duplicates.
 4. **Select:** `select --cap-per-variant C --balance-factions`.
    - Proposed C = 150, giving a target of ~60k train rows (SFT v3 had 44k).
