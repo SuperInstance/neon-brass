@@ -1087,7 +1087,7 @@ func test_masts() -> void:
 	check(s.is_blocked(12, 30) and s.block[30 * 48 + 12] == 4, "mast blocks its tile with code 4")
 	var o := s.observe(0)
 	check(o["masts"].size() == 2 and o["masts"][0]["owner"] == "none" and o["masts"][0]["capturing"] == null, "observe masts (%s)" % [o["masts"][0]])
-	check(o["mast_hold"]["majority"] == 2 and o["mast_hold"]["need"] == 3600, "mast_hold (%s)" % [o["mast_hold"]])
+	check(o["mast_hold"]["majority"] == 2 and o["mast_hold"]["need"] == int(s.rules["mast"]["victory_ticks"]), "mast_hold (%s)" % [o["mast_hold"]])
 	var vm := false
 	for e in s.view(0)["entities"]:
 		if e["kind"] == "mast" and int(e["id"]) == m.id and int(e["owner"]) == -1:

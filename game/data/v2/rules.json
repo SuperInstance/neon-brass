@@ -25,7 +25,7 @@
   "blast":  {"light": 100, "armoured": 50,  "structure": 250},
   "bolt":   {"light": 100, "armoured": 75,  "structure": 50}
  },
- "mast": {"capture_radius": 3000, "capture_ticks": 300, "income": 5, "income_ticks": 100, "vision": 6000, "victory_ticks": 3600},
+ "mast": {"capture_radius": 3000, "capture_ticks": 300, "income": 5, "income_ticks": 100, "vision": 6000, "victory_ticks": 4800},
  "default_map": "district_two",
  "map_pool": ["district_two", "canal_cross", "long_haul"]
 }

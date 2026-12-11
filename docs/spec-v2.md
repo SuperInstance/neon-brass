@@ -153,7 +153,7 @@ All numbers live in `game/data/v2/*.json`. The tables in this file describe what
   - With nobody present, progress decays by 10 per check to 0.
   - With both present, nothing changes (contested).
 - An owned mast pays `income` brass to its owner every `income_ticks`. This counts in `resources_gathered` and in a new `stats().mast_income`. It also gives the owner vision of radius `vision`.
-- **Mast victory** (`rules.mast.victory_ticks`, 0 = off; v2 default 3600, which is 3 minutes):
+- **Mast victory** (`rules.mast.victory_ticks`, 0 = off; v2 default 4800, which is 4 minutes (3600 before the balance pass, docs/depth.md §9)):
   - a player who owns at least `floor(n/2)+1` masts accumulates hold ticks;
   - losing the majority resets their count to 0;
   - reaching `victory_ticks` wins (event `mast_victory`).

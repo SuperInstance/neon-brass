@@ -51,7 +51,7 @@ func run(t) -> bool:
 			"rifle 100/50/50", "cannon 100/100/150", "charge 40/200/150", "blast 100/50/250", "bolt 100/75/50", "(min 2.5)",
 			"flying", "weapons (Hot-Loaded Rounds, 150 brass, 60 s): army units +15% damage", "one per player per game",
 			"drone_wing: unlocks drones at the lab", "tanks gain jam", "sweep (Suits hq", "jam (Hackers tank, needs overclock)",
-			"Mast victory", "3600 ticks (180 s)", "after 15 s it becomes theirs", "5 brass every 5 s", "1.5 tiles", "at most 4",
+			"Mast victory", "4800 ticks (240 s)", "after 15 s it becomes theirs", "5 brass every 5 s", "1.5 tiles", "at most 4",
 			"checked in this order", "minimum range", "expansion sites", "Hackers doctrines: swarm", "Suits doctrines: fortress"]:
 		t.check(rs.contains(want), "v2 rules prompt states: " + want)
 	t.check(rs.contains("hp 2200, armour 3, 4x4"), "Corporate Tower stats from v2 data")

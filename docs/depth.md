@@ -169,3 +169,15 @@ Each change lists the measurement that motivated it. Faction batches are level-v
 
 - Carry 10 alone lands near 50% and matches income per node across factions; Hackers keep the cheaper, faster worker.
 - Still open: map-level skew under mirror bots (long_haul favours Suits, district_two Hackers). The variant league measures it with diverse strategies before any map change.
+
+**2026-12-10 (after the sim follow-up and bot round 2): Hackers worker carry 10 → 9, mast hold 3 → 4 minutes, Suits drone hp 60 → 80 and damage 5 → 6.**
+- The sim follow-up gave v2 bots per-unit observations up to the pop cap (Hackers bots had lost unit state above 30 units in 46% of their decisions), and bot round 2 removed supply blocks (24.5% of league seats → 1.0%). Both had held Hackers back, so carry 10 overshot: Suits won 3% of normal mirrors.
+- Balance suite (same seeds per copy: 64 mirror games, normal and hard, plus a 400-game mini-league of sampled variants):
+
+| Hackers carry | Suits, normal mirrors | Suits, hard mirrors | Suits, mini-league |
+|---|---|---|---|
+| 10 | 3% | 53% | 40.5% |
+| 9 | 50% | 41% | 47.9% |
+| 8 | 75% | 25% | 59.4% |
+
+- Mast hold and drones come from a paired test (the same 600 league pairings before and after, pre-fix code): mast endings 188 → 122, Drone Wing 28% → 36% vs the field, Suits 46% → 48%. The same test cut Overclock's bonuses (+20% → +10% tank damage, slow 100% → 50%) with no effect on the Overclock archetype (83% → 84%), so they stay as built; after the bot fixes that archetype is at 73% with carry 9.
