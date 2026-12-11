@@ -52,6 +52,9 @@ Command (generated and audited 2026-12-11; regenerate at the frozen commit, whic
 is unchanged):
 `python3 harness/variant_league.py gen --ruleset v2 --diverse --balanced --variants 500 --games 20000 --anchor-frac 0.15
 --seed 61 --seed-start 60000 --batch-id league_v2d --out harness/batches/league_v2d.json`
+The file is 66 MB, too big to commit, so it is regenerated where it runs. Regenerated at 9036e9e it is
+byte-identical to the audited one: sha256 `24d4192aea53e60f87e4c3c78ad3e5d286ef61f99050348602b90affb2e31a79`.
+The run checks that hash before any game starts.
 
 Audit of that file: 20,000 games; 500 recording variants plus the 3 anchors; 41–42 variants per archetype; decision
 intervals 60/80/100/120/150 ticks for 84/84/168/84/80 variants; 40 focus games per variant, 13/13/14 per map; pinned
