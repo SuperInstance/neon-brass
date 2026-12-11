@@ -20,6 +20,11 @@ extends RefCounted
 # "omniscient": true gets sim.observe_full(p) instead of observe(p) (§10; never training data); its
 # decisions carry "omniscient": true and match_start lists the flags.
 #
+# Player orders (docs/orders.md, #51): a controller with "mode": "coached" takes live orders through
+# submit_order(p, text) (the UI) or its config "orders": [{tick, text}] (headless). An order goes to the controller
+# (set_order) and wakes the seat: a seat in wait() decides on the next tick; a seat whose call is in flight
+# decides again right after that call. Decision records carry the orders in prompt_meta; no new trace line types.
+#
 # Headless:   `await runner.run_headless()` loops as fast as possible (no frame limit; it only
 #             yields to the engine while an async controller call is in flight).
 # Rendered:   UI calls `await runner.advance_realtime(delta)` from _process (realtime mode) or
@@ -32,6 +37,7 @@ signal match_finished(summary: Dictionary)
 const U := preload("res://runner/rutil.gd")
 const Factory := preload("res://runner/factory.gd")
 const TraceWriterScript := preload("res://runner/trace_writer.gd")
+const OrdersScript := preload("res://ai/orders.gd")
 const ReplayIOScript := preload("res://runner/replay_io.gd")
 
 const MAX_COMMANDS := 12
@@ -138,6 +144,8 @@ func _make_agent(p: int, ccfg: Dictionary, ctl: Variant) -> Dictionary:
 		"last_cost": {"ms": 0, "ticks": 0}, "last_thinking_tokens": 0, "notes": [], "last_rec": {},
 		"n_decisions": 0, "n_timeouts": 0, "n_errors": 0, "sum_latency_ms": 0, "sum_cost_ticks": 0,
 		"n_commands": 0, "n_rejected": 0, "n_dropped": 0,
+		"orders_mode": OrdersScript.mode_of(ccfg), "orders_sched": OrdersScript.schedule(ccfg) if OrdersScript.mode_of(ccfg) == "coached" else [],
+		"wake": false, "last_apply_tick": 0, "n_orders": 0,
 	}
 
 
@@ -220,6 +228,7 @@ func tick_once() -> void:
 	_stepping = true
 	var x: int = sim.tick
 	_flush_pending()
+	_scheduled_orders(x)
 	for a in agents:
 		if a["is_ai"] and not a["in_flight"] and a["ready_tick"] <= x:
 			if time_mode == "realtime":
@@ -344,7 +353,12 @@ func _decide(a: Dictionary, t: int) -> void:
 	var next_ready := maxi(apply_tick, t + 1) + wait_ticks
 	if a["scripted"]:
 		next_ready = maxi(next_ready, t + SCRIPTED_MIN_INTERVAL)
+	if a["wake"]:
+		# An order arrived while this call was in flight: it skips the wait so the model sees the order next.
+		next_ready = maxi(apply_tick, t + 1)
+		a["wake"] = false
 	a["ready_tick"] = next_ready
+	a["last_apply_tick"] = apply_tick
 	var thinking := str(result.get("thinking", ""))
 	var tokens: Variant = result.get("tokens", {})
 	if not (tokens is Dictionary):
@@ -458,6 +472,35 @@ func _submit(p: int, cmd: Dictionary) -> Dictionary:
 	return res
 
 
+## Player orders (docs/orders.md): give seat `p` a live order ("" clears it). Only a "coached" LLM seat takes orders.
+## Returns {"ok": true, "tick"} or {"ok": false, "error"}. The order reaches the model on its next decision, and the
+## seat is woken: from wait() now, or right after a call already in flight.
+func submit_order(p: int, text: String) -> Dictionary:
+	if p < 0 or p >= agents.size():
+		return {"ok": false, "error": "bad_player"}
+	var a: Dictionary = agents[p]
+	var ctl: Variant = a["controller"]
+	if a["orders_mode"] != "coached" or ctl == null or not ctl.has_method("set_order"):
+		return {"ok": false, "error": "not_coached"}
+	var t := int(sim.tick)
+	if not ctl.set_order(text, t):
+		return {"ok": false, "error": "rejected"}
+	a["n_orders"] += 1
+	if a["in_flight"]:
+		a["wake"] = true
+	else:
+		a["ready_tick"] = mini(int(a["ready_tick"]), maxi(t, int(a["last_apply_tick"])))
+	return {"ok": true, "tick": t}
+
+
+## Config "orders" of coached seats: give each one when its tick comes.
+func _scheduled_orders(x: int) -> void:
+	for a in agents:
+		var sched: Array = a["orders_sched"]
+		while not sched.is_empty() and int(sched[0]["tick"]) <= x:
+			submit_order(int(a["player"]), str(sched.pop_front()["text"]))
+
+
 ## UI path for human players: submit now (applied next step) and trace it.
 func submit_human(p: int, cmd: Dictionary) -> Dictionary:
 	var c := U.canon_cmd(cmd)
@@ -507,12 +550,16 @@ func finish() -> Dictionary:
 	var per_player: Array = []
 	for a in agents:
 		var n: int = maxi(1, a["n_decisions"])
-		per_player.append({
+		var pp := {
 			"controller": a["type"], "decisions": a["n_decisions"], "timeouts": a["n_timeouts"], "errors": a["n_errors"],
 			"avg_latency_ms": float(a["sum_latency_ms"]) / n, "avg_cost_ticks": float(a["sum_cost_ticks"]) / n,
 			"total_cost_ticks": a["sum_cost_ticks"], "commands": a["n_commands"],
 			"rejected": a["n_rejected"], "dropped": a["n_dropped"],
-		})
+		}
+		if a["orders_mode"] != OrdersScript.DEFAULT_MODE:   # benchmark summaries keep their exact shape
+			pp["orders_mode"] = a["orders_mode"]
+			pp["orders"] = a["n_orders"]
+		per_player.append(pp)
 	var st: Variant = sim.stats()
 	var end_extra := {"final_hash": h, "final_hash_hex": U.hex64(h), "players": per_player, "value_lost": _value_lost}
 	if reason != null:

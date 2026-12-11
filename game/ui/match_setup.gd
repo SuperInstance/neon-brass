@@ -2,6 +2,9 @@ class_name MatchSetup
 extends Control
 ## Match setup: faction + controller per slot, model picker (AI lane catalog),
 ## seed/map/speed. Start builds the spec §6 config dict.
+## Player orders (docs/orders.md): an LLM slot picks a mode (benchmark / strategy / coached) and, unless benchmark,
+## a strategy from a preset, the form fields and free notes. The preview shows the exact text the model gets each
+## turn. Benchmark slots add nothing to the config.
 
 signal start(config: Dictionary)
 signal back
@@ -16,6 +19,11 @@ const CONTROLLERS := [
 ]
 
 var spectate_preset := false
+const ORDER_MODES := [
+	["Benchmark: rules only", "benchmark", "The model gets the rules and the state, nothing else (rated play, evals)."],
+	["Strategy: my plan, fixed", "strategy", "Your strategy is added to every turn's message; it is fixed for the match."],
+	["Coached: plan + live orders", "coached", "Your strategy plus live orders from the thinking panel during the match (unrated). Your view is locked to this side's fog."],
+]
 var _slots: Array = []     # [{faction:OptionButton, ctrl:OptionButton, model:OptionButton, model_box, remote_box, remote_model:LineEdit, key_env:LineEdit}]
 var _catalog: Array = []
 var _seed: SpinBox
@@ -104,8 +112,8 @@ func _ready() -> void:
 	p.set_anchors_preset(Control.PRESET_CENTER)
 	p.offset_left = -560
 	p.offset_right = 560
-	p.offset_top = -330
-	p.offset_bottom = 330
+	p.offset_top = -430   # tall enough for the orders form (docs/orders.md); cards scroll past that
+	p.offset_bottom = 430
 	add_child(p)
 	var v := VBoxContainer.new()
 	v.add_theme_constant_override("separation", 14)
@@ -114,6 +122,8 @@ func _ready() -> void:
 	var slots := HBoxContainer.new()
 	slots.add_theme_constant_override("separation", 20)
 	v.add_child(slots)
+	slots.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	slots.size_flags_stretch_ratio = 12.0
 	for i in 2:
 		slots.add_child(_slot_card(i))
 	var opts := HBoxContainer.new()
@@ -131,7 +141,7 @@ func _ready() -> void:
 	_ruleset.set_item_tooltip(0, "The original rules (default)")
 	_ruleset.set_item_tooltip(1, "Ruleset v2: depots, turrets, lab research and doctrines, siege, drones, sensors, Neon Masts")
 	_ruleset.select(0)
-	_ruleset.item_selected.connect(func(_i): _fill_maps(); _refresh())
+	_ruleset.item_selected.connect(func(_i): _fill_maps(); _refill_orders(); _refresh())
 	opts.add_child(_ruleset)
 	opts.add_child(UiTheme.label("   Map", 14, Art.TEXT_DIM))
 	_map = OptionButton.new()
@@ -220,9 +230,14 @@ func _slot_card(i: int) -> Control:
 	pc.add_theme_stylebox_override("panel", UiTheme.panel(col.darkened(0.3)))
 	pc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	pc.custom_minimum_size = Vector2(0, 300)
+	# Scrolls when the orders form makes the card taller than the panel.
+	var sc := ScrollContainer.new()
+	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	pc.add_child(sc)
 	var v := VBoxContainer.new()
 	v.add_theme_constant_override("separation", 10)
-	pc.add_child(v)
+	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sc.add_child(v)
 	v.add_child(UiTheme.neon_label("PLAYER %d" % (i + 1), 22, col))
 	var slot := {}
 	var fh := HBoxContainer.new()
@@ -313,6 +328,8 @@ func _slot_card(i: int) -> Control:
 	slot = {"faction": fac, "ctrl": ctrl, "model": model, "model_box": mb, "note": note,
 		"get_row": gr, "get_btn": get_btn, "bar": bar, "get_status": gst, "remote_box": rb, "remote_model": rm,
 		"key_env": ke, "key_value": kv, "key_status": ks, "model_hint": mh, "model_touched": false}
+	v.add_child(_orders_section(slot))
+	fac.item_selected.connect(func(_i): _fill_orders(slot); _refresh())
 	ctrl.item_selected.connect(func(_i): _refresh())
 	model.item_selected.connect(func(_i):
 		slot.model_touched = true
@@ -327,6 +344,146 @@ func _slot_card(i: int) -> Control:
 	_slots.append(slot)
 	return pc
 
+# ------------------------------------------------------------------ player orders (docs/orders.md)
+## Mode, preset, form fields, notes and preview for one LLM slot. Adds its controls to `slot`.
+func _orders_section(slot: Dictionary) -> Control:
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 6)
+	box.add_child(UiTheme.label("ORDERS FROM YOU", 12, Art.TEXT_DIM))
+	var mr := HBoxContainer.new()
+	mr.add_child(_lbl("Mode"))
+	var mode := OptionButton.new()
+	for i in ORDER_MODES.size():
+		mode.add_item(ORDER_MODES[i][0])
+		mode.set_item_tooltip(i, ORDER_MODES[i][2])
+	mode.select(0)
+	mode.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	mr.add_child(mode)
+	box.add_child(mr)
+	var form := VBoxContainer.new()
+	form.add_theme_constant_override("separation", 6)
+	var pr := HBoxContainer.new()
+	pr.add_child(_lbl("Preset"))
+	var preset := OptionButton.new()
+	preset.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	pr.add_child(preset)
+	form.add_child(pr)
+	var grid := GridContainer.new()
+	grid.columns = 2
+	grid.add_theme_constant_override("h_separation", 8)
+	grid.add_theme_constant_override("v_separation", 6)
+	form.add_child(grid)
+	var nr := HBoxContainer.new()
+	nr.add_child(_lbl("Notes"))
+	var notes := LineEdit.new()
+	notes.placeholder_text = "your own instructions (optional)"
+	notes.max_length = AiOrders.NOTES_MAX_CHARS
+	notes.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	nr.add_child(notes)
+	form.add_child(nr)
+	box.add_child(form)
+	var prev := UiTheme.label("", 12, Art.TEXT_DIM)
+	prev.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	box.add_child(prev)
+	slot.merge({"orders_box": box, "order_mode": mode, "order_form": form, "order_preset": preset,
+		"order_grid": grid, "order_fields": {}, "order_notes": notes, "order_preview": prev})
+	mode.item_selected.connect(func(_i): _refresh())
+	preset.item_selected.connect(func(i: int) -> void:
+		_apply_preset(slot, i)
+		_refresh())
+	notes.text_changed.connect(func(_t): _refresh())
+	_fill_orders(slot)
+	return box
+
+## (Re)build the preset list and field menus for the slot's faction and the selected ruleset, keeping choices
+## that still exist.
+func _fill_orders(slot: Dictionary) -> void:
+	if not slot.has("order_grid"):
+		return
+	var rs := "v2" if is_v2() else "v1"
+	var fac := "hackers" if slot.faction.selected == 0 else "suits"
+	var keep := order_fields(slot)
+	var preset: OptionButton = slot.order_preset
+	preset.clear()
+	for pz in AiOrders.presets_for(rs):
+		preset.add_item(str(pz[0]))
+	preset.select(0)
+	var grid: GridContainer = slot.order_grid
+	for c in grid.get_children():
+		grid.remove_child(c)
+		c.queue_free()
+	var fields := {}
+	for f in AiOrders.fields_for(rs):
+		var ob := OptionButton.new()
+		ob.fit_to_longest_item = false
+		ob.clip_text = true
+		ob.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var opts := AiOrders.options(f, fac, rs)
+		var sel := 0
+		for j in opts.size():
+			ob.add_item("%s: %s" % [AiOrders.FIELDS[f].label, opts[j][1]])
+			ob.set_item_metadata(j, str(opts[j][0]))
+			ob.set_item_tooltip(j, str(opts[j][2]) if str(opts[j][2]) != "" else "The model decides; nothing is added.")
+			if str(opts[j][0]) == str(keep.get(f, "")):
+				sel = j
+		ob.select(sel)
+		ob.item_selected.connect(func(_i): _refresh())
+		grid.add_child(ob)
+		fields[f] = ob
+	slot.order_fields = fields
+
+func _refill_orders() -> void:
+	for s in _slots:
+		_fill_orders(s)
+
+func _apply_preset(slot: Dictionary, idx: int) -> void:
+	var presets := AiOrders.presets_for("v2" if is_v2() else "v1")
+	if idx <= 0 or idx >= presets.size():
+		return
+	var want: Dictionary = presets[idx][1]
+	for f in slot.order_fields:
+		var ob: OptionButton = slot.order_fields[f]
+		var target := str(want.get(f, ""))
+		for j in ob.item_count:
+			if str(ob.get_item_metadata(j)) == target:
+				ob.select(j)
+				break
+
+## The slot's form: {field: value} for the fields set (model-decides fields left out).
+func order_fields(slot: Dictionary) -> Dictionary:
+	var out := {}
+	for f in slot.get("order_fields", {}):
+		var ob: OptionButton = slot.order_fields[f]
+		var val := str(ob.get_item_metadata(ob.selected)) if ob.selected >= 0 else ""
+		if val != "":
+			out[f] = val
+	return out
+
+func order_mode(slot: Dictionary) -> String:
+	var m: OptionButton = slot.get("order_mode")
+	return str(ORDER_MODES[m.selected][1]) if m != null and m.selected >= 0 else "benchmark"
+
+## The strategy text this slot's model will get each turn ("" in benchmark mode or with an empty form).
+func order_strategy(slot: Dictionary) -> String:
+	if order_mode(slot) == "benchmark":
+		return ""
+	return AiOrders.compile(order_fields(slot), str(slot.order_notes.text), "hackers" if slot.faction.selected == 0 else "suits",
+		"v2" if is_v2() else "v1")
+
+func _refresh_orders(slot: Dictionary, is_llm: bool) -> void:
+	slot.orders_box.visible = is_llm
+	var m := order_mode(slot)
+	slot.order_form.visible = m != "benchmark"
+	var prev: Label = slot.order_preview
+	if m == "benchmark":
+		prev.text = "The model gets the rules and the game state, nothing else."
+		return
+	var txt := order_strategy(slot)
+	if txt == "":
+		prev.text = "No strategy set: pick a preset or fields, or type notes." + (" Live orders still work." if m == "coached" else "")
+	else:
+		prev.text = "Sent at the top of every turn (~%d tokens): %s" % [AiOrders.approx_tokens(txt), txt]
+
 func _lbl(t: String) -> Label:
 	var l := UiTheme.label(t, 14, Art.TEXT_DIM)
 	l.custom_minimum_size = Vector2(110, 0)
@@ -336,6 +493,7 @@ func _refresh() -> void:
 	var humans := 0
 	for s in _slots:
 		var c: Dictionary = CONTROLLERS[s.ctrl.selected][1]
+		_refresh_orders(s, c.type in ["llm", "remote_api"])
 		s.model_box.visible = c.type == "llm"
 		s.model_hint.visible = c.type == "llm"
 		s.remote_box.visible = c.type == "remote_api"
@@ -367,6 +525,16 @@ func _refresh() -> void:
 		if CONTROLLERS[s.ctrl.selected][1].type == "remote_api" and remote_key(s).key == "":
 			w.append("A Remote API slot has no key: paste one (or set its env var and relaunch). START is blocked until then.")
 			break
+	var n_coached := 0
+	for s in _slots:
+		if CONTROLLERS[s.ctrl.selected][1].type in ["llm", "remote_api"] and order_mode(s) == "coached":
+			n_coached += 1
+	if n_coached > 0 and humans > 0:
+		w.append("Coaching works when you spectate (no human player): set both Controllers to AI to coach.")
+	elif n_coached == 2:
+		w.append("Two coached AIs on one screen: F2 switches between their views; neither side's fog is private.")
+	elif n_coached == 1:
+		w.append("Coached AI: your view is locked to its side's fog; give orders from its thinking card (Enter focuses the order box). Coached games are unrated.")
 	if _ruleset != null and is_v2():
 		var vw := v2_warning()
 		w.append(vw if vw != "" else "Ruleset v2: depots, turrets, research, siege, drones, sensors and Neon Masts (hold most of them long enough to win).")
@@ -419,6 +587,10 @@ func build_config() -> Dictionary:
 					base["api_key_env"] = str(k.env) if str(k.env) != "" else s.key_env.text.strip_edges()
 				base["provider"] = "anthropic" if base.model.begins_with("claude") else "openai_compat"
 				base["max_think_ms"] = 30000
+		if str(base.type) in ["llm", "remote_api"] and order_mode(s) != "benchmark":
+			# Benchmark slots add nothing, so their configs stay as before (docs/orders.md).
+			base["mode"] = order_mode(s)
+			base["strategy"] = {"fields": order_fields(s), "notes": AiOrders.clean(s.order_notes.text, AiOrders.NOTES_MAX_CHARS)}
 		c.append(base)
 	var cfg := quick_config(f[0], f[1], c[0], c[1], int(_seed.value))
 	if is_v2():   # v2 only: a v1 config carries no "ruleset" key (spec-v2 §1)

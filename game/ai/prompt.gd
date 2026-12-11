@@ -249,12 +249,16 @@ static func system_prompt_rules(native_tools: bool, text_protocol: bool, max_cmd
 
 
 ## Rules-only user message: which side the model plays, then the lite state, no advisor block.
-static func user_message_rules(obs: Dictionary, ctx: Dictionary, notes: Array, faction: String, plan: bool = true) -> String:
+## `orders` (AiOrders.block, docs/orders.md): the player's ORDERS block, placed after the side line and before the
+## tick so it stays in the prompt prefix that repeats every turn. "" (benchmark mode) leaves the message unchanged.
+static func user_message_rules(obs: Dictionary, ctx: Dictionary, notes: Array, faction: String, plan: bool = true, orders: String = "") -> String:
 	var f := faction if faction in ["hackers", "suits"] else String(obs.get("faction", "hackers"))
 	var head := "You play the %s." % ("CORPORATE SUITS" if f == "suits" else "HACKERS")
 	var mt: int = int(ctx.get("max_ticks", 0))
 	if mt > 0:
 		head += " Tick limit %d." % mt
+	if orders != "":
+		head += "\n" + orders
 	# No per-turn cost line: scripted recordings take 0 ms, so training prompts could never show it (the system
 	# prompt states that thinking time is game time).
 	return head + "\n" + user_message_lite(obs, ctx, notes, {}, false, plan, true, false)

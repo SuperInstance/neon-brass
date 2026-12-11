@@ -76,6 +76,7 @@ Optional LLM keys:
 - `temperature`
 - `num_ctx`
 - `effort` (Anthropic, default `low`)
+- `mode` (`benchmark` default, `strategy`, `coached`), `strategy` (text or `{fields, notes}`), `orders` (coached: `[{tick, text}]`): the player's own strategy and live orders, sent in an ORDERS block at the top of the user message and never in the system prompt. See [orders.md](orders.md).
 
 API keys are read only from the environment variable named by `api_key_env`, never from config files.
 

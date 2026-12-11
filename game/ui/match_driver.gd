@@ -234,6 +234,18 @@ func submit_human(player: int, cmd: Dictionary) -> Dictionary:
 	human_result.emit(cmd, r)
 	return r
 
+## Player orders (docs/orders.md): a live order to a coached LLM seat ("" clears it) -> MatchRunner.submit_order.
+func submit_order(player: int, text: String) -> Dictionary:
+	if finished or runner == null:
+		return {"ok": false, "error": "match_over"}
+	return runner.submit_order(player, text)
+
+## Orders mode of a seat ("benchmark" | "strategy" | "coached"); replays and humans are "benchmark".
+func orders_mode(p: int) -> String:
+	if p < 0 or p > 1 or replay_mode or runner == null:
+		return "benchmark"
+	return str(runner.agents[p].get("orders_mode", "benchmark"))
+
 ## Stop the match early (quit/surrender): writes trace end + replay.
 func end_match() -> void:
 	if runner and not runner.finished:
