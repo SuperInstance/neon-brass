@@ -92,6 +92,10 @@ What a row says:
     line must not leave out the main army's order.
   - An empty army is never "gathered".
   - Reasons of commands cut by the 12-command cap are left out.
+  - Every reason that comes with an order says something. The 2026-12-11 pilot audit (every reason from 24 games
+    through `plan_text`) found three silent ones: focus fire, escorts and a worker resuming a site. 45 of 208 rows
+    with an attack order had a PLAN line without it, some saying "Nothing needs new orders". Fixed in 7aa07ea
+    (text only: the 24 games replay with the same commands, results and final hashes).
 - **Tool calls:** the commands the sim accepted, 1–12 per row.
 - **Build tiles:** the bot often builds on tiles that the state doesn't list. In 539 builds from 40 league games,
   394 (73%) were unlisted: all sensors, 87% of turrets and about 60% of home buildings. The sim accepts them, because
