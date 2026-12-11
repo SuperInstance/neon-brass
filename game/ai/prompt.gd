@@ -288,9 +288,9 @@ static func _system_prompt_rules_v2(native_tools: bool, text_protocol: bool, max
 	lines.append("")
 	lines.append("EACH TURN")
 	if json_obs:
-		lines.append("- You get the state as a JSON observation. Use only the ids, build spots, expansion sites and brass nodes it lists.")
+		lines.append("- You get the state as a JSON observation. Use only the ids and brass nodes it lists; build where the placement rule allows.")
 	else:
-		lines.append("- You get the state. Use only the ids, build spots, expansion sites and brass nodes it lists.")
+		lines.append("- You get the state. Use only the ids and brass nodes it lists; build where the placement rule allows.")
 	if plan:
 		lines.append("- Start with one line PLAN: 1-2 short sentences on what you are doing now and why. Spectators read it.")
 		lines.append("- Then at most %d tool calls. No other text." % max_cmds)

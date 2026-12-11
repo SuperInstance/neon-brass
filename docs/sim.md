@@ -296,7 +296,7 @@ Gather, deposit and build walk to the one-tile ring around the node or building 
   9. not enough brass: `cant_afford`
 - **Effects.**
   - When a research finishes, every own unit and building is rebuilt from data base values plus every done effect (`Player.fx`, never compounded). Effects also apply at spawn.
-  - Percent effects round half up: `(v * pct + 50) / 100`. This is deliberate: truncation would make `weapons` (+15 %) a no-op on the 6-damage Cutout and the 5-damage drone.
+  - Percent effects round half up: `(v * pct + 50) / 100`. This is deliberate: truncation would make `weapons` (+15 %) a no-op on the 6-damage Cutout and drone.
   - `hp_pct` raises current hp by the max-hp increase, including on buildings under construction.
   - Hijack recomputes the worker for its new owner.
 - **Doctrine** is stored on the lab (`Ent.doctrine`) from the start of its research. It is shown on visible enemy labs and remembered with the building in `known`, as a ninth field of the known entry.

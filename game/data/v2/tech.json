@@ -61,8 +61,8 @@
  "swarm": {
   "name": "Swarm",
   "faction": "hackers",
-  "cost": 200,
-  "ticks": 1200,
+  "cost": 150,
+  "ticks": 900,
   "requires": "lab",
   "doctrine": true,
   "effects": [
@@ -88,14 +88,22 @@
     "types": [
      "infantry"
     ]
+   },
+   {
+    "key": "hp_pct",
+    "value": 20,
+    "types": [
+     "infantry",
+     "antiarmor"
+    ]
    }
   ]
  },
  "overclock": {
   "name": "Overclock",
   "faction": "hackers",
-  "cost": 200,
-  "ticks": 1200,
+  "cost": 150,
+  "ticks": 900,
   "requires": "lab",
   "doctrine": true,
   "effects": [
@@ -119,8 +127,8 @@
  "fortress": {
   "name": "Fortress",
   "faction": "suits",
-  "cost": 200,
-  "ticks": 1200,
+  "cost": 150,
+  "ticks": 900,
   "requires": "lab",
   "doctrine": true,
   "effects": [
@@ -141,8 +149,17 @@
    {
     "key": "armor_add",
     "value": 1,
+    "types": "army"
+   },
+   {
+    "key": "hp_pct",
+    "value": 25,
     "types": [
-     "infantry"
+     "hq",
+     "depot",
+     "barracks",
+     "factory",
+     "lab"
     ]
    }
   ]
@@ -150,11 +167,19 @@
  "drone_wing": {
   "name": "Drone Wing",
   "faction": "suits",
-  "cost": 200,
-  "ticks": 1200,
+  "cost": 150,
+  "ticks": 900,
   "requires": "lab",
   "doctrine": true,
-  "effects": [],
+  "effects": [
+   {
+    "key": "hp_pct",
+    "value": 25,
+    "types": [
+     "drone"
+    ]
+   }
+  ],
   "_doc": "unlocks the drone (units.json drone.suits.requires_tech) at the R&D Floor"
  }
 }

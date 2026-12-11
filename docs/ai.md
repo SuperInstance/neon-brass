@@ -257,12 +257,12 @@ Presets (overlays on any level):
 |---|---|
 | `rush` | 3 barracks on one base, infantry, first wave 6 at 1800 at their economy; no factory, lab or expansion |
 | `timing` | early factories and lab, weapons + armor, one strong tank/siege wave of 16 at 6000, expands after |
-| `boom` | expand at 1500 to 4 bases, 44 workers, logistics first, late big army |
-| `turtle` | 3 turrets per base from 2000, Fortress (Overclock for Hackers), siege-heavy, attacks late with a 1.5× advantage |
+| `boom` | expand at 1500 to 4 bases, 44 workers, logistics first, a turret and a home guard of 2 from 2400, factory at 3600, big army from 9000 |
+| `turtle` | 3 turrets per base from 2000, Fortress at 3000 (Overclock for Hackers), barracks at 5 workers, second base at 3600, siege-heavy, attacks from 9000 with a 1.3× advantage; meets attacks in the field (no `hold_home`) |
 | `swarm` | Swarm doctrine at 2400, 4 barracks, infantry and antiarmor, hijack |
 | `overclock` | Overclock at 3000, 3 factories, tanks, jam |
-| `fortress` | Fortress at 3000, 2 turrets per base, infantry and siege |
-| `drone_wing` | Drone Wing at 2400, drones, a harass squad of 4 at their economy |
+| `fortress` | Fortress at 3000, 2 turrets per base, infantry and siege; meets attacks in the field (no `hold_home`) |
+| `drone_wing` | lab at 3600, Drone Wing at 4200, drones, a harass squad of 4 at their economy from 6000 |
 | `mast` | mast squad of 6 from 1800, waves go for masts |
 | `harass` | raid squad of 6 from 2400, waves go for their economy |
 | `adaptive` | `adaptive`, counter 0.7, early scouting and rescouting, sweeps, 2 sensors |

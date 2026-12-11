@@ -74,6 +74,14 @@ What a row says:
   - An empty army is never "gathered".
   - Reasons of commands cut by the 12-command cap are left out.
 - **Tool calls:** the commands the sim accepted, 1–12 per row.
+- **Build tiles:** the bot often builds on tiles that the state doesn't list. In 539 builds from 40 league games,
+  394 (73%) were unlisted: all sensors, 87% of turrets and about 60% of home buildings. The sim accepts them, because
+  v2 placement only needs the footprint in the map, explored, and clear of terrain, buildings and brass nodes. The v2
+  rules used to say "Use only the ... build spots ... it lists", which these rows would contradict. Decided
+  2026-12-11: the v2 rules now state the real placement rule, and the turn line says "Use only the ids and brass nodes
+  it lists; build where the placement rule allows". The bot and the sim are unchanged, so balance is unaffected. The
+  v2 system prompt is 9,609 chars (~2,402 tokens at chars/4). The judged scorer checks the same rule instead of
+  treating every unlisted tile as bad.
 - **Metadata:** match id, seed, map, ruleset, git sha, variant, archetype, faction, opponent and its rating, tick,
   decision interval, won.
 
@@ -103,6 +111,33 @@ What a row says:
 - **Eval, in game:** normal and hard, seeds 900000–900004, both orders, 10 games each (the standing baseline), now on v2.
 - **Eval, judged:** the Halo decision items are rebuilt from v2 games on the eval seeds. This needs the Halo folder's
   v2 port: tool schema, items, scorer, exporter, game copy.
+
+## Dependencies and gates
+
+Nothing starts before its inputs are done. Work that runs early is preparation only (code, tests, plans) and is
+redone or re-checked on the frozen commit.
+
+| Step | Waits for | Runs early as preparation (redone after the freeze) |
+|---|---|---|
+| **Freeze v2** | Balance round decided; full validation and every gate passing on the exact final tree; player-orders merged only if benchmark-mode prompts are proven byte-identical (else merged after the data run) | — |
+| Pilot (~20 games → rows → validator) | Freeze | Pipeline smoke on old v2 traces (done: 535 rows valid) |
+| Production games (local + cloud) | Freeze; Akshay approves this plan and the pilot rows; cloud determinism re-checked on the frozen sha (cloud games are used only if identical to local) | Cloud runner built and smoke-tested on pre-freeze code |
+| Dataset build and checks | All production games collected (ledger complete, every pairing once) | — |
+| SFT launch | Dataset checks pass; Akshay reads the sample rows; cost estimate given | Training config |
+| v2 eval items (judged eval) | Freeze; halo_task v2 port merged; built from frozen-commit games on eval seeds into a new versioned path | Port code and tests (no hardcoded rule values) |
+| GRPO run | SFT checkpoint evaluated; pool rebuilt from frozen-commit traces | Env port and small noise study on pre-freeze rules (indicative only) |
+| Sonnet scoreboard (~50 games) | Freeze; a trained checkpoint to rank | Plan and cost estimate |
+| Submission and publishing | Final checkpoint chosen; Akshay's word to publish | Compliance checklist, writeup outline, partner-track research |
+
+The final validation and the gates run on a copy of the repo at the exact final commit (`git archive`), not on the
+balance-round scratch copies. Those were built from d04d009 plus data edits and lack the later bot-code changes.
+
+Follow-ups found by the player-orders merge check (`harness/prompt_identity.py`, branch akshay-rakheja/orders-merge):
+- **Orders games in an export.** `halo_export` must skip or tag decisions whose orders mode isn't benchmark before any
+  strategy or coached games share an exported directory. Row metadata doesn't record the mode today.
+- **Command limit for LLM seats.** Every LLM seat in evals and on the scoreboard must use `max_commands` 12, as the
+  teachers do. The default of 6 renders a different system prompt from the one the model was trained on.
+- **Re-check after the balance commit.** Rerun `prompt_identity.py` comparing the new head with the re-merged tree.
 
 ## Open for Akshay
 
