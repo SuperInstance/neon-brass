@@ -172,6 +172,8 @@ func run(t) -> bool:
 	# per-faction overrides: each layer's override applies right after that layer, so a later layer wins
 	t.eq(int(BotV2.config_for("hard", {}, "hackers").scout_at), 2400, "hard Hackers scout later (level override)")
 	t.eq(int(BotV2.config_for("hard", {}, "suits").scout_at), 1200, "hard Suits keep the level value")
+	t.eq(int(BotV2.config_for("hard", {}, "suits").max_barracks), 3, "hard Suits may build a third barracks (level override)")
+	t.eq(int(BotV2.config_for("hard", {}, "hackers").max_barracks), 2, "... hard Hackers keep two")
 	t.eq(int(BotV2.config_for("hard", {"tune": {"scout_at": 600}}, "hackers").scout_at), 600, "tune beats a level faction override")
 	var pf := BotV2.config_for("hard", {"tune": {"hackers": {"workers": 14}}}, "hackers")
 	t.eq(int(pf.workers), 14, "tune faction override applies")

@@ -99,11 +99,11 @@ const LEVELS := {
 	# (once its army is worth the enemy army it knows of), spending on army rather than turrets, teching later,
 	# taking masts sooner, scouting and countering more, re-issuing faster, attacking at a smaller edge and
 	# hitting back when an attack breaks on its defence. As Hackers it scouts later with infantry instead of a
-	# worker, so the scout can hijack the enemy's expansion builder. (Adaptive and turrets lost games against
-	# normal once normal held at home.)
+	# worker, so the scout can hijack the enemy's expansion builder; as Suits it may build a third barracks.
+	# (Adaptive and turrets lost games against normal once normal held at home.)
 	"hard": {"reissue": 60, "expand_at": 2400, "max_bases": 3, "safe_expand": true, "turrets": 0, "lab_at": 7200,
 		"doctrine_at": 8400, "counter": 0.6, "advantage": 1.1, "mast_squad": 3, "mast_at": 3000, "scout_at": 1200,
-		"rescout": 2400, "counter_attack": true, "hackers": {"scout_at": 2400}},
+		"rescout": 2400, "counter_attack": true, "hackers": {"scout_at": 2400}, "suits": {"max_barracks": 3}},
 }
 
 ## Style overlays on a level: {"level": "hard", "preset": "turtle"}. Each one leans on one mechanic.
