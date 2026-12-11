@@ -271,25 +271,29 @@ A doctrine preset played by the other faction takes the same-style doctrine of i
 
 #### Results (real headless v2 games)
 
-All games are real headless matches on district_two, canal_cross and long_haul, with all four faction pairs, both seat orders and `max_ticks` 72000, run three at a time. The level batches used seeds 600–603, which were not used for tuning (96 games per pairing). Hard vs normal was run on the final code; normal vs easy was run one change earlier, and that change (hard's Hackers scouting and the per-faction layering) leaves normal and easy identical:
+All games are real headless matches on district_two, canal_cross and long_haul, with all four faction pairs, both seat orders and `max_ticks` 72000, run three at a time. Round 2 final code (936c51e) on seeds 850–853, which no tuning decision used (96 games per pairing; normal vs easy ran on 3a0645b, and later changes touch only the hard level). The round-1 code (2512dc1) on the same seeds is shown for comparison:
 
-| Pairing | Result | Minutes, median [range] | 8–20 min | End reasons |
-|---|---|---|---|---|
-| normal vs easy | normal wins 82/96 (85.4%) | 10.7 [8.3–17.1] | 100% | hq 95, elimination 1 |
-| hard vs normal | hard wins 74/96 (77.1%) | 9.5 [7.2–25.8] | 85% | hq 77, mast 16, elimination 3 |
+| Pairing | Round 2 | Round-1 code, same seeds | Minutes, median [range] | 8–20 min | End reasons |
+|---|---|---|---|---|---|
+| normal vs easy | normal wins 96/96 (100%) | 82/96 (85.4%) | 8.4 [5.7–18.2] | 51% | hq 96 |
+| hard vs normal | hard wins 79/96 (82.3%) | 70/96 (72.9%) | 8.5 [5.9–16.2] | 62% | hq 88, mast 8 |
 
-Rejected commands: easy 0 of 14,905 and normal 0 of 52,730 (normal vs easy); hard 33 of 38,058 (0.09%) and normal 4 of 26,802 (hard vs normal), all expansion depots on a spot that was blocked or not yet explored. No game reached the tick cap and no bot got stuck.
+Rejected commands: none (easy 0 of 12,133, normal 0 of 24,552 against easy and 0 of 27,420 against hard, hard 0 of 36,965). No game reached the tick cap. One of 384 seats was supply-blocked (600+ ticks at the cap with 250+ brass): a normal seat, for 693 ticks; the round-1 code had 12 of 384. Other seed sets with the final hard: 82/96 on seeds 890–893. The code one change earlier (without the Suits barracks) won 80/96 on seeds 840–843 and 82/96 on 830–833.
 
-Hard against normal, by hard's faction and opponent (wins out of 8):
+Normal won every cell against easy (8/8 each). The round-1 code won canal_cross Hackers vs Suits 0/8 and Suits vs Suits 2/8. Hard against normal, by hard's faction and opponent (wins out of 8, seeds 850–853):
 
 | hard / normal | canal_cross | district_two | long_haul |
 |---|---|---|---|
-| Suits / Hackers | 8 | 8 | 7 |
-| Suits / Suits | 7 | 8 | 5 |
-| Hackers / Hackers | 8 | 3 | 8 |
-| Hackers / Suits | 4 | 3 | 5 |
+| Suits / Hackers | 4 | 1 | 6 |
+| Suits / Suits | 8 | 7 | 7 |
+| Hackers / Hackers | 7 | 8 | 8 |
+| Hackers / Suits | 8 | 7 | 8 |
 
-Hard won 43 of 48 games as Suits and 31 of 48 as Hackers. Before hard's Hackers scouted with infantry (the previous code, same seeds) it won 61 of 96, only 18 of 48 as Hackers, and none of its 16 Hackers games on district_two. The factions are far apart: Suits beat Hackers in 21 of 24 normal-vs-normal games on seeds 720–723 (Hackers 0 of 12 in the first seat, 3 of 12 in the second). That is a balance question for the sim lane; hard is measured across all four faction pairs anyway.
+Hard won 46 of 48 games as Hackers and 33 of 48 as Suits. The round-1 code's worst cells on these seeds were long_haul Suits vs Hackers (0/8) and district_two Hackers vs Suits (1/8). Now the weak cell is hard as Suits against normal Hackers, worst on district_two. With the final code, on seeds 850–893, hard won 99 of 168 such games (59%), 27 of 64 (42%) on district_two. That is mostly faction balance. At equal level on seeds 850–853, Suits won 2 of 24 cross-faction normal games and 6 of 24 hard games, and 0 of 8 on district_two at both levels (the round-1 code: 6 and 8 of 24). Hackers workers are cheaper and faster with the same carry. In the district_two normal game on seed 850 (Suits in the first seat), Hackers gathered 6,575 brass and Suits 5,350 by tick 9,893. The balance numbers are reported to the lead, since the data is theirs.
+
+Supply blocks (round 2). The league found seats sitting at the population cap with brass in hand. Root cause: home placement tried only the sim's three `build_spots` and 72 fixed ring points. A full base used them all up, so the depot failed placement silently and stayed at the head of the plan, and brass piled up at the cap. The fix is the crowded-spot scan (Placement, above). Supply also never waits for an expansion, and an essential build that finds no spot or builder says so. The league was regenerated with fresh seeds by `variant_league.py gen --ruleset v2 --variants 30 --games 300 --anchor-frac 0.2 --seed 21 --seed-start 46000`. On it, seats blocked 600+ ticks with 250+ brass went from 147 of 600 (24.5%; those seats lost 61) to 6 of 600 (1.0%; those seats lost none). The remaining blocks come late in fights: a turtle with no spot for another turret, or depots lost or rebuilt during a defence.
+
+Game lengths in that league: median 10.5 min before and 10.4 min after; 10–15 min 41% before and 41% after; 7 tick-cap games before and none after. The level bars run shorter (medians 8.4 and 8.5 min).
 
 Presets at level normal against plain normal (seeds 700–701, 12 games each, the preset seat plays both factions). The win rates say how strong each style is against a balanced build; the counts are per game and show that each preset plays its own way:
 
@@ -311,7 +315,8 @@ Presets at level normal against plain normal (seeds 700–701, 12 games each, th
 Adaptive (level normal) against each preset (seeds 710, 12 games per preset, both factions each). It named the expected plan in every pairing: rush → turrets and counters at home; turtle and Fortress → siege and expand; boom → timing attack on the expansion; mast → mast squad of 7; Swarm → tanks and splash; Drone Wing → rifle infantry guard and turrets; Overclock → antiarmor. It also switches back and forth as evidence comes and goes (a turret sighting reads as a turtle, a brief enemy mast lead as a mast plan). It won 61 of 96: rush 8, boom 5, turtle 11, swarm 9, overclock 4, fortress 8, drone_wing 10, mast 6 (of 12 each).
 
 Known weaknesses:
-- Suits beat Hackers in most games at equal level (above); hard as Hackers still loses most of its games against Suits on district_two, and the Hackers mirror there.
+- Hackers beat Suits in most games at equal level (above), a balance question for the lead. Hard as Suits against normal Hackers wins only about 42% on district_two, and a cell of 8 games there can show 1/8.
+- A few supply blocks remain in late fights (6 of 600 league seats, all of them won): a turtle with no spot for another turret, or depots lost or rebuilt during a defence.
 - A lone builder is still hijacked fairly often: the escort does not always reach the builder before the enemy scout does. The site is resumed once the enemy has gone (at most 3 times).
 - The turtle and fortress presets rarely attack and lose to plain normal, by masts or by a maxed army. They suit league variety, not strength.
 - Adaptive's plan can flip between responses within a game.
