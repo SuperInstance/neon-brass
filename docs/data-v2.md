@@ -1,8 +1,8 @@
 # Ruleset v2 SFT data: plan and production run (Halo entry, 2026-12-11)
 
 Status: **approved and run.** Akshay approved this plan and the pilot rows on 2026-12-11. The 20,000 games ran and were
-audited the same day at the frozen commit e1848e0 (§7). One decision is open before training: the opponent rating cut
-(§7.4). The cut in §4 leaves most variants with no rows.
+audited the same day at the frozen commit e1848e0 (§7). Akshay chose the paced-median opponent cut (§7.4) on
+2026-12-11: the training set is `sft_v2d_cmed` (54,931 train / 1,411 val rows).
 
 The Halo entry trains and is judged on ruleset v2 (decision of 2026-12-11). v1 rows (SFT v1–v3) don't carry over:
 - the rules prompt differs;
@@ -84,7 +84,7 @@ archetypes, anchor share, seeds. `harness/tests/test_league_v2.py::test_balanced
 4. **Select:** `select --cap-per-variant C --balance-factions`.
    - Proposed C = 150, giving a target of ~60k train rows (SFT v3 had 44k).
    - Rows are ~6.5k Gemma tokens, not the ~3.5k estimated from characters: the chat template also renders the 14 tool
-     schemas (§7.5). Training needs `max_length` 8192, the game's llama-server context.
+     schemas (§7.5). `max_length` must be at least the longest row (7,403), or a cut row loses its answer (§7.5).
 5. **Split:** validation is held out by whole game (~2.5%), so no game has rows on both sides.
 
 What a row says:
@@ -131,6 +131,8 @@ What a row says:
   - lr 5e-5, cosine schedule;
   - 32 rows per step;
   - `max_length` 8192, not v3's 6144: v2 rows are ~6.5k tokens and 6144 cuts the answer off ~70% of them (§7.5).
+    8192 is a truncation cap, not a model limit (Gemma 4 E2B takes 131,072 positions). With packing off a batch pads
+    only to its longest row, so the cap doesn't change the cost; the rows' length does (~2.4× SFT v3's tokens).
 
   A cost estimate comes before launch.
 - **Eval, in game:** normal and hard, seeds 900000–900004, both orders, 10 games each (the standing baseline), now on v2.
@@ -214,8 +216,8 @@ which Akshay approved together with it. Both sets are built; nothing else differ
 Projected from the games (before faction balance): cut 900 → ~41k rows, 229 variants without rows; 800 → ~58k, 115;
 700 → ~70k, 31; 0 → ~75k, 0.
 
-Recommended: the median. It is still "wins over the stronger half of the field", and it is the only one of the two that
-meets the plan's aims. Any other cut is a ten-minute rebuild (`finish.sh CUT NAME`).
+Recommended and chosen (Akshay, 2026-12-11): the median. It is still "wins over the stronger half of the field", and
+it is the only one of the two that meets the plan's aims. Any other cut is a ten-minute rebuild (`finish.sh CUT NAME`).
 
 ### 7.5 Checks (both sets)
 
@@ -226,8 +228,9 @@ meets the plan's aims. Any other cut is a ten-minute rebuild (`finish.sh CUT NAM
 - Template parity: the HF render equals llama-server's render of the GGUF on 21 rows each of median train, median val and
   1000 train (prompt and full).
 - **Tokens per row** (Gemma tokenizer, full render): median 6,451, p95 6,902, max 7,403. The system prompt is 3,122
-  tokens, the 14 tool schemas 1,680, the state ~1,700 and the answer ~120. About 70% of rows exceed 6144, so training
-  uses `max_length` 8192, the context the game gives llama-server.
+  tokens, the 14 tool schemas 1,680, the state ~1,700 and the answer ~120. About 70% of rows exceed v3's `max_length`
+  6144, so training uses 8192: the smallest round cap above the longest row, and the context the game gives
+  llama-server (`game/ai/model_downloader.gd`), so training rows fit the window the model plays in.
 - The "≤ 2,500 tokens" prompt budget (docs/depth.md P5) has always been counted as chars/4: v1's "1,040 tokens" is
   4,141 chars. By that count v2 is 2,420. By Gemma's tokenizer v1 is 1,329 tokens and v2 is 3,122.
 
@@ -260,9 +263,6 @@ Follow-ups found by the player-orders merge check (`harness/prompt_identity.py`,
 
 ## Open for Akshay
 
-- **Opponent cut (§7.4).** The approved cut is opponent rated ≥ 1000, which gives 22.6k rows from 177 of 500 variants.
-  The alternative is the paced field's median (632.1), which gives 56.3k rows from 486 variants. Both sets are built and
-  pass every check. Recommended: the median.
-- **Training length.** `max_length` 8192, not 6144 (§7.5), so each step costs ~1.3× more than v3's recipe. The cost
-  estimate before launch uses 8192.
-- Decided 2026-12-11: 20k games; cap 150 per variant; PLAN line style as in the pilot rows.
+- **SFT spend.** The estimate comes before launch. Rows are ~2.4× SFT v3's tokens; `max_length` 8192 itself adds no cost.
+- Decided 2026-12-11: 20k games; cap 150 per variant; PLAN line style as in the pilot rows; opponent cut at the paced
+  median (632.1), so the training set is `sft_v2d_cmed`.
