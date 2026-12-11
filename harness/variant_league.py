@@ -378,6 +378,7 @@ V2_COMMON = {
     "all_in": [False, False, False, True], "hijack": [True, False], "value_compare": [True, True, False],
     "target": ["hq", "hq", "economy", "army", "masts"], "harass": [0, 0, 0, 2, 3], "harass_at": (1800, 4800),
     "focus_fire": [False, False, True], "counter_attack": [False, True],
+    "hold_home": [True, True, False], "safe_expand": [False, True],
 }
 _NO_DOCTRINE = {"hackers": {"doctrine": "none"}, "suits": {"doctrine": "none"}}
 V2_ARCHETYPES = {
@@ -411,7 +412,7 @@ V2_ARCHETYPES = {
                "mast_at": (2400, 4800),
                "harass": 0, "comp": {"infantry": (1, 3), "antiarmor": (1, 3), "tank": (1, 3), "siege": (2, 4), "drone": 0},
                "first_wave": (18, 24), "attack_after": (10800, 14400), "advantage": (1.3, 2.0), "all_in": False,
-               "counter_attack": True},
+               "counter_attack": True, "hold_home": True},
     # tech: one archetype per doctrine (each pinned to the doctrine's faction)
     "tech_swarm": {"hackers": {"doctrine": "swarm"}, "lab_at": (1800, 2400), "doctrine_at": (2400, 3000),
                    "upgrades": [["weapons", "mobility"], ["weapons"], ["weapons", "armor"]], "max_barracks": (3, 4),
