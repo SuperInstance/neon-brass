@@ -22,6 +22,9 @@ extends "res://ai/controller.gd"
 ##   In v2 every prompt is rules-only (docs/spec-v2.md, rules-only principle): "lite" and "rules" both give the v2
 ##   rules prompt and text state with no advisor, "full" the v2 rules prompt with the JSON observation. Tools come
 ##   from tools_v2.json and validation uses the v2 table.
+##   mode: "benchmark" (default) | "strategy" | "coached"; strategy: text or {fields, notes} (docs/orders.md, AiOrders).
+##   Player orders never touch the system prompt: the ORDERS block goes at the top of the user message, and only in
+##   strategy / coached mode. Benchmark mode ignores strategy and orders, so its prompts are unchanged.
 
 const _Prompt = preload("res://ai/prompt.gd")
 const _Tools = preload("res://ai/tools.gd")
@@ -29,6 +32,7 @@ const _Reasoning = preload("res://ai/reasoning.gd")
 const _Repair = preload("res://ai/repair.gd")
 const _Advisor = preload("res://ai/advisor.gd")
 const _Rules = preload("res://ai/game_rules.gd")
+const _Orders = preload("res://ai/orders.gd")
 
 var client: RefCounted
 var notes = _Prompt.Notes.new()
@@ -46,6 +50,12 @@ var max_commands := 6
 var plan := true
 var _advice: Dictionary = {}
 var _ruleset := "v1"
+## Player orders (AiOrders): the mode, the configured strategy and the current live order (coached only).
+var orders_mode := _Orders.DEFAULT_MODE
+var _strategy_cfg: Variant = ""
+var order_text := ""
+var order_tick := -1
+var _orders_block := ""
 
 
 func _init(p_player: int = 0, p_config: Dictionary = {}, p_faction: String = "", p_client: RefCounted = null) -> void:
@@ -58,6 +68,8 @@ func _init(p_player: int = 0, p_config: Dictionary = {}, p_faction: String = "",
 	advisor_pick = use_advisor and bool(p_config.get("advisor_pick", true))
 	plan = lite and bool(p_config.get("plan", true))
 	max_commands = clampi(int(p_config.get("max_commands", 6 if lite else _Tools.MAX_COMMANDS)), 1, _Tools.MAX_COMMANDS)
+	orders_mode = _Orders.mode_of(p_config)
+	_strategy_cfg = p_config.get("strategy", "")
 	if lite and client != null and String(client.backend) in ["ollama", "llama_server", "mlx"] \
 			and typeof(client.get("extra")) == TYPE_DICTIONARY:
 		if not client.extra.has("think"):
@@ -78,7 +90,39 @@ func prompt_meta() -> Dictionary:
 		pm["ruleset"] = "v2"
 		pm["prompt_style"] = "full" if not lite else "rules"
 		pm["advisor"] = false
+	if orders_mode != _Orders.DEFAULT_MODE:   # benchmark prompt_meta stays as it was
+		pm["orders_mode"] = orders_mode
+		pm["orders_block"] = _orders_block
+		if order_tick >= 0:
+			pm["order"] = order_text
+			pm["order_tick"] = order_tick
 	return pm
+
+
+## Live order from the player (coached mode only; "" clears it). Returns false when this seat's mode does not take
+## live orders. The order reaches the model on its next decision (MatchRunner.submit_order also wakes the seat).
+func set_order(text: String, tick: int) -> bool:
+	if orders_mode != "coached":
+		return false
+	order_text = _Orders.clean(text, _Orders.ORDER_MAX_CHARS)
+	order_tick = tick if order_text != "" else -1
+	return true
+
+
+## This seat's strategy text for its faction and ruleset ("" in benchmark mode).
+func strategy_text(ruleset: String = "") -> String:
+	if orders_mode == _Orders.DEFAULT_MODE:
+		return ""
+	return _Orders.strategy_text(_strategy_cfg, faction, ruleset if ruleset != "" else _ruleset)
+
+
+## The ORDERS block for this turn ("" in benchmark mode or with nothing to say).
+func orders_block(obs: Dictionary, ctx: Dictionary) -> String:
+	if orders_mode == _Orders.DEFAULT_MODE:
+		return ""
+	var now := int(obs.get("tick", ctx.get("tick", 0)))
+	var live := orders_mode == "coached" and order_tick >= 0
+	return _Orders.block(strategy_text(ruleset_for(obs, ctx)), order_text if live else "", order_tick if live else -1, now)
 
 
 ## The ruleset to play: obs.ruleset (spec-v2 §1), else ctx.ruleset, else this controller's config "ruleset", else v1.
@@ -103,6 +147,7 @@ func abort() -> void:
 func build_messages(obs: Dictionary, ctx: Dictionary) -> Array:
 	var f := faction if faction != "" else String(obs.get("faction", "hackers"))
 	_ruleset = ruleset_for(obs, ctx)
+	_orders_block = orders_block(obs, ctx)
 	var sys: String
 	var user: String
 	if lite:
@@ -111,16 +156,18 @@ func build_messages(obs: Dictionary, ctx: Dictionary) -> Array:
 			"advisor_pick": advisor_pick, "plan": plan, "rules": rules_only}
 		if _ruleset == "v2":
 			opts["ruleset"] = "v2"
+		if _orders_block != "":
+			opts["orders"] = _orders_block
 		var lm := lite_messages(obs, ctx, f, notes.get_all(), opts)
 		_advice = lm.advice
 		sys = lm.system
 		user = lm.user
 	elif _ruleset == "v2":
 		sys = _Prompt.system_prompt(f, client.native_tools, client.hybrid_prompt, "v2")
-		user = _Prompt.user_message(obs, ctx, notes.get_all())
+		user = _with_orders(_orders_block, _Prompt.user_message(obs, ctx, notes.get_all()))
 	else:
 		sys = _Prompt.system_prompt(f, client.native_tools, client.hybrid_prompt)
-		user = _Prompt.user_message(obs, ctx, notes.get_all())
+		user = _with_orders(_orders_block, _Prompt.user_message(obs, ctx, notes.get_all()))
 	_system_hash = str(sys.hash())
 	return [{"role": "system", "content": sys}, {"role": "user", "content": user}]
 
@@ -130,7 +177,9 @@ func build_messages(obs: Dictionary, ctx: Dictionary) -> Array:
 ## opts: native_tools (true), hybrid_prompt (false), max_commands (6), advisor (true),
 ## advisor_pick (true), plan (true), rules (false: the rules-only prompt, no advisor),
 ## ruleset (default obs.ruleset, else v1). v2 is always the rules-only prompt with no advisor (spec-v2 rules-only principle).
+## orders ("": AiOrders.block, docs/orders.md): the player's ORDERS block; it goes in the user message, never the system.
 static func lite_messages(obs: Dictionary, ctx: Dictionary, f: String, note_list: Array, opts: Dictionary) -> Dictionary:
+	var ob := String(opts.get("orders", ""))
 	var native: bool = bool(opts.get("native_tools", true))
 	var hybrid: bool = bool(opts.get("hybrid_prompt", false))
 	var adv_on: bool = bool(opts.get("advisor", true))
@@ -139,16 +188,21 @@ static func lite_messages(obs: Dictionary, ctx: Dictionary, f: String, note_list
 	var mc: int = clampi(int(opts.get("max_commands", 6)), 1, _Tools.MAX_COMMANDS)
 	if _Rules.ruleset_of(obs, String(opts.get("ruleset", "v1"))) == "v2":
 		return {"system": _Prompt.system_prompt_rules(native, hybrid, mc, pl, "v2"),
-			"user": _Prompt.user_message_rules(obs, ctx, note_list, f, pl), "advice": {}}
+			"user": _Prompt.user_message_rules(obs, ctx, note_list, f, pl, ob), "advice": {}}
 	if bool(opts.get("rules", false)):
 		return {"system": _Prompt.system_prompt_rules(native, hybrid, mc, pl),
-			"user": _Prompt.user_message_rules(obs, ctx, note_list, f, pl), "advice": {}}
+			"user": _Prompt.user_message_rules(obs, ctx, note_list, f, pl, ob), "advice": {}}
 	var advice: Dictionary = _Advisor.advise(obs) if adv_on else {}
 	if pick and not advice.is_empty():
 		advice["pick"] = true
 	return {"system": _Prompt.system_prompt_lite(f, native, hybrid, mc, pick, pl),
-		"user": _Prompt.user_message_lite(obs, ctx, note_list, advice, (not native) or hybrid, pl),
+		"user": _with_orders(ob, _Prompt.user_message_lite(obs, ctx, note_list, advice, (not native) or hybrid, pl)),
 		"advice": advice}
+
+
+## Paths without a side line (v1 lite, JSON observation): the ORDERS block opens the user message.
+static func _with_orders(block: String, user: String) -> String:
+	return user if block == "" else block + "\n" + user
 
 
 func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:

@@ -20,6 +20,8 @@ extends Node
 ##   --hotseat-check[=dir]            DEV: --play --p1=human, F4 handover through real input (#20)
 ##   --v2-ui-check[=dir]              DEV: --play --ruleset=v2 [--f0=suits]: v2 HUD through real input
 ##   --panel-fit[=png]                DEV: thinking cards stay on screen with worst-case text (#28)
+##   --orders-check[=dir]             DEV: --spectate [--ruleset=v2]: P1 is a coached LLM (mock server); player
+##                                    orders through the real UI (#51, docs/orders.md)
 ##   --perf-census                    DEV: count meshes/casters/lights per entity type
 ##   --screenshot=<png> [--shot-after=<sec>] [--cam=x,y[,dist]]  save a frame and quit (verification)
 ##   --look-off=<a,b|all>      A/B the look-dev pass (#49): value, lightmap, ink, mist, grade,
@@ -61,6 +63,12 @@ func _ready() -> void:
 	elif opts.has("spectate"):
 		var c0: Dictionary = {"type": "scripted", "level": "normal"}
 		var c1: Dictionary = {"type": "scripted", "level": "hard"}
+		if opts.has("orders-check"):
+			# ui/dev/orders_check.gd points this seat at its mock server before the first decision.
+			c0 = {"type": "llm", "backend": "openai_compat", "model": "mock", "base_url": "http://127.0.0.1:9/v1",
+				"max_think_ms": 8000, "mode": "coached",
+				"strategy": {"fields": {"opening": "boom", "masts": "contest"}, "notes": "Scout at 3:00."}}
+			c1 = {"type": "scripted", "level": "normal"}
 		_start_match(_ruleset_cfg(MatchSetup.quick_config(str(opts.get("f0", "hackers")), str(opts.get("f1", "suits")), c0, c1), opts), _args)
 	elif opts.has("play"):
 		_start_match(_ruleset_cfg(MatchSetup.quick_config(str(opts.get("f0", "hackers")), str(opts.get("f1", "suits"))), opts), _args)
@@ -103,6 +111,11 @@ func _ready() -> void:
 		if str(opts["panel-fit"]) != "true":
 			pf.out_png = str(opts["panel-fit"])
 		add_child(pf)
+	if opts.has("orders-check"):
+		var oc: Node = load("res://ui/dev/orders_check.gd").new()
+		if str(opts["orders-check"]) != "true":
+			oc.out_dir = str(opts["orders-check"])
+		add_child(oc)
 	if opts.has("perf-census"):
 		add_child(load("res://ui/dev/perf_census.gd").new())
 	if opts.has("ui-selftest"):
@@ -115,7 +128,7 @@ func _ready() -> void:
 ## HiDPI (#33): project.godot's 1600x900 is in physical pixels, so on a 2x Retina display the
 ## window would open at a quarter of the screen with half-size text. Interactive runs open at
 ## 1600x900 x screen scale, shrunk to fit the usable screen. Dev/capture runs keep 1600x900.
-const DEV_FLAGS := ["movie", "screenshot", "playtest", "ui-selftest", "panel-fit", "hotseat-check", "perf", "perf-census", "v2-ui-check"]
+const DEV_FLAGS := ["movie", "screenshot", "playtest", "ui-selftest", "panel-fit", "hotseat-check", "perf", "perf-census", "v2-ui-check", "orders-check"]
 
 func _fit_window(opts: Dictionary) -> void:
 	for f in DEV_FLAGS:

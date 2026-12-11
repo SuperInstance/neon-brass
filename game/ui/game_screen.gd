@@ -23,6 +23,9 @@ var hud: Hud
 var local_player := 0          # -1 = spectate
 var spectate := false
 var vision := -1               # spectate: -1 all, 0, 1
+## Player orders (docs/orders.md): coached seats. With one, spectate vision is locked to its fog so the coach
+## cannot pass on what the model cannot see; with two on one screen, F2 cycles P1/P2 only (never "all").
+var coached: Array = []
 var factions: Array = ["hackers", "suits"]
 var selection: Array = []
 var groups: Dictionary = {}
@@ -136,6 +139,7 @@ func _begin() -> void:
 	driver.thinking_partial.connect(func(p, text): hud.thinking.partial(p, text))
 	driver.human_result.connect(_on_human_result)
 	driver.game_over.connect(_on_game_over)
+	coached = []
 	for p in 2:
 		if driver.replay_mode or not driver.is_human(p):
 			var cc: Dictionary = players[p].get("controller", {}) if p < players.size() else {}
@@ -144,9 +148,25 @@ func _begin() -> void:
 				sub += " · " + str(cc.model)
 			elif cc.has("level"):
 				sub += " · " + str(cc.level)
-			hud.thinking.add_player(p, "P%d %s" % [p + 1, factions[p].capitalize()], sub)
+			var om := driver.orders_mode(p)
+			if driver.replay_mode:
+				om = AiOrders.mode_of(cc)
+			if om != "benchmark":
+				sub += " · " + om
+			if om == "coached" and not driver.replay_mode:
+				coached.append(p)
+			# A replay shows the recorded strategy but takes no orders ("strategy" card: no order box).
+			hud.thinking.add_player(p, "P%d %s" % [p + 1, factions[p].capitalize()], sub, {"mode": "strategy" if driver.replay_mode and om == "coached" else om,
+				"ruleset": GameData.ruleset, "strategy": AiOrders.strategy_text(cc.get("strategy", ""), factions[p], GameData.ruleset)})
+	hud.thinking.order.connect(func(p: int, text: String) -> void:
+		var r := driver.submit_order(p, text)
+		hud.thinking.order_result(p, text, r)
+		if bool(r.get("ok", false)):
+			AudioManager.ui("ui.click"))
 	if hud.thinking.cards.is_empty():
 		hud.toggle_thinking()
+	if spectate and not coached.is_empty():
+		_set_vision(coached[0])
 	var starts: Array = map.get("starts", [])
 	var focus_p := local_player if local_player >= 0 else 0
 	if focus_p < starts.size():
@@ -356,7 +376,17 @@ func _update_resources() -> void:
 	hud.set_resources_text("      ".join(parts))
 	goal_strip.refresh(self)
 	if spectate:
-		hud.set_vision_text(("" if not show_cam_label else ("cam: follow [C]   " if auto_cam else "cam: free [C]   ")) + "vision: " + ("all" if vision < 0 else "P%d" % (vision + 1)) + " [F2]")
+		hud.set_vision_text(("" if not show_cam_label else ("cam: follow [C]   " if auto_cam else "cam: free [C]   ")) + "vision: " + ("all" if vision < 0 else "P%d" % (vision + 1)) + (" (coach) · Enter: order" if coached.size() == 1 else " [F2] · Enter: order" if coached.size() == 2 else " [F2]"))
+
+## Spectate vision: -1 = all, 0 / 1 = that player's fog.
+func _set_vision(v: int) -> void:
+	vision = v
+	world.local_player = vision
+	world.set_fog_enabled(vision >= 0)
+	world.fog_enabled = vision >= 0
+	hud.overlay.local_player = vision
+	_refresh_view()
+
 
 func _own_building_obs(id: int) -> Dictionary:
 	if local_player < 0 and not spectate:
@@ -623,13 +653,15 @@ func _key(k: InputEventKey) -> void:
 		KEY_F3: hud.toggle_debug()
 		KEY_F4: pass_seat()
 		KEY_F2:
-			if spectate:
-				vision = vision + 1 if vision < 1 else -1
-				world.local_player = vision
-				world.set_fog_enabled(vision >= 0)
-				world.fog_enabled = vision >= 0
-				hud.overlay.local_player = vision
-				_refresh_view()
+			if spectate and coached.size() == 1:
+				hud.alert("Vision is locked to the coached side (P%d)" % (coached[0] + 1), Art.AMBER, 1.6)
+			elif spectate and coached.size() == 2:
+				_set_vision(1 - maxi(vision, 0))
+			elif spectate:
+				_set_vision(vision + 1 if vision < 1 else -1)
+		KEY_ENTER, KEY_KP_ENTER:
+			if spectate and not coached.is_empty():
+				hud.thinking.focus_order()
 		KEY_TAB: hud.toggle_thinking()
 		KEY_C:
 			if director:
