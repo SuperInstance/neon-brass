@@ -12,6 +12,15 @@ checkpoints come from the sibling `replays/<match_id>.replay.json` (or `.replay.
 Rulesets: every row and source carries `ruleset` (v1 when the trace has none). One pool never mixes
 rulesets: `--ruleset v1|v2` keeps that ruleset's games, and without it finding two is an error.
 
+Ruleset v2 rows carry their exact valid build tiles (state["placement"]), as the offline eval's items do
+(halo_task/placements.py, docs/halo.md): after sampling, every chosen decision's game is re-run in Godot from its
+pool source (the config and hash checkpoints the branch server restores from) to that decision, and the sim's
+placement rule is recorded for every buildable type. Three guards, any failure stops the build: the re-run passes
+the source's hash checkpoints, the restored state matches the trace's observation (brass, own building ids), and
+every build the game accepted for the reference is a tile of its set. `--placements FILE...` takes precomputed
+placements.py lines instead (keyed by match_id, player, tick); a chosen v2 decision without one stops the build.
+The v2 scorer, the row builder and the Halo env refuse a v2 row without its set (no listed-spot approximation).
+
 The pool is self-contained: next to pool.jsonl it writes sources/<match_id>.source.json with the
 match config and hash checkpoints (a few KB each; all the branch server needs), and each row's
 "match" is that file relative to the pool directory. Mount the pool dir and the game/ dir in the
@@ -23,7 +32,7 @@ and check it against this checkout's game with `--verify N` (N random sources re
 branch server; any checkpoint mismatch fails the build):
 
     python3 harness/grpo_env/build_pool.py TRACE_DIR_OR_FILES... --out-dir DIR [--per-match 40] [--n 0] [--seed 0]
-        [--ruleset v2] [--verify 20 --procs 2]
+        [--ruleset v2] [--verify 20 --procs 2] [--placements FILE... | --godot PATH --game-dir DIR]
 """
 from __future__ import annotations
 
@@ -138,13 +147,89 @@ def phase_sample(rows: list[dict], n: int, rng: random.Random) -> list[dict]:
     return out
 
 
+def compute_placements(games: list[tuple[Path, dict, list[dict]]], godot: str | None = None,
+                       game_dir: str | None = None, procs: int = 2) -> tuple[dict, dict]:
+    """placements.compute over (pool source, match_start, chosen decisions) per game, split over up to procs Godot
+    processes. Returns ({(source path, tick, player): placement set}, stats). Any guard failure raises PoolError."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    import placements as placements_mod   # halo_task/placements.py
+    from common import find_godot
+    exe = find_godot(godot)
+    if not exe:
+        raise PoolError("a ruleset v2 pool needs its placement sets: Godot not found (pass --godot or set GODOT, "
+                        "or pass --placements from halo_task/placements.py)")
+    try:
+        gdir = placements_mod.game_dir(game_dir)
+    except SystemExit as e:
+        raise PoolError(str(e)) from None
+    k = max(1, min(int(procs), len(games)))
+    chunks = [games[i::k] for i in range(k)]
+
+    def run(chunk):
+        return placements_mod.compute(chunk, exe, gdir, keep_match=True)
+    try:
+        with ThreadPoolExecutor(k) as ex:
+            got = list(ex.map(run, chunks))
+    except RuntimeError as e:
+        raise PoolError(f"placements: {e}") from None
+    out, stats = {}, Counter()
+    for lines, st in got:
+        for ln in lines:
+            out[(ln["match"], int(ln["tick"]), int(ln["player"]))] = {k2: ln[k2] for k2 in ("w", "h", "types", "masks")}
+        for key in ("games", "decisions", "checkpoints_verified", "games_without_checkpoints"):
+            stats[key] += int(st.get(key, 0))
+    return out, dict(stats, procs=k)
+
+
+def attach_placements(rows: list[dict], out_dir: Path, games: dict[str, tuple[Path, dict]],
+                      placements: dict | None = None, godot: str | None = None, game_dir: str | None = None,
+                      procs: int = 2) -> dict:
+    """Give every v2 row its placement set (state["placement"]) and cross-check it: every build the game accepted
+    for the reference must be a tile of the set (items.check_placement). placements: precomputed
+    items.load_placements() lines; None re-runs the chosen decisions in Godot (compute_placements)."""
+    if placements is not None:
+        def lookup(r):
+            return placements.get(items_mod.placement_key(r["match_id"], r["player"], r["tick"]))
+        stats = {"precomputed": True, "decisions": len(rows)}
+    else:
+        want: dict[str, set] = defaultdict(set)
+        for r in rows:
+            want[r["match"]].add((int(r["tick"]), int(r["player"])))
+        jobs = []
+        for rel in sorted(want):
+            trace, start = games[rel]
+            _, decs, _ = read_trace(trace)
+            chosen = [d for d in decs if (int(d.get("tick", -1)), int(d.get("player", -1))) in want[rel]
+                      and (d.get("prompt_meta") or {}).get("user_prompt") and d.get("obs")]
+            jobs.append(((out_dir / rel).resolve(), start, chosen))
+        sets, stats = compute_placements(jobs, godot, game_dir, procs)
+
+        def lookup(r):
+            return sets.get((str((out_dir / r["match"]).resolve()), int(r["tick"]), int(r["player"])))
+    for r in rows:
+        pl = lookup(r)
+        if pl is None:
+            raise PoolError(f"{r['id']}: no placement set for this decision; a v2 row needs one")
+        r["state"]["placement"] = pl
+        try:
+            items_mod.check_placement(r["id"], r["state"])
+            items_mod.item_ruleset(r)
+        except ValueError as e:
+            raise PoolError(str(e)) from None
+    return stats
+
+
 def build(paths: list[Path], out_dir: Path, per_match: int = 40, n: int = 0, seed: int = 0,
-          eval_range: tuple[int, int] | None = None, ruleset: str | None = None) -> dict:
+          eval_range: tuple[int, int] | None = None, ruleset: str | None = None, placements: dict | None = None,
+          godot: str | None = None, game_dir: str | None = None, procs: int = 2) -> dict:
+    """placements, godot, game_dir, procs: ruleset v2 only (attach_placements)."""
     eval_range = eval_range or eval_seed_range()
     files = sorted({q for p in paths for q in iter_trace_files([p])})
     rng = random.Random(seed)
     (out_dir / "sources").mkdir(parents=True, exist_ok=True)
     rows, skipped, seen_rs, shas = [], Counter(), set(), Counter()
+    games: dict[str, tuple[Path, dict]] = {}
     for f in files:
         start, decs, end = read_trace(f)
         if start is None:
@@ -197,10 +282,14 @@ def build(paths: list[Path], out_dir: Path, per_match: int = 40, n: int = 0, see
             continue
         (out_dir / src_rel).write_text(json.dumps(src, separators=(",", ":")) + "\n")
         shas[sha] += 1
+        games[src_rel] = (f, start)
         rows += phase_sample(mine, per_match, rng) if per_match > 0 else mine
     if n > 0:
         rows = phase_sample(rows, n, rng)
     rows.sort(key=lambda r: (r["match"], r["tick"], r["player"]))
+    pl_stats = None
+    if "v2" in seen_rs and rows:
+        pl_stats = attach_placements(rows, out_dir, games, placements, godot, game_dir, procs)
     items_mod.write_jsonl(out_dir / "pool.jsonl", rows)
     summary = {"rows": len(rows), "games": len({r["match_id"] for r in rows}), "skipped": dict(skipped),
                "ruleset": next(iter(seen_rs)) if len(seen_rs) == 1 else None,
@@ -210,6 +299,8 @@ def build(paths: list[Path], out_dir: Path, per_match: int = 40, n: int = 0, see
                "wait_only": sum(1 for r in rows if r["reference_intent"] == ["wait"]),
                "seeds": [min((r["seed"] for r in rows), default=None), max((r["seed"] for r in rows), default=None)],
                "out_dir": str(out_dir)}
+    if pl_stats is not None:
+        summary["placements"] = pl_stats
     (out_dir / "pool_summary.json").write_text(json.dumps(summary, indent=1) + "\n")
     return summary
 
@@ -258,10 +349,18 @@ def main(argv=None) -> int:
                     help="keep only this ruleset's games (default: all, which must share one ruleset)")
     ap.add_argument("--verify", type=int, default=0,
                     help="restore one row of N random sources in the real branch server (needs Godot); 0 = skip")
-    ap.add_argument("--procs", type=int, default=2, help="--verify: branch server processes")
+    ap.add_argument("--procs", type=int, default=2,
+                    help="Godot processes: --verify branch servers, and v2 placement re-runs")
+    ap.add_argument("--placements", nargs="+", default=None,
+                    help="v2: precomputed halo_task/placements.py output for these traces (default: re-run in Godot)")
+    ap.add_argument("--godot", default=None, help="Godot binary for the v2 placement re-runs (default: GODOT, PATH)")
+    ap.add_argument("--game-dir", default=None,
+                    help="game/ folder for the v2 placement re-runs (default: this checkout)")
     a = ap.parse_args(argv)
     try:
-        s = build([Path(p) for p in a.paths], Path(a.out_dir), a.per_match, a.n, a.seed, ruleset=a.ruleset)
+        pls = items_mod.load_placements(a.placements) if a.placements else None
+        s = build([Path(p) for p in a.paths], Path(a.out_dir), a.per_match, a.n, a.seed, ruleset=a.ruleset,
+                  placements=pls, godot=a.godot, game_dir=a.game_dir, procs=a.procs)
         if a.verify:
             s["verify"] = verify(Path(a.out_dir), a.verify, a.procs, a.seed)
             (Path(a.out_dir) / "pool_summary.json").write_text(json.dumps(s, indent=1) + "\n")

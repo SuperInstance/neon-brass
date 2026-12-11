@@ -1,14 +1,16 @@
 """Ruleset v2 in the GRPO environment: the gzipped-trace pool, the v2 state index and validator, the 14-tool list,
 the agreement metric, the Halo-side copies (harness/grpo_halo: rows, env), the selftest gate and the Halo sync guard.
-No Godot needed (the branch selftest covers the game side)."""
+Godot is needed only for PoolPlacementsGodotTest (a short real v2 match through the pool's placement re-run; skipped
+without Godot or with NB_SKIP_GODOT=1); the branch selftest covers the rest of the game side."""
 from __future__ import annotations
 
 import copy
 import gzip
-import importlib
+import importlib.util
 import json
 import os
 import stat
+import subprocess
 import sys
 import tempfile
 import types
@@ -23,7 +25,9 @@ import branch_client as bc  # noqa: E402
 import build_pool as bp  # noqa: E402
 import items as nb_items  # noqa: E402
 import score as nb_score  # noqa: E402
-from common import GAME_DIR  # noqa: E402
+from common import GAME_DIR, find_godot  # noqa: E402
+
+GODOT = None if os.environ.get("NB_SKIP_GODOT") else find_godot()
 
 FIX = GAME_DIR / "ai" / "dev" / "fixtures"
 OBS_V1 = json.loads((FIX / "under_attack.json").read_text())
@@ -117,6 +121,16 @@ def write_v1(path: Path, seed: int) -> Path:
     return path
 
 
+V2_TICKS = (1500, 4000, 9000)   # v2_game's recorded decisions (seat 0)
+
+
+def v2_placements(*seeds, valid=None) -> dict:
+    """Precomputed placement sets (items.load_placements form) for v2_game's decisions: build_pool(placements=...)
+    instead of re-running the synthetic games in Godot."""
+    pl = placement_set(valid or FIXTURE_VALID, types=OBS_V2["available"]["build"])
+    return {nb_items.placement_key(f"v{s}", 0, t): pl for s in seeds for t in V2_TICKS}
+
+
 class PoolV2(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -127,11 +141,13 @@ class PoolV2(unittest.TestCase):
         write_gz(self.tr / "replays" / "v2001.replay.json.gz", [{"checkpoints": {"1200": "aa", "2400": "bb"}}])
         write_gz(self.tr / "v2002.jsonl.gz", v2_game(2002), truncate=40)       # still being written: unfinished
         write_gz(self.tr / "v2003.jsonl.gz", v2_game(2003, omniscient=True))   # unfogged seat: never training data
-        s = bp.build([self.tr], self.tmp / "pool", per_match=0, ruleset="v2")
+        pls = v2_placements(2001)
+        s = bp.build([self.tr], self.tmp / "pool", per_match=0, ruleset="v2", placements=pls)
         self.assertEqual(s["rows"], 3)
         self.assertEqual(s["ruleset"], "v2")
         self.assertEqual(s["skipped"], {"unfinished": 1, "omniscient_seat": 1})
         self.assertEqual(s["git_sha"], {"d04d009": 1})
+        self.assertEqual(s["placements"], {"precomputed": True, "decisions": 3})
         rows = [json.loads(x) for x in (self.tmp / "pool" / "pool.jsonl").read_text().splitlines()]
         self.assertEqual({r["ruleset"] for r in rows}, {"v2"})
         self.assertEqual({r["player"] for r in rows}, {0})
@@ -139,23 +155,49 @@ class PoolV2(unittest.TestCase):
         self.assertEqual(rows[0]["prompt_opts"], RECORD_V2)
         self.assertEqual(rows[0]["state"]["research"], {"61": ["mobility", "armor"]})
         self.assertEqual(rows[0]["variant"], "hk_overclock")
+        for r in rows:   # every v2 row carries its exact valid build tiles and passes the strict item check
+            self.assertEqual(r["state"]["placement"], pls[nb_items.placement_key(r["match_id"], 0, r["tick"])])
+            self.assertEqual(nb_items.item_ruleset(r), "v2")
+        self.assertEqual(rows[1]["state"]["accepted_builds"], [["depot", 40, 10]])   # inside its set: checked
         src = json.loads((self.tmp / "pool" / rows[0]["match"]).read_text())
         self.assertEqual(src["ruleset"], "v2")
         self.assertEqual(src["config"]["ruleset"], "v2")   # the branch server re-runs the config as v2
         self.assertEqual(src["checkpoints"], {"1200": "aa", "2400": "bb"})
 
+    def test_placement_guards(self):
+        write_gz(self.tr / "v2001.jsonl.gz", v2_game(2001))
+        pls = v2_placements(2001)
+        with self.assertRaises(bp.PoolError):   # a chosen decision without its set
+            bp.build([self.tr], self.tmp / "p1", per_match=0, ruleset="v2", placements=dict(list(pls.items())[1:]))
+        # a set that rejects a build the game accepted for the reference (depot at 40, 10) is not that state's
+        no_40_10 = {t: [xy for xy in v if xy != [40, 10]] for t, v in FIXTURE_VALID.items()}
+        with self.assertRaises(bp.PoolError):
+            bp.build([self.tr], self.tmp / "p2", per_match=0, ruleset="v2",
+                     placements=v2_placements(2001, valid=no_40_10))
+        bad_map = {k: dict(v, w=64) for k, v in pls.items()}   # another map size
+        with self.assertRaises(bp.PoolError):
+            bp.build([self.tr], self.tmp / "p3", per_match=0, ruleset="v2", placements=bad_map)
+
+    def test_v1_pool_has_no_placements(self):
+        write_v1(self.tr / "g1000.jsonl", 1000)
+        s = bp.build([self.tr], self.tmp / "pool", per_match=0)
+        self.assertNotIn("placements", s)
+        rows = [json.loads(x) for x in (self.tmp / "pool" / "pool.jsonl").read_text().splitlines()]
+        self.assertEqual(len(rows), 1)
+        self.assertNotIn("placement", rows[0]["state"])
+
     def test_mixed_rulesets_refused_or_filtered(self):
         write_gz(self.tr / "v2001.jsonl.gz", v2_game(2001))
         write_v1(self.tr / "g1000.jsonl", 1000)
         with self.assertRaises(bp.PoolError):
-            bp.build([self.tr], self.tmp / "pool", per_match=0)
-        s = bp.build([self.tr], self.tmp / "pool2", per_match=0, ruleset="v2")
+            bp.build([self.tr], self.tmp / "pool", per_match=0, placements=v2_placements(2001))
+        s = bp.build([self.tr], self.tmp / "pool2", per_match=0, ruleset="v2", placements=v2_placements(2001))
         self.assertEqual(s["skipped"].get("other_ruleset"), 1)
         self.assertEqual(s["games"], 1)
 
     def test_no_checkpoints_counted(self):
         write_gz(self.tr / "v2001.jsonl.gz", v2_game(2001))
-        s = bp.build([self.tr], self.tmp / "pool", per_match=0, ruleset="v2")
+        s = bp.build([self.tr], self.tmp / "pool", per_match=0, ruleset="v2", placements=v2_placements(2001))
         self.assertEqual(s["skipped"], {"no_checkpoints": 1})
         self.assertEqual(s["rows"], 3)
 
@@ -272,7 +314,7 @@ class GrpoRowsV2(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp())
         write_gz(self.tmp / "tr" / "v2001.jsonl.gz", v2_game(2001))
         write_gz(self.tmp / "tr" / "v2004.jsonl.gz", v2_game(2004))
-        bp.build([self.tmp / "tr"], self.tmp / "pool", per_match=0, ruleset="v2")
+        bp.build([self.tmp / "tr"], self.tmp / "pool", per_match=0, ruleset="v2", placements=v2_placements(2001, 2004))
         self.items = [json.loads(x) for x in (self.tmp / "pool" / "pool.jsonl").read_text().splitlines()]
 
     def test_rows_and_manifest(self):
@@ -288,6 +330,7 @@ class GrpoRowsV2(unittest.TestCase):
         item = json.loads(rows[0]["nb_item"])
         self.assertEqual(item["source"]["ruleset"], "v2")
         self.assertNotIn("messages", item)
+        self.assertEqual(nb_items.item_ruleset(item), "v2")   # the placement set travels with the row
         man = json.loads(Path(str(out) + ".manifest.json").read_text())
         self.assertEqual((man["rows"], man["matches"], man["ruleset"]), (6, 2, "v2"))
         self.assertEqual(len(man["tools"]), 14)
@@ -313,6 +356,10 @@ class GrpoRowsV2(unittest.TestCase):
         unknown = copy.deepcopy(self.items)
         unknown[0]["git_sha"] = "unknown"          # league traces may say "unknown": not a second commit
         self.assertIn("unknown", chk(unknown, "v2")["git_sha"])
+        bare = copy.deepcopy(self.items)
+        del bare[0]["state"]["placement"]          # a v2 row without its valid build tiles: refused
+        with self.assertRaises(SystemExit):
+            chk(bare, "v2")
 
 
 def _halo_stubs() -> dict[str, types.ModuleType]:
@@ -337,30 +384,60 @@ def _halo_stubs() -> dict[str, types.ModuleType]:
         EPISODE_INVALID_KEY="invalid", EPISODE_INVALID_REASON_KEY="invalid_reason")
     out["halo.environments.episodes.episode_scoring"] = mod("halo.environments.episodes.episode_scoring",
                                                             EpisodeGrade=dict)
-    out["halo.environments.episodes.messages"] = mod("halo.environments.episodes.messages", Message=dict,
-                                                     StepOutcome=dict, Trajectory=dict)
+    class Message(dict):
+        @staticmethod
+        def tool(content, call_id, name):
+            return Message(role="tool", content=content, tool_call_id=call_id, name=name)
+
+    class Trajectory:
+        def __init__(self, context=None):
+            self.info, self.messages = {"context": context or {}}, []
+
+        def add_message(self, m):
+            self.messages.append(m)
+
+    out["halo.environments.episodes.messages"] = mod("halo.environments.episodes.messages", Message=Message,
+                                                     StepOutcome=dict, Trajectory=Trajectory)
     out["halo.inference.response"] = mod("halo.inference.response", ENGINE_CUT_FINISH_REASONS=("length",))
     out["halo.rewards.samples"] = mod("halo.rewards.samples", CUT_TOOL_CALLS_KEY="cut_tool_calls")
     return out
 
 
+def load_nb_env():
+    """grpo_halo/nb_env.py imported over the Halo stubs (sys.modules restored afterwards)."""
+    stubs = _halo_stubs()
+    saved = {k: sys.modules.get(k) for k in stubs}
+    sys.modules.update(stubs)
+    try:
+        return _load("nb_env_v2", HARNESS / "grpo_halo" / "nb_env.py")
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                sys.modules.pop(k, None)
+            else:
+                sys.modules[k] = v
+
+
+def env_ctx(item: dict) -> dict:
+    return {"nb_system": "RULES V2", "nb_item": json.dumps(item)}
+
+
+def open_turn(env_mod, env, item: dict, calls: list[tuple[str, dict]]) -> tuple[list[str], int]:
+    """nb_env's _open_turn on one reply of native calls: (the tool messages' contents, nb_invalid_calls)."""
+    traj = env_mod.Trajectory(context=env_ctx(item))   # the stub's (nb_env imported it from the stubs)
+    tcs = [{"id": f"c{i}", "function": {"name": n, "arguments": json.dumps(a)}} for i, (n, a) in enumerate(calls)]
+    out = env._open_turn(traj, "PLAN: expand", {"tool_calls": tcs})
+    assert isinstance(out, tuple), out
+    return [m["content"] for m in traj.messages], traj.info["nb_invalid_calls"]
+
+
 class NbEnvV2(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        stubs = _halo_stubs()
-        cls._saved = {k: sys.modules.get(k) for k in stubs}
-        sys.modules.update(stubs)
-        try:
-            cls.env_mod = _load("nb_env_v2", HARNESS / "grpo_halo" / "nb_env.py")
-        finally:
-            for k, v in cls._saved.items():
-                if v is None:
-                    sys.modules.pop(k, None)
-                else:
-                    sys.modules[k] = v
+        cls.env_mod = load_nb_env()
 
     def ctx(self, item):
-        return {"nb_system": "RULES V2", "nb_item": json.dumps(item)}
+        return env_ctx(item)
 
     def test_tools_by_ruleset(self):
         E = self.env_mod.NeonBrassDecisionEnvironment
@@ -371,7 +448,7 @@ class NbEnvV2(unittest.TestCase):
 
     def test_reset_refuses_the_other_ruleset(self):
         E = self.env_mod.NeonBrassDecisionEnvironment
-        v2item = {"id": "a", "ruleset": "v2", "state": {"ruleset": "v2"}}
+        v2item = {"id": "a", "ruleset": "v2", "state": {"ruleset": "v2", "placement": {"w": 1, "h": 1}}}
         v1item = {"id": "b", "state": {}}
         self.assertEqual(E(ruleset="v2")._reset_single([{"role": "user"}], self.ctx(v2item))["system"], "RULES V2")
         self.assertEqual(E()._reset_single([{"role": "user"}], self.ctx(v1item))["system"], "RULES V2")
@@ -379,6 +456,85 @@ class NbEnvV2(unittest.TestCase):
             E(ruleset="v2")._reset_single([{"role": "user"}], self.ctx(v1item))
         with self.assertRaises(ValueError):
             E()._reset_single([{"role": "user"}], self.ctx(v2item))
+        with self.assertRaises(ValueError):   # a v2 row without its placement set: refused at reset
+            E(ruleset="v2")._reset_single([{"role": "user"}], self.ctx({"id": "c", "ruleset": "v2",
+                                                                        "state": {"ruleset": "v2"}}))
+
+    def test_build_validity_is_the_placement_set(self):
+        env = self.env_mod.NeonBrassDecisionEnvironment(ruleset="v2")
+        item = {"id": "v", "ruleset": "v2", "state": v2_state()}
+        self.assertNotIn([50, 50], item["state"]["build_spots"])
+        said, bad = open_turn(self.env_mod, env, item, [
+            ("build", {"unit": 120, "building": "depot", "x": 50, "y": 50}),      # legal, not listed: ok
+            ("build", {"unit": 120, "building": "depot", "x": 24, "y": 12}),      # not in the set
+            ("build", {"unit": 120, "building": "barracks", "x": 50, "y": 50}),   # in the set, but the depot took it
+            ("build", {"unit": 120, "building": "sensor", "x": 30, "y": 31})])
+        self.assertEqual(said, ["ok", "error: bad_spot", "error: bad_spot", "ok"])
+        self.assertEqual(bad, 2)
+
+
+@unittest.skipUnless(GODOT, "godot not available")
+class PoolPlacementsGodotTest(unittest.TestCase):
+    """A short real v2 match (eval_items_v2.json's scripted players recording the v2 rules-only prompt, a non-eval
+    seed) through build_pool: every chosen decision is re-run from its pool source with the three guards, every row
+    carries its placement set, make_grpo_rows takes the pool, and nb_env accepts a legal build on a tile the state
+    does not list and refuses an illegal one."""
+
+    def test_short_match(self):
+        import contextlib
+        import io
+
+        import run_batch
+        tmp = Path(tempfile.mkdtemp())
+        tr = tmp / "tr"
+        (tr / "replays").mkdir(parents=True)
+        job = run_batch.expand_jobs(json.loads((HARNESS / "batches" / "eval_items_v2.json").read_text()), tmp)[0]
+        mid = "itest_pool_placements"
+        cfg = dict(job["config"], seed=41, max_ticks=1200, match_id=mid, trace_path=str(tr / f"{mid}.jsonl"),
+                   replay_path=str(tr / "replays" / f"{mid}.replay.json"))
+        (tmp / "cfg.json").write_text(json.dumps(cfg))
+        p = subprocess.run(run_batch.godot_cmd(GODOT, [f"--match={tmp / 'cfg.json'}"]), capture_output=True,
+                           text=True, timeout=600)
+        self.assertEqual(p.returncode, 0, p.stderr[-2000:])
+
+        s = bp.build([tr], tmp / "pool", per_match=0, ruleset="v2", godot=GODOT, procs=1)
+        pl = s["placements"]
+        self.assertEqual((pl["games"], pl["games_without_checkpoints"], pl["decisions"]), (1, 0, s["rows"]))
+        self.assertGreater(pl["checkpoints_verified"], 0)
+        rows = [json.loads(x) for x in (tmp / "pool" / "pool.jsonl").read_text().splitlines()]
+        self.assertGreater(len(rows), 20)
+        for r in rows:   # each has its set, for its own map, with the reference's accepted builds inside it
+            self.assertEqual(nb_items.item_ruleset(r), "v2")
+        self.assertGreater(sum(len(r["state"]["accepted_builds"]) for r in rows), 0)
+
+        mgr = _load("make_grpo_rows_itest", HARNESS / "grpo_halo" / "make_grpo_rows.py")
+        out = tmp / "rows.jsonl"
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(mgr.main([str(tmp / "pool"), "--out", str(out), "--ruleset", "v2"]), 0)
+        items = [json.loads(json.loads(x)["nb_item"]) for x in out.read_text().splitlines()]
+
+        def case(it):
+            """(worker, type, a valid tile the state does not list, an invalid tile), or None."""
+            st = it["state"]
+            pset = st["placement"]
+            worker = next((int(u) for u, t in sorted(st["units"].items()) if t == "worker"), None)
+            types_ = [t for t in st["build_types"] if t in pset["types"] and st.get("limits", {}).get(t, 1) > 0]
+            if worker is None or not types_:
+                return None
+            bt, listed = types_[0], {tuple(xy) for xy in st["build_spots"]}
+            tiles = [(x, y) for y in range(pset["h"]) for x in range(pset["w"])]
+            good = next((xy for xy in tiles if nb_items.placement_ok(pset, bt, *xy) and xy not in listed), None)
+            bad = next((xy for xy in tiles if not nb_items.placement_ok(pset, bt, *xy)), None)
+            return (worker, bt, good, bad) if good and bad else None
+
+        it, (worker, bt, good, bad) = next((it, c) for it in items for c in [case(it)] if c)
+        env_mod = load_nb_env()
+        env = env_mod.NeonBrassDecisionEnvironment(ruleset="v2")
+        env._reset_single([{"role": "user"}], env_ctx(it))   # a v2 row with its set: accepted
+        self.assertEqual(open_turn(env_mod, env, it, [("build", {"unit": worker, "building": bt, "x": good[0],
+                                                                 "y": good[1]})]), (["ok"], 0))
+        self.assertEqual(open_turn(env_mod, env, it, [("build", {"unit": worker, "building": bt, "x": bad[0],
+                                                                 "y": bad[1]})]), (["error: bad_spot"], 1))
 
 
 FAKE_SELFTEST = """#!/bin/sh

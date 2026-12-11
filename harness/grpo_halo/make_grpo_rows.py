@@ -13,10 +13,11 @@ dropped.
 
 Ruleset v2 (--ruleset v2; the pool's rows say which ruleset they are): every row must be a v2 row recorded with the
 rules-only prompt (prompt_opts rules on, advisor off: no procedure in the prompt), with one system prompt for the
-whole set (the game's v2 rules prompt, byte for byte), and from one game commit: a pool only restores on the game
-code that recorded it. The build stops on any of these. Next to --out it writes OUT.manifest.json: rows, matches,
-seeds, ruleset, the system prompt's sha256, the pool's git shas and the tool list, so the training config can be
-checked against the data.
+whole set (the game's v2 rules prompt, byte for byte), from one game commit (a pool only restores on the game code
+that recorded it), and with its exact valid build tiles (state.placement, which build_pool.py attaches from the sim;
+the v2 scorer has no listed-spot fallback). The build stops on any of these. Next to --out it writes
+OUT.manifest.json: rows, matches, seeds, ruleset, the system prompt's sha256, the pool's git shas and the tool list,
+so the training config can be checked against the data.
 """
 
 import argparse
@@ -33,6 +34,7 @@ sys.path.insert(0, str(HERE.parent))
 
 import score as nb_score  # noqa: E402
 from common import is_eval_seed  # noqa: E402
+import items as nb_items  # noqa: E402
 from items import read_jsonl, write_jsonl  # noqa: E402
 
 # Local paths of the machine that recorded the match: the branch server ignores them.
@@ -69,6 +71,11 @@ def check_rules_only(items: list[dict], ruleset: str) -> dict:
         rs = nb_score.item_ruleset(it)
         if rs != ruleset:
             raise SystemExit(f"{it['id']}: a ruleset {rs} row in a {ruleset} build")
+        if ruleset == "v2":
+            try:   # a v2 row carries its exact valid build tiles (state.placement, build_pool.py); none: refused
+                nb_items.item_ruleset(it)
+            except ValueError as e:
+                raise SystemExit(str(e)) from None
         opts = it.get("prompt_opts") or {}
         if ruleset == "v2" and (not opts.get("rules") or opts.get("advisor")):
             raise SystemExit(f"{it['id']}: not the rules-only prompt (prompt_opts {opts}); v2 rows carry no advisor")

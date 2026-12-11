@@ -28,10 +28,12 @@ is the assistant message ``{"content", "tool_calls"}``. The fake client next to 
 decision scorer, so the environment runs without Godot.
 
 Ruleset v2 (the game repo's docs/spec-v2.md; set ``ruleset: v2`` in ``environment_kwargs``): the model gets the v2 tool
-list (halo_task/tools_v2.json, the game's game/ai/tools_v2.json: 14 tools, ``research`` new), each call is checked
-against the v2 state index (research options per lab, free expansion sites for a depot, a sensor on any tile, the
-Suits hq's sweep), and every row must be a v2 row: a row of another ruleset stops the run at reset, since its prompt
-and tools would disagree. ``ruleset: v1`` (the default) is the environment as it was.
+list (halo_task/tools_v2.json, the game's game/ai/tools_v2.json: 14 tools, ``research`` new), and the reply's calls are
+checked in order by the offline eval's v2 scorer (halo_task/score.py validate_calls): research startable at that lab
+now, an ability its caster has ready (sweep: the Suits hq), and a build tile in the row's placement set, the exact
+tiles the sim's placement rule accepts in that state (build_pool.py attaches it), listed in the state or not. Every row
+must be a v2 row with its placement set: a row of another ruleset, or one without the set, stops the run at reset.
+``ruleset: v1`` (the default) is the environment as it was.
 """
 
 from __future__ import annotations
@@ -62,6 +64,7 @@ _HALO_TASK = Path(__file__).resolve().parent.parent / "halo_task"
 if str(_HALO_TASK) not in sys.path:
     sys.path.insert(0, str(_HALO_TASK))
 
+import items as nb_items  # noqa: E402  (halo_task/items.py: item checks)
 import score as nb_score  # noqa: E402  (halo_task/score.py: the offline decision scorer)
 
 SYSTEM_FIELD = "nb_system"
@@ -171,6 +174,8 @@ class NeonBrassDecisionEnvironment(AsyncEnvironmentBase):
                 f"row {item.get('id')!r} is a ruleset {rs} row but the environment plays {self.ruleset} (its tools and "
                 f"prompt would disagree): set environment_kwargs.ruleset or use the {self.ruleset} dataset"
             )
+        if rs == "v2":
+            nb_items.item_ruleset(item)   # ValueError: a v2 row without its placement set (no listed-spot fallback)
         return self._init_trajectory(prompt, context, system_prompt=system)
 
     def _step_single(self, trajectory: Trajectory, action: str, context: dict[str, Any] | None = None) -> StepOutcome:
@@ -205,14 +210,13 @@ class NeonBrassDecisionEnvironment(AsyncEnvironmentBase):
 
         item = self._item(trajectory)
         state = item.get("state") or {}
+        # the scorer's own verdicts, call by call in order (v2: a build takes its tiles and a research its lab for
+        # the reply's later calls, as the game applies them): the same checks score_item makes
+        parsed = [nb_score.parse_reply("", [call])["calls"] for call in calls]
+        verdicts = iter(nb_score.validate_calls([p[0] for p in parsed if p], state, self._tools_by_name))
         invalid = 0
-        for call in calls:
-            parsed = nb_score.parse_reply("", [call])["calls"]
-            ok, why = (
-                (False, "arguments are not a JSON object")
-                if not parsed
-                else (nb_score.validate(parsed[0], state, self._tools_by_name)[:2])
-            )
+        for call, p in zip(calls, parsed):
+            ok, why = (False, "arguments are not a JSON object") if not p else next(verdicts)[:2]
             invalid += not ok
             name = call.get("function", {}).get("name") or ""
             trajectory.add_message(Message.tool("ok" if ok else f"error: {why}", call.get("id") or "", name))

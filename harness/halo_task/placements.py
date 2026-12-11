@@ -82,9 +82,10 @@ def recorded(paths: list[Path]) -> list[tuple[Path, dict, list[dict]]]:
 
 
 def _source(trace: Path, start: dict, tmp: Path) -> Path:
-    """A path branch_core.load_source can read: the trace itself (.jsonl), or for a gzipped trace its match_start
-    line in tmp with the replay (for the hash checkpoints) beside it."""
-    if trace.name.endswith(".jsonl"):
+    """A path branch_core.load_source can read: the trace itself (.jsonl), a GRPO pool source (.source.json: the
+    config and hash checkpoints, as grpo_env/build_pool.py writes them and the branch server restores from), or for
+    a gzipped trace its match_start line in tmp with the replay (for the hash checkpoints) beside it."""
+    if trace.name.endswith(".jsonl") or trace.name.endswith(".source.json"):
         return trace
     mid = str(start.get("match_id") or trace.name.split(".")[0])
     src = tmp / f"{mid}.jsonl"
@@ -109,8 +110,10 @@ def _check(line: dict, obs: dict) -> str:
     return "" if not diff else f"restored {', '.join(f'{k} {got.get(k)} != trace {want[k]}' for k in diff)}"
 
 
-def compute(games: list[tuple[Path, dict, list[dict]]], godot: str, gdir: Path) -> tuple[list[dict], dict]:
-    """Run placements.gd over the games' decisions; returns (lines in item form, stats)."""
+def compute(games: list[tuple[Path, dict, list[dict]]], godot: str, gdir: Path,
+            keep_match: bool = False) -> tuple[list[dict], dict]:
+    """Run placements.gd over the games' decisions; returns (lines in item form, stats). keep_match: each line
+    also carries "match", the source path it was computed from (grpo_env/build_pool.py keys by it)."""
     t0 = time.time()
     with tempfile.TemporaryDirectory(prefix="nb_placements_") as td:
         tmp = Path(td)
@@ -141,6 +144,8 @@ def compute(games: list[tuple[Path, dict, list[dict]]], godot: str, gdir: Path) 
         verified[r["match_id"]] = int(r.get("checkpoints_verified", 0))
         lines.append({"match_id": r["match_id"], "player": int(r["player"]), "tick": int(r["tick"]), "w": int(r["w"]),
                       "h": int(r["h"]), "types": r["types"], "masks": {k: pack(v) for k, v in r["masks"].items()}})
+        if keep_match:
+            lines[-1]["match"] = r["match"]
     if obs_of:
         raise RuntimeError(f"placements.gd answered no line for {len(obs_of)} decisions, e.g. {next(iter(obs_of))}")
     lines.sort(key=lambda x: (x["match_id"], x["player"], x["tick"]))
