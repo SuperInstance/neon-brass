@@ -1,6 +1,6 @@
 # Strategic depth: a proposal for ruleset v2
 
-Status: proposal (2026-12-09). Tracking issue: #50 (extends #19).
+Status: proposal 2026-12-09; built 2026-12-10, all four phases behind `"ruleset": "v2"` (v1 unchanged). Final measurement in §10. Tracking issue: #50 (extends #19).
 
 The goal is a game in which the right next move is not obvious and several strategies can win. Then reading the opponent and planning ahead pay off, and a fixed script stops beating everything. That is the setting in which an LLM's planning should earn wins, and in which training can teach strategy rather than one build order.
 
@@ -181,3 +181,49 @@ Each change lists the measurement that motivated it. Faction batches are level-v
 | 8 | 75% | 25% | 59.4% |
 
 - Mast hold and drones come from a paired test (the same 600 league pairings before and after, pre-fix code): mast endings 188 → 122, Drone Wing 28% → 36% vs the field, Suits 46% → 48%. The same test cut Overclock's bonuses (+20% → +10% tank damage, slow 100% → 50%) with no effect on the Overclock archetype (83% → 84%), so they stay as built; after the bot fixes that archetype is at 73% with carry 9.
+
+## 10. Final measurement (2026-12-10, code d04d009)
+
+Two runs on the balanced data in §9, both through `harness/depth_report.py`.
+
+- **Sampled-variant league** (`harness/batches/league_v2r_g1.json`, 3,616 games): 120 variants sampled from the v2 archetype table (12 archetypes; knob ranges in `harness/variant_league.py`), the easy/normal/hard anchors, and 616 value-of-information games (adaptive and omniscient twins).
+- **Hard preset round robin** (`presets_v2r_g1.json` and `presets_v2r_g2.json`, 1,368 games): the bot's 11 presets at level hard, every pair, cross-faction seat orders, 18 seeds per seat order on the three pool maps (doctrine presets play only their own faction). This asks whether competently played strategies counter each other, which the sampled league cannot: random knob draws are mostly worse than a tuned preset.
+
+Run health: 4,984 games, 0 failures; every trace validates; 40 sampled replays re-run to the same hash. Seats stuck at the supply cap with 250+ brass for 30+ s: 0.6% (league) and 0.8% (presets), against 30% before bot round 2.
+
+**Scorecard against §5**
+
+| metric | v1 | target | sampled league | hard presets |
+|---|---|---|---|---|
+| Strategies with ≥ 5% equilibrium weight | 3, all aggressive | ≥ 5, incl. economic and defensive | 3: boom 77%, tech_overclock 15%, tech_fortress 7% | **5**: overclock 41%, rush 27%, masts 12%, timing 12%, fortress 6% |
+| Default scripts' share of the equilibrium | 0.99 | ≤ 0.5 | 0.99 | (all players are the default script) |
+| Best strategy vs the field | hard 91% | ≤ 65% | hard 95%; best sampled: boom 69% | overclock 76% |
+| Top-10 strategies with no counter ≥ 60% | hard, normal | none | hard, normal | **none** |
+| Counter-pick value (in-sample / held-out) | not measured | ≥ +10 points | **+9.3 / +10.1** | **+44.6 / +19.6** |
+| Adaptive bot minus best fixed strategy | not measured | ≥ +10 points | −27.9 | −10.0 |
+| Omniscient minus fogged twin | not measured | ≥ 10 points | +3.0 (198 pairs) | not run |
+| Median game length | 6.7 min | 10–15 min | **10.8 min** | 9.7 min |
+| Suits share of decisive cross-faction games | 54.6% | 45–55% | **50.0%** | 44.9% (54.5% when neither side is a doctrine preset) |
+| End reasons | 73% HQ | | HQ 86%, elimination 7%, masts 6%, time cap 1% | HQ 91%, elimination 3%, masts 6% |
+| Rules prompt | ≈ 1,040 tokens | ≤ 2,500 | 2,281 (docs/ai.md) | |
+
+Held-out counter-pick: pick the equilibrium and each opponent's best counter on a random half of the games, then score those picks on the other half (random splits scored both ways: 80 for the presets, 20 for the league). It removes the upward bias of taking a maximum over noisy cells; the in-sample +44.6 for the presets is mostly that bias, the held-out +19.6 is the number to quote.
+
+**What changed from v1**
+
+- Played well, the game is now a web of counters, not one plan. Among the hard presets every strategy has a counter that wins ≥ 60%: rush beats overclock 18–0, fortress beats rush 17–1, overclock beats timing, boom and fortress 18–0 each, adaptive beats fortress and drone wing 18–0 and turtle 36–0. Five strategies share the equilibrium, including a defensive one (fortress) and a map-control one (masts). In v1 only aggression had weight and nothing countered `hard`.
+- Knowing the opponent's plan now pays: +10 points held out in the sampled league and about +20 among the hard presets. This is the signal planning can exploit; in v1 it was absent.
+- Games are longer (median 10.8 min in the league vs 6.7) and factions are even in the league (50.0%).
+
+**What is still short of target**
+
+- *The scripted bot does not cash in the value of information.* The adaptive preset (scout, then counter) is −10 points behind the best fixed preset, and seeing through fog is worth +3 points to the scripted bot. The counter-pick value says the information is worth +10 to +20 points to a player who maps it to the right counter; the scripted adaptive logic does not. That gap is what an LLM player can be measured on.
+- *Tuned scripts still beat random knob draws:* hard wins 95% against the sampled field and takes 0.99 of the league equilibrium. This is about the sampled knob ranges (most draws are incoherent builds), not about one plan dominating, as the preset round robin shows.
+- *Balance follow-ups:*
+  - Overclock is the strongest preset, at 76% vs the field. Only rush (100%), swarm (50%) and masts (50%) hold it.
+  - The Hackers doctrines (overclock 76%, swarm 72%) outclass the Suits ones (fortress 44%, drone wing 29%). That pulls Suits to 44.9% in the preset round robin, against 54.5% when neither side is a doctrine preset.
+  - Turtle (20%) and drone wing (29%) are dead strategies.
+  - Boom leads the sampled league but sits at 44% among hard presets, with only 2% equilibrium weight. The "economic" half of the support target is not met there.
+  - Mast holds end only 6% of games (31% in the earlier diagnostic league, with the 3-minute hold and the pre-fix bot). The masts preset still wins 60% and has 12% equilibrium weight, so masts matter mainly as map control.
+
+Reproduce: `python3 harness/depth_report.py harness/batches/league_v2r_g1.json traces/league_v2r_g1 --matrix` and `python3 harness/depth_report.py harness/batches/presets_v2r_g1.json traces/presets_v2r_g1 harness/batches/presets_v2r_g2.json traces/presets_v2r_g2 --min-games 18 --matrix`. Traces are kept as `.jsonl.gz`; every harness reader accepts them.
