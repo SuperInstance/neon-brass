@@ -2963,6 +2963,8 @@ const PLAN_RULES_V2 := [
 	["^mast squad falls back", "m", "pull the mast squad back"],
 	["^siege: (\\d+) siege shell turret (\\d+) at \\((\\d+),(\\d+)\\), (\\d+) units hold at \\((\\d+),(\\d+)\\)", "m", "siege shells the turret at ($3,$4) from range while $5 units hold at ($6,$7)"],
 	["^siege (\\d+) steps back", "m", "pull siege back from enemies too close to hit"],
+	["^focus fire: \\d+ units on ", "m", "focus fire on nearby enemy units"],
+	["^escort: (\\d+) units guard the expansion at \\((\\d+),(\\d+)\\)", "m", "send $1 units to guard the expansion at ($2,$3)"],
 	["^jam (\\w+) (\\d+)", "m", "jam the enemy $1 so it cannot fire"],
 	["^sweep \\((\\d+),(\\d+)\\)", "m", "sweep ($1,$2) to see what is there"],
 	["^take masts at \\((\\d+),(\\d+)\\)", "m", "take the masts around ($1,$2)"],
@@ -2980,6 +2982,7 @@ const PLAN_RULES_V2 := [
 	["^research (\\w+)", "e", "research $1"],
 	["^saving for research (\\w+) \\((\\d+)/(\\d+)\\)", "e", "save brass to research $1 ($2 of $3)"],
 	["^rebalance (\\d+) workers", "e", "move $1 workers to a base with free brass nodes"],
+	["^site \\d+ \\((\\w+)\\) lost its builder \\d+ -> worker \\d+ resumes it", "e", "send a worker to finish the $1"],
 	["^adapt: (.+) -> (.+)", "m", "$1, so $2"],
 	["^counter-attack: their attack", "m", "their attack broke on my defence, so the army hits back now"],
 ]

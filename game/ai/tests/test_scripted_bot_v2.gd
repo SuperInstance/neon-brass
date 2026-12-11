@@ -701,6 +701,16 @@ func run(t) -> bool:
 		"Nothing needs new orders right now, so I wait for production.", "PLAN: gathering an empty army says nothing")
 	t.eq(BotV2.plan_text(["army 9/14 gathering at staging (pop 30/40)"], []),
 		"Gather the army at the staging point (9 units, population 30 of 40).", "PLAN: gathering")
+	# every reason that comes with an order says something (pilot audit 2026-12-11: these three were silent)
+	t.eq(BotV2.plan_text(["focus fire: 3 units on infantry 100 (hp 50)", "focus fire: 2 units on tank 115 (hp 216)",
+			"mast: 2 units -> mast 58 at (21,58)"], []),
+		"Focus fire on nearby enemy units, then send 2 units to take the mast at (21,58).", "PLAN: focus fire, once, before squads")
+	t.eq(BotV2.plan_text(["escort: 2 units guard the expansion at (53,69)"], []),
+		"Send 2 units to guard the expansion at (53,69).", "PLAN: escort")
+	t.eq(BotV2.plan_text(["site 297 (depot) lost its builder 61 -> worker 7 resumes it"], []),
+		"Send a worker to finish the depot.", "PLAN: resume a site")
+	t.eq(BotV2.plan_text(["site 191 (depot) lost its builder 184 -> written off"], []),
+		"Nothing needs new orders right now, so I wait for production.", "PLAN: a written-off site gives no order")
 	t.eq(BotV2.plan_text(["counter-attack: their attack (900) broke, we kept 700 of 800"], []),
 		"Their attack broke on my defence, so the army hits back now.", "PLAN: counter-attack")
 	return true
