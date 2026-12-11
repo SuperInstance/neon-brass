@@ -5,6 +5,12 @@ extends VBoxContainer
 ##   ThinkingPanel.push(player, {tick, thinking, commands, latency_ms, cost_ticks, results?})
 ##   ThinkingPanel.begin(player, tick)       # optional: show "thinking..." timer
 ## or get_tree().call_group("thinking_panel", "push", player, data).
+## Player orders (docs/orders.md): add_player(..., orders) with {"mode", "strategy", "ruleset"} shows the seat's
+## strategy; a "coached" seat also gets an order box (quick orders + free text) that emits `order`.
+
+signal order(player: int, text: String)
+
+const _Orders = preload("res://ai/orders.gd")
 
 static var _active: ThinkingPanel
 
@@ -22,10 +28,29 @@ func _init() -> void:
 func _enter_tree() -> void:
 	_active = self
 
-func add_player(player: int, title: String, subtitle: String) -> void:
+func add_player(player: int, title: String, subtitle: String, orders: Dictionary = {}) -> void:
 	var c := Card.new(player, title, subtitle)
 	cards[player] = c
 	add_child(c)
+	if str(orders.get("mode", "benchmark")) != "benchmark":
+		c.setup_orders(orders, func(text: String) -> void: order.emit(player, text))
+
+## Result of an order sent from a card (MatchDriver.submit_order): show it, or why it failed.
+func order_result(player: int, text: String, result: Dictionary) -> void:
+	if cards.has(player):
+		cards[player].order_result(text, result)
+
+## Focus the order box of the next coached card (Enter in spectate). Returns false when there is none.
+func focus_order() -> bool:
+	var coached: Array = cards.values().filter(func(c): return c.coached)
+	if coached.is_empty():
+		return false
+	var nxt: Variant = coached[0]
+	for i in coached.size():
+		if coached[i].has_order_focus():
+			nxt = coached[(i + 1) % coached.size()]
+	nxt.focus_order()
+	return true
 
 func push(player: int, data: Dictionary) -> void:
 	if cards.has(player):
@@ -69,6 +94,15 @@ class Card extends PanelContainer:
 	var _total_cost := 0
 	var _total_ms := 0
 	var _errors := 0   # consecutive failed LLM calls
+	# player orders (coached / strategy seats)
+	var coached := false
+	var _orders_box: VBoxContainer
+	var _order_lbl: RichTextLabel
+	var _order_edit: LineEdit
+	var _send_order: Callable
+	var _order_tick := -1      # tick of the current order, -1 = none
+	var _order_ack := false    # the first decision after it has been shown
+	var _last_tick := 0
 
 	func _init(p: int, title: String, subtitle: String) -> void:
 		player = p
@@ -132,14 +166,104 @@ class Card extends PanelContainer:
 		_body.visible = not v
 		_toggle.text = "+" if v else "–"
 
+	## Strategy line for strategy / coached seats; coached seats also get the order controls.
+	func setup_orders(orders: Dictionary, send: Callable) -> void:
+		_send_order = send
+		coached = str(orders.get("mode", "")) == "coached"
+		var ruleset := str(orders.get("ruleset", "v1"))
+		_orders_box = VBoxContainer.new()
+		_orders_box.add_theme_constant_override("separation", 3)
+		var strat := str(orders.get("strategy", "")).strip_edges()
+		var sl := UiTheme.label(("STRATEGY  " + strat) if strat != "" else "STRATEGY  (none: the model decides)", 12, Art.AMBER if strat != "" else Art.TEXT_DIM)
+		sl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		sl.tooltip_text = "Sent to the model at the top of every turn's message, never in the system prompt."
+		_orders_box.add_child(sl)
+		if coached:
+			_order_lbl = RichTextLabel.new()
+			_order_lbl.bbcode_enabled = true
+			_order_lbl.fit_content = true
+			_order_lbl.add_theme_font_size_override("normal_font_size", 12)
+			_order_lbl.text = "[color=#8892b0]ORDER  none yet: pick one below or type your own (Enter)[/color]"
+			_orders_box.add_child(_order_lbl)
+			var quick := HFlowContainer.new()
+			quick.add_theme_constant_override("h_separation", 4)
+			quick.add_theme_constant_override("v_separation", 4)
+			for q in _Orders.quick_orders(ruleset):
+				var qb := UiTheme.button(str(q[0]), func(): _submit(str(q[1])), str(q[1]))
+				qb.add_theme_font_size_override("font_size", 12)
+				quick.add_child(qb)
+			var clr := UiTheme.button("Clear", func(): _submit(""), "Withdraw the current order")
+			clr.add_theme_font_size_override("font_size", 12)
+			quick.add_child(clr)
+			_orders_box.add_child(quick)
+			_order_edit = LineEdit.new()
+			_order_edit.placeholder_text = "Type an order for this AI, Enter to send"
+			_order_edit.max_length = _Orders.ORDER_MAX_CHARS
+			_order_edit.add_theme_font_size_override("font_size", 13)
+			_order_edit.text_submitted.connect(func(t: String) -> void:
+				if t.strip_edges() != "":
+					_submit(t)
+				_order_edit.text = ""
+				_order_edit.release_focus())
+			_order_edit.gui_input.connect(func(ev: InputEvent) -> void:
+				if ev is InputEventKey and ev.pressed and (ev as InputEventKey).keycode == KEY_ESCAPE:
+					_order_edit.release_focus()
+					_order_edit.accept_event())
+			_orders_box.add_child(_order_edit)
+		# Orders sit under the status line, above the reasoning, and stay visible when the card is collapsed.
+		var v: Node = _status.get_parent()
+		v.add_child(_orders_box)
+		v.move_child(_orders_box, _status.get_index() + 1)
+
+	func _submit(text: String) -> void:
+		if _send_order.is_valid():
+			_send_order.call(text)
+
+	func focus_order() -> void:
+		if _order_edit:
+			set_collapsed(false)
+			_order_edit.grab_focus()
+
+	func has_order_focus() -> bool:
+		return _order_edit != null and _order_edit.has_focus()
+
+	func order_result(text: String, r: Dictionary) -> void:
+		if _order_lbl == null:
+			return
+		if not bool(r.get("ok", false)):
+			_order_lbl.text = "[color=#f77]Order not sent: %s[/color]" % str(r.get("error", "?"))
+			return
+		if text.strip_edges() == "":
+			_order_tick = -1
+			_order_lbl.text = "[color=#8892b0]ORDER  cleared: the model follows its strategy[/color]"
+			return
+		_order_tick = int(r.get("tick", _last_tick))
+		_order_ack = false
+		_order_lbl.text = "[color=#5ff]ORDER[/color] [color=#8892b0](%s)[/color]  %s\n[color=#fc5]› waiting for the model's next decision…[/color]" % [
+			_clock(_order_tick), _Orders.clean(text, _Orders.ORDER_MAX_CHARS).replace("[", "[lb]")]
+
+	static func _clock(tick: int) -> String:
+		var sec := tick / 20
+		return "%02d:%02d" % [sec / 60, sec % 60]
+
 	func begin(tick: int) -> void:
 		_thinking = true
 		_since = Time.get_ticks_msec()
 		_since_tick = tick
+		_last_tick = tick
 
 	func push(d: Dictionary) -> void:
 		_thinking = false
 		_count += 1
+		_last_tick = int(d.get("tick", _last_tick))
+		if _order_lbl != null and _order_tick >= 0 and not _order_ack and int(d.get("tick", -1)) >= _order_tick:
+			# First decision that saw the order: show its PLAN line so the player can tell whether it took it on.
+			_order_ack = true
+			var reply := str(d.get("thinking", "")).strip_edges().replace("\n", " ")
+			if reply.length() > 200:
+				reply = reply.substr(0, 199) + "…"
+			var first := _order_lbl.text.get_slice("\n", 0)
+			_order_lbl.text = first + "\n[color=#5f5]↳ tick %d:[/color] %s" % [_last_tick, reply.replace("[", "[lb]") if reply != "" else "[i](no reasoning text)[/i]"]
 		var cost := int(d.get("cost_ticks", 0))
 		var ms := int(d.get("latency_ms", 0))
 		_total_cost += cost
