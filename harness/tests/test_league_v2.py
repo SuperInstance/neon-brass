@@ -352,6 +352,29 @@ class V2RateSelectTest(unittest.TestCase):
             with self.assertRaises(SystemExit):                     # v1 ratings with a v2 batch
                 vl.select(argparse.Namespace(**dict(ns, ratings=str(td / "r1.json"))))
 
+    def test_unlisted_ids(self):
+        state = ("You play the HACKERS.\nYour recent notes: t100: did: attack | PLAN: hijack enemy worker 9.\nSTATE\n"
+                 "Your hq: id 1 at (10,10), hp 2000/2000, queue 0.\n"
+                 "Your buildings: barracks 54 at (14,6) queue 2.\n"
+                 "Your infantry: 3 [ids 63,70,73] around (24,10); hijack ready: 63,70.\n"
+                 "Visible enemies: 18 infantry [ids 101,107,...] near (72,63).\n"
+                 "Brass nodes at hq 1: 15 at (5,5) 451 left (+6 more).\n"
+                 "Recent events: infantry 160 ready at barracks 54.\n")
+
+        def row(*calls):
+            return {"prompt": [{"role": "system", "content": "s"}, {"role": "user", "content": state},
+                               {"role": "assistant", "content": "PLAN: x"},
+                               {"role": "assistant", "content": "", "tool_calls": [
+                                   {"type": "function", "function": {"name": n, "arguments": a}} for n, a in calls]}]}
+        ok = row(("attack", {"units": [63, 70, 160], "target": 107}), ("gather", {"units": [73], "node": 15}),
+                 ("train", {"building": 54, "count": 1, "unit": "infantry"}), ("set_rally", {"building": 1, "node": 15}),
+                 ("build", {"unit": 63, "building": "turret", "x": 44, "y": 56}))
+        self.assertEqual(vl._unlisted_ids(ok), [])
+        # an enemy past the cut list, a node in "(+6 more)", an id only in the notes, a string-encoded call
+        bad = row(("attack", {"units": [63], "target": 150}), ("gather", {"units": [73], "node": 45}),
+                  ("use_ability", {"unit": 63, "target": 9}), ("move", '{"units": [70, 999], "x": 5, "y": 5}'))
+        self.assertEqual(vl._unlisted_ids(bad), [150, 45, 9, 999])
+
 
 if __name__ == "__main__":
     unittest.main()

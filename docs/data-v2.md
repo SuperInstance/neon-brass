@@ -73,6 +73,9 @@ archetypes, anchor share, seeds. `harness/tests/test_league_v2.py::test_balanced
    - rejected commands dropped from the target;
    - `wait()` stripped from mixed turns;
    - a wait-only turn kept as one `wait(20)`, because SFT v3 never learned to hold when broke (v3b);
+   - no target naming an id that the state cut from its lists ("...", "(+N more)"): the teacher sees the whole game,
+     the student only the state, and the rules say to use only listed ids. The 24-game pilot dropped 4 of 2,860
+     rows (4 attacks on an enemy past a cut list, 1 gather on an unlisted node);
    - no exact duplicates.
 4. **Select:** `select --cap-per-variant C --balance-factions`.
    - Proposed C = 150, giving a target of ~60k train rows (SFT v3 had 44k).
@@ -93,7 +96,7 @@ What a row says:
   rules used to say "Use only the ... build spots ... it lists", which these rows would contradict. Decided
   2026-12-11: the v2 rules now state the real placement rule, and the turn line says "Use only the ids and brass nodes
   it lists; build where the placement rule allows". The bot and the sim are unchanged, so balance is unaffected. The
-  v2 system prompt is 9,609 chars (~2,402 tokens at chars/4). The judged scorer checks the same rule instead of
+  v2 system prompt is 9,683 chars (~2,420 tokens at chars/4) at the frozen commit. The judged scorer checks the same rule instead of
   treating every unlisted tile as bad.
 - **Metadata:** match id, seed, map, ruleset, git sha, variant, archetype, faction, opponent and its rating, tick,
   decision interval, won.

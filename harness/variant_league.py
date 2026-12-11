@@ -43,6 +43,7 @@ import hashlib
 import json
 import math
 import random
+import re
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -1163,6 +1164,40 @@ def _wait_row(row: dict, ticks: int) -> dict | None:
     return dict(row, prompt=msgs) if found else None
 
 
+_ID_ARGS = ("units", "target", "node", "building", "unit")   # v2 tool arguments that name an entity (x, y: tiles)
+_STATE_ID_RES = [re.compile(p) for p in (
+    r"\bid (\d+)",                        # "Your hq: id 1 at (10,10)"
+    r"\b(\d+) at \(",                     # buildings, known enemy buildings, brass nodes, masts
+    r"\[ids ([\d,]+)",                    # unit lists (a cut list ends in "...")
+    r"ready: ([\d,]+)",                   # ability-ready lists
+    r"\b(?:building|lab|barracks|factory|hq|depot|turret|sensor|mast|worker|infantry|antiarmor|tank|siege|drone)"
+    r" (\d+)\b")]                         # "Can train: building 54:", events "infantry 160 ready", "worker 9 under attack"
+
+
+def _unlisted_ids(row: dict) -> list[int]:
+    """Entity ids the row's tool calls name that its v2 state text does not show. The state cuts long lists ("...",
+    "(+6 more)") and the scripted teacher sees the whole game, so a few of its targets are ids the student cannot
+    know. Such a target contradicts the rules ("Use only the ids and brass nodes it lists"). The notes before STATE
+    do not count: ids must be in the current state."""
+    users = [m for m in row.get("prompt", []) if m.get("role") == "user"]
+    if not users:
+        return []
+    state = str(users[-1].get("content", "")).split("\nSTATE\n", 1)[-1]
+    shown = {int(x) for r in _STATE_ID_RES for m in r.findall(state) for x in m.split(",") if x}
+    out = []
+    for m in row["prompt"]:
+        if m.get("role") != "assistant":
+            continue
+        for c in m.get("tool_calls") or []:
+            args = (c.get("function") or {}).get("arguments") or {}
+            if isinstance(args, str):
+                args = json.loads(args or "{}")
+            for k in _ID_ARGS:
+                v = args.get(k)
+                out += [x for x in (v if isinstance(v, list) else [v]) if isinstance(x, int) and x not in shown]
+    return out
+
+
 def select(a) -> dict:
     """Winning turns of recording seats against opponents rated >= --min-opp-elo, wait() stripped. Then, so no
     style or side dominates: at most --cap-per-variant rows per variant and, with --balance-factions, as many
@@ -1216,6 +1251,8 @@ def select(a) -> dict:
             stats["weak_opponent"] += 1
         elif (sr := _strip_wait(row) or (_wait_row(row, a.wait_ticks) if getattr(a, "keep_wait_only", False) else None)) is None:
             stats["wait_only"] += 1
+        elif ruleset == "v2" and _unlisted_ids(sr):
+            stats["unlisted_id"] += 1       # the target names an id the state cut from its lists
         else:
             if not any(c.get("function", {}).get("name") != "wait" for m in sr["prompt"] for c in m.get("tool_calls") or []):
                 stats["wait_only_kept"] += 1
