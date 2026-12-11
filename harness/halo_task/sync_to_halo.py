@@ -9,10 +9,15 @@ tools_v2.json), grpo_env/ (the branch client and service, stdlib) and game/ (the
 the headless branch server and placements.gd need: project.godot, ai/, runner/, sim/, data/; mirrored, so files
 deleted here are deleted there).
 Traces, datasets and checkpoints never go there: they live on HuggingFace.
+
+--grpo-halo also copies the ruleset-v2 GRPO files kept in harness/grpo_halo/ into Halo's grpo/ and hf_jobs/
+(GRPO_HALO below). It refuses to overwrite a Halo file that changed since the copy these were made from
+(halo-private work@10e6b741), so Halo-side edits are never clobbered; merge by hand in that case.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import shutil
 import subprocess
 import sys
@@ -33,6 +38,32 @@ FILES = ["halo_export.py", "halo_adapter.py", "tool_schema.py", "common.py", "ev
          "batches/dagger_v1.json"]
 GAME_PATHS = ["game/project.godot", "game/ai", "game/runner", "game/sim", "game/data"]
 MAX_BYTES = 10 * 1024 * 1024
+# harness/grpo_halo/<file> -> <dest>/<path>, and the sha256 of the Halo file it replaces as of work@10e6b741
+# (None: a new file there).
+GRPO_HALO = {
+    "nb_env.py": ("grpo/nb_env.py", "f5b13fc736689cc40c6b9da4301a7111d212e933f135e7b111e37318faf36d0e"),
+    "make_grpo_rows.py": ("grpo/make_grpo_rows.py",
+                          "8234e28607520c79e85a7d5a850dc90febd8b4bcb26ed0d58cb2f8145aff8bc9"),
+    "env-grpo-nb-v2-e2b.yaml": ("grpo/env-grpo-nb-v2-e2b.yaml", None),
+    "launch_env_grpo_nb_v2.sh": ("hf_jobs/launch_env_grpo_nb_v2.sh", None),
+}
+
+
+def _sha256(p: Path) -> str:
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+def grpo_halo_plan(dest: Path) -> list[tuple[Path, Path, str]]:
+    """(src, dst, rel) per GRPO_HALO file; refuses when a Halo file is neither the known base nor already ours."""
+    plan, clash = [], []
+    for name, (rel, base) in GRPO_HALO.items():
+        src, dst = HARNESS / "grpo_halo" / name, dest / rel
+        if dst.exists() and _sha256(dst) not in {base, _sha256(src)}:
+            clash.append(rel)
+        plan.append((src, dst, rel))
+    if clash:
+        raise SystemExit(f"Halo changed {clash} since work@10e6b741; merge harness/grpo_halo/ by hand")
+    return plan
 
 
 def game_files() -> list[str]:
@@ -57,10 +88,14 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dest", required=True)
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--grpo-halo", action="store_true", help="also copy harness/grpo_halo/ (the v2 GRPO files)")
     a = ap.parse_args(argv)
     dest = Path(a.dest).expanduser()
+    plan = grpo_halo_plan(dest) if a.grpo_halo else []
     for rel in FILES:
         copy(HARNESS / rel, dest / rel, rel, a.dry_run)
+    for src, dst, rel in plan:
+        copy(src, dst, rel, a.dry_run)
     game = game_files()
     if not game:
         raise SystemExit("no tracked game files found")

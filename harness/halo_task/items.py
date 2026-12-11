@@ -170,8 +170,8 @@ def state_index(obs: dict) -> dict:
 def state_index_v2(obs: dict, rules: dict | None = None, enemy_faction: str | None = None) -> dict:
     """The v1 index plus what v2 commands may reference (docs/spec-v2.md §5, §7, §8). From the observation:
     - buildings: also the top-left tile and builder of an unfinished one (resume) and a lab's running research;
-    - spots: available.build_spots by footprint ("3x3", "2x2"); build_spots stays the flat list as in v1;
-    - expansions: {"size": footprint of the buildable drop-off type, "sites": top-left x,y of free expansion sites};
+    - build_spots: the flat list of listed spots as in v1 (informational: the placement set decides validity);
+    - expansion_spots: top-left x,y of the free expansion sites the observation lists (informational);
     - research: available.research, {lab id: techs startable now (every rule but brass, as the sim lists it)};
     - tech: done, researching and the chosen doctrine;
     - abilities: {id: {ability, ready}} for own units and buildings (the hq for sweep) that have one now;
@@ -203,6 +203,10 @@ def state_index_v2(obs: dict, rules: dict | None = None, enemy_faction: str | No
     st["limits"] = {k: int(v["max_count"]) - have[k] for k, v in sorted(bdata.items())
                     if v.get("buildable") and int(v.get("max_count", 0)) > 0}
     st["research"] = {str(k): list(v) for k, v in (av.get("research") or {}).items()}
+    # free expansion sites (a drop-off's top-left), as the observation lists them; informational only: whether a
+    # build tile is valid is decided by the placement set
+    st["expansion_spots"] = [[int(e["x"]), int(e["y"])] for e in av.get("expansions") or []
+                             if e.get("taken") in (None, "", "none")]
     tech = obs.get("tech") or {}
     st["tech"] = {"done": list(tech.get("done") or []),
                   "researching": [str(r.get("tech", "")) for r in tech.get("researching") or []],

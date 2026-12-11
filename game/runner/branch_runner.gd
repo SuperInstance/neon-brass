@@ -10,6 +10,9 @@ extends "res://runner/match_runner.gd"
 ##   scripted decision (baseline). The commands are applied at T + latency_ticks through the normal
 ##   scheduler, then the seat's bot takes over again.
 ## - `value(p)` is the position value used for the branch score.
+## - Ruleset v2 (docs/spec-v2.md) restores the same way: tech, research in progress, doctrines, masts,
+##   sensors, abilities and cooldowns, bases, slows and jams, drones and the v2 bot's memory are all
+##   script state that clone() copies (state_clone.gd); `deep_digest()` hashes all of it for the selftest.
 ##
 ## No trace or replay file is written. Runs in `fast` time mode only.
 
@@ -161,15 +164,20 @@ func reseed(salt: int) -> void:
 
 
 ## Position value of player p: 0.75 * banked brass + cost of living units + cost of buildings
-## (finished or under construction) + cost of queued production.
+## (finished or under construction) + cost of queued production + (v2) cost of research done or in
+## progress. Research is priced like production: brass turned into a tech is not lost value, and a
+## research in progress is refunded on cancel like a queued unit. Masts are reported, not valued: their
+## income lands in brass and a mast win in the win bonus. v1 values are unchanged (no tech in v1).
 func value(p: int) -> Dictionary:
 	var pl: Variant = sim.players[p]
 	var units := 0
 	var blds := 0
 	var queued := 0
+	var tech := 0
 	var n_units := 0
 	var hq_hp := 0
 	var hq_max := 1
+	var v2: bool = sim.get("v2") == true
 	for e in sim._order:
 		if not e.alive or e.owner != p:
 			continue
@@ -183,9 +191,19 @@ func value(p: int) -> Dictionary:
 				hq_max = maxi(1, e.max_hp)
 			for ut in e.queue:
 				queued += int(sim.udata[ut][e.faction].get("cost", 0))
-	var v := BRASS_W * float(pl.brass) + units + blds + queued
-	return {"V": v, "brass": int(pl.brass), "units": units, "buildings": blds, "queued": queued,
+			if v2 and e.rtech != "":
+				tech += int(sim.tdata[e.rtech].get("cost", 0))
+	var out := {"brass": int(pl.brass), "units": units, "buildings": blds, "queued": queued,
 		"n_units": n_units, "hq_hp_pct": snappedf(100.0 * hq_hp / hq_max, 0.1)}
+	if v2:
+		for t in pl.tech_done:
+			tech += int(sim.tdata[t].get("cost", 0))
+		var masts := 0
+		for m in sim.masts:
+			masts += 1 if m.owner == p else 0
+		out.merge({"tech": tech, "masts": masts, "mast_hold": int(pl.mast_hold)})
+	out["V"] = BRASS_W * float(pl.brass) + units + blds + queued + tech
+	return out
 
 
 ## D = V(p) - V(1-p), +-WIN_BONUS if the match is decided (2 = draw adds nothing).
@@ -199,3 +217,25 @@ func score(p: int) -> Dictionary:
 	elif w == 1 - p:
 		bonus = -WIN_BONUS
 	return {"D": me.V - en.V + bonus, "parts": {"me": me, "enemy": en, "win_bonus": bonus}, "winner": w}
+
+
+## Deep digest of the whole branch state (state_clone.digest): the sim, each seat's controller and the
+## scheduler (pending commands, per-seat readiness, notes, last decision). Two runners with equal
+## digests are bit-identical in everything that decides the rest of the match. Test-only (slow).
+func deep_digest() -> Dictionary:
+	return runner_digest(self)
+
+
+## deep_digest() of any MatchRunner (the selftest's source match is a plain one).
+static func runner_digest(r: Variant) -> Dictionary:
+	var sched := {"seq": r._seq, "value_lost": r._value_lost, "last_event_tick": r._last_event_tick,
+		"pending": [], "agents": []}
+	for e in r._pending:
+		sched.pending.append([e["apply_tick"], e["seq"], e["player"], e["cmds"], e["rec"].get("commands", []),
+			e["rec"].get("results", [])])
+	for a in r.agents:
+		var lr: Dictionary = a["last_rec"]
+		sched.agents.append([a["ready_tick"], a["in_flight"], a["gen"], a["scripted"], a["notes"], a["last_cost"],
+			a["last_thinking_tokens"], a["n_decisions"], lr.get("tick", -1), lr.get("commands", []), lr.get("results", [])])
+	return {"sim": Clone.digest(r.sim), "bot0": Clone.digest(r.agents[0]["controller"]),
+		"bot1": Clone.digest(r.agents[1]["controller"]), "sched": Clone.digest(sched)}

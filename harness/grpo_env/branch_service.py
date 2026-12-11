@@ -32,6 +32,7 @@ import fcntl
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -416,8 +417,24 @@ def main(argv=None) -> int:
     godot, game, env = setup(cfg.work_dir, cfg.game_dir)
     print(json.dumps({"godot": godot, "game_dir": str(game)}), flush=True)
     if a.cmd == "selftest":
-        return subprocess.run([godot, "--headless", "--path", str(game), "-s", "res://runner/branch_selftest.gd"],
-                              env={**os.environ, **env}).returncode
+        return selftest(godot, game, env)
+    return 0
+
+
+SELFTEST_RE = re.compile(r"^branch selftest: (\d+) passed, (\d+) failed", re.M)
+
+
+def selftest(godot: str, game: Path, env: dict) -> int:
+    """Run game/runner/branch_selftest.gd (v1 and v2 checks); pass only on its 'N passed, 0 failed' line.
+    Godot exits 0 when a script fails to parse, so the exit code alone is not evidence."""
+    r = subprocess.run([godot, "--headless", "--path", str(game), "-s", "res://runner/branch_selftest.gd"],
+                       env={**os.environ, **env}, capture_output=True, text=True)
+    sys.stdout.write(r.stdout)
+    sys.stderr.write(r.stderr)
+    m = SELFTEST_RE.search(r.stdout)
+    if r.returncode != 0 or not m or int(m.group(1)) == 0 or int(m.group(2)) != 0:
+        print(f"branch selftest FAILED (exit {r.returncode}, summary {m.group(0) if m else 'missing'})", flush=True)
+        return 1
     return 0
 
 

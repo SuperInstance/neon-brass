@@ -23,10 +23,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from items import check_rules_only, items_ruleset, read_jsonl, without_advisor  # noqa: E402
-from score import aggregate, score_item, tools_by_name  # noqa: E402
+from score import aggregate, load_tools, score_item, tools_by_name  # noqa: E402
 
-TOOLS_PATH = Path(__file__).resolve().parent / "tools.json"
-TOOLS_PATHS = {"v1": TOOLS_PATH, "v2": Path(__file__).resolve().parent / "tools_v2.json"}
 METRICS = ("agreement", "valid_call_rate", "clean_rate", "parse_rate", "plan_rate")
 
 
@@ -38,7 +36,7 @@ def tools_for(items: list[dict]) -> tuple[str, list[dict]]:
         check_rules_only(items)
     except ValueError as e:
         raise SystemExit(f"eval: {e}")
-    return rs, json.loads(TOOLS_PATHS[rs].read_text())
+    return rs, load_tools(rs)
 
 
 def load_items(spec: str) -> list[dict]:

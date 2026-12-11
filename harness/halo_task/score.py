@@ -22,7 +22,8 @@ from __future__ import annotations
 import json
 import re
 
-from items import class_size, intent, is_resume, item_ruleset, placement_ok
+import items as _items
+from items import class_size, intent, is_resume, placement_ok
 
 # Text formats the game itself accepts (game/ai/reasoning.gd): <tool_call>/<function_call> blocks,
 # then ```json fences, then bare JSON; trailing commas are tolerated.
@@ -247,7 +248,10 @@ def _check_build_v2(cmd: dict, state: dict) -> tuple[bool, str, dict]:
     """The sim's v2 build checks bar brass: a worker; a resume of an own unfinished site of that type (one builder
     per site), or a type buildable now (requirement and count limit: build_types, and limits as earlier calls of
     the reply used them) on a tile the placement rule accepts (the item's placement set from the sim) that no
-    earlier build of the reply covers."""
+    earlier build of the reply covers. A state without its placement set is refused (ValueError): no listed-spot
+    approximation."""
+    if not isinstance(state.get("placement"), dict):
+        raise ValueError("a v2 state needs its valid build tiles (state.placement, placements.py) to check a build")
     if state["units"][str(cmd["unit"])] != "worker":
         return False, "not_a_worker", cmd
     bt, x, y = cmd["building"], int(cmd["x"]), int(cmd["y"])
@@ -371,7 +375,7 @@ def score_item(item: dict, reply: dict, tools: dict[str, dict]) -> dict:
     """reply = {"content": str, "tool_calls": list|None}."""
     p = parse_reply(reply.get("content", ""), reply.get("tool_calls"))
     p["bad"] += int(reply.get("unparsed_native", 0))
-    item_ruleset(item)
+    _items.item_ruleset(item)   # refuses a v2 item without its placement set, or one whose index disagrees
     checked = validate_calls(p["calls"], item["state"], tools)
     valid = [cmd for ok, _, cmd in checked if ok]
     errors = [e for ok, e, _ in checked if not ok]
@@ -407,3 +411,23 @@ def aggregate(rows: list[dict]) -> dict:
 
 def tools_by_name(tools: list[dict]) -> dict[str, dict]:
     return {t["function"]["name"]: t["function"] for t in tools}
+
+
+TOOL_FILES = {"v1": "tools.json", "v2": "tools_v2.json"}   # v2: the game's tools_v2.json (14 tools, research)
+
+
+def load_tools(ruleset: str = "v1") -> list[dict]:
+    """The tool list a ruleset's prompt offers (OpenAI function format), from the file beside this module."""
+    from pathlib import Path
+    return json.loads((Path(__file__).resolve().parent / TOOL_FILES[ruleset]).read_text())
+
+
+def item_ruleset(item: dict) -> str:
+    """Routing only (which tool list a row gets, which environment it belongs to): an item's ruleset from its own
+    field, else its state's, else its prompt options'; v1 when none says. It checks nothing: score_item checks every
+    item with items.item_ruleset, which refuses a v2 item without its placement set."""
+    for v in (item.get("ruleset"), (item.get("state") or {}).get("ruleset"),
+              (item.get("prompt_opts") or {}).get("ruleset")):
+        if v in TOOL_FILES:
+            return v
+    return "v1"
