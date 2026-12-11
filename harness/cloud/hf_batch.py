@@ -44,6 +44,11 @@ sys.path.insert(0, str(HERE.parent))
 import shards as sh  # noqa: E402
 import run_batch  # noqa: E402
 from common import REPO_ROOT, find_godot, host_info  # noqa: E402
+
+
+def _rel(p: Path) -> str:
+    """p relative to the repo when inside it, else absolute (ledgers and batches may live outside the repo)."""
+    return str(p.relative_to(REPO_ROOT)) if p.is_relative_to(REPO_ROOT) else str(p)
 from job_entry import GODOT_BUILD  # noqa: E402
 
 DEFAULT_REPO = "akshayrakheja/neon-brass-cloud-runs"
@@ -623,7 +628,7 @@ def cmd_collect(a) -> int:
                 "missing": res["missing"], "failed": res["failed"], "unexpected": res["unexpected"],
                 "duplicates_ok": res["duplicates_ok"], "quarantined": res["quarantined"],
                 "determinism_gate": {k: v for k, v in res["determinism_gate"].items() if k != "games"},
-                "cloud": {"run_id": run["run_id"], "repo": run["repo"], "ledger": str(lp.relative_to(REPO_ROOT))}}
+                "cloud": {"run_id": run["run_id"], "repo": run["repo"], "ledger": _rel(lp)}}
     (out / "manifest.json").write_text(json.dumps(manifest, indent=1))
     stats = run_batch.aggregate(res["matches"])
     (out / "stats.json").write_text(json.dumps(stats, indent=1))
@@ -669,8 +674,8 @@ def write_rerun(batch: dict, run: dict, ids: set[str]) -> str:
     f = run_dir(run) / "shards" / f"{name}.json"
     f.write_text(json.dumps(sb, indent=1))
     run["shards"].append({"name": name, "kind": "local", "games": len(units), "canaries": 0,
-                          "file": str(f.relative_to(REPO_ROOT)), "sha256": sh.file_sha256(f)})
-    return str(f.relative_to(REPO_ROOT))
+                          "file": _rel(f), "sha256": sh.file_sha256(f)})
+    return _rel(f)
 
 
 # ----------------------------------------------------------------------------- compare / determinism
@@ -786,7 +791,7 @@ def cmd_determinism(a) -> int:
     print_compare(rep)
     run["determinism"] = {"t": now_iso(), "pass": rep["pass"], "compared": rep["compared"], "identical": rep["identical"],
                           "different": [g["match_id"] for g in rep["games"] if not g["identical"]],
-                          "prompt_byte_samples": rep["prompt_byte_samples"], "report": str(rep_path.relative_to(REPO_ROOT)),
+                          "prompt_byte_samples": rep["prompt_byte_samples"], "report": _rel(rep_path),
                           "local_host": host_info(find_godot(a.godot)),
                           "cloud_host": _done(run, "c000").get("host")}
     save_ledger(lp, led)
