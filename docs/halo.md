@@ -79,6 +79,40 @@ python3 harness/halo_task/eval.py --backend openai --base-url http://127.0.0.1:1
 
 The secondary eval is in-game win rate: `harness/batches/eval_ingame.json` plays E2B with and without the advisor against scripted normal and hard on eval seeds. Its batch-managed `llama_servers` block starts llama-server with the game's flags.
 
+### Ruleset v2
+
+On 2026-12-11 the entry moved to ruleset v2 (docs/spec-v2.md): it is trained and judged on v2. The offline eval follows the ruleset of its items.
+- **Items.** `items.py build` reads `.jsonl` and `.jsonl.gz` traces. An item from a v2 game carries `"ruleset": "v2"` and `"map"`. Its state index carries `"ruleset": "v2"` plus the v2 options: `available.research`, tech and doctrine, ability casters and their readiness, unfinished sites (top-left tile and builder), and the valid build tiles (below). The rule facts the scorer needs come from `game/data/v2` when the item is built: count limits, doctrines, and which buildings fire. So build v2 items from the commit the games were played on (`--data-dir` to point elsewhere). `score.py` reads no game data. A v1 item has no ruleset key. v1 output is byte-identical to before: we checked the pool, the sample and the scores on v1 eval traces and on the published v1 file. Build, generate and eval each refuse a file that mixes rulesets.
+- **Rules-only.** A v2 item must carry the rules-only prompt. Building, `generate` and eval refuse a v2 item whose prompt contains any of `validate_sft.BANNED_RULES` (`ADVISOR`, `CHEAT SHEET`, `Your last decision took`). The v1 items, which carry the ADVISOR block, are left as they are.
+- **Scoring.** v2 items are scored against `halo_task/tools_v2.json`, a copy of `game/ai/tools_v2.json` (a test keeps the two equal). The state checks for each tool:
+  - `research`: the tech must be listed as startable now at that lab. A reply is checked call by call, so it cannot start two doctrines, two researches at one lab, or one tech twice.
+  - `use_ability`: the caster must have the ability, and it must be ready. Hijack takes a visible enemy worker, jam a visible enemy building that fires, and sweep an x,y on the map.
+  - `build`: a worker either resumes an own site of that type that has no builder, or builds a type that can be built now (`available.build`) on a tile from the item's placement set. Within one reply, a later build may not overlap an earlier one, and each type's count limit counts the reply's builds. Brass is not checked, as in v1.
+  - Intents: `research:<tech>`, `ability:hijack|jam|sweep`; everything else as v1.
+- **Build tiles come from the sim.** In v2 a building may stand on any tiles that meet the placement rule: the whole footprint inside the map, explored, and free of terrain, buildings and brass nodes; a turret must also be near an own finished hq or depot. The prompt says so. The state lists only some valid tiles: the scripted reference builds on an unlisted tile for 57% of its builds (2,837 accepted builds in 200 league games), and sensors never have a listed spot. So `halo_task/placements.py` re-runs each game in Godot (`placements.gd`, using the GRPO branch runner's restore) to every recorded decision. For each type the player may build there, it records every top-left tile where the sim's `placement_error` is empty. `items.py build --placements` stores that set in the item (`state.placement`: one zlib+base64 bitmask per footprint class, about 350 characters per item). The scorer accepts exactly those tiles. Three checks guard the sets:
+  - The re-run must pass the source replay's hash checkpoints.
+  - The restored state must match the trace's observation at each decision (brass and own building ids).
+  - Every build the game accepted for the reference (`accepted_builds`, resumes aside) must be in its set, or the build stops. A v2 item without a placement set is refused.
+  - Measured on 2 full training games: 552 decisions in 29 s, 27 checkpoints passed, all 42 reference builds in their sets (26 of them on unlisted tiles), reference score 1.0 on every metric.
+  - One caveat follows from using the sim's own verdict: a tile under an enemy sensor the player cannot see is invalid, as the game would refuse it.
+- **Train/eval duplicates.** Games on the same map, with the same factions and seats, open with the same states. So early prompts repeat across games even on different seeds. In a 900-game v2 league sample, the share of prompts also seen in another game was 67% before tick 600, 26% at ticks 600–1199, 4% at 1200–2999 and 0.5% from 3000. `halo_task/dedupe.py` matches on the sha256 of the user message, with nothing normalised. Every row shares the system prompt, so it is not part of the key.
+  - `dedupe.py pool` drops every pool item whose user prompt appears in a training file. It prints counts by tick band and writes an audit JSON fit to publish: file hashes, counts by band, and the dropped item ids with their prompt hashes, but no prompt text.
+  - `dedupe.py train` does the reverse. It lists the training rows whose user prompt is in the pool, and with `--out-dir` writes the training files without them.
+  - `items.py build --min-tick T` leaves out decisions before tick T. `build` always writes `report.json`, the tick distribution of the pool and of the sample.
+- **Items batch.** `harness/batches/eval_items_v2.json` uses eval seeds 900200–900223, with the map rotating over the v2 pool (8 seeds per map). It plays hard vs normal and hard vs hard in both faction orders, and every seat records the v2 rules-only prompt. Run it only after the v2 freeze, from the frozen commit. Build the items into a new versioned path. The v1 items and the HF dataset stay as they are until `eval_command` is switched on purpose.
+
+```bash
+python3 harness/run_batch.py harness/batches/eval_items_v2.json                           # after the freeze only
+python3 harness/halo_task/placements.py traces/eval_items_v2 --out <dir>/placements.jsonl  # same frozen commit
+python3 harness/halo_task/items.py build traces/eval_items_v2 --placements <dir>/placements.jsonl --out-dir <dir> [--min-tick T]
+python3 harness/halo_task/dedupe.py pool --pool <dir>/pool.jsonl --train <every training file> \
+    --out <dir>/pool_clean.jsonl --audit <dir>/dedupe_audit.json
+python3 harness/halo_task/items.py generate --pool <dir>/pool_clean.jsonl --n 300 --seed 0 --out <dir>/eval.jsonl
+python3 harness/halo_task/dedupe.py train --pool <dir>/pool_clean.jsonl --train <training file> \
+    --report <dir>/train_hits.json --out-dir <clean training dir>   # for every dataset built later
+python3 harness/halo_task/eval.py --model <checkpoint> --items <dir>/eval.jsonl --seeds 0 1 2
+```
+
 ## Assumptions and open points
 
 1. **Single-turn rows.** Each decision is its own row (spec §10: no multi-turn loop), and the prompt is rebuilt from the trace. If the AI lane's prompt adds more context (for example the rolling notes, which the runner also stores as `notes` on each decision), the exact prompt is only reproduced if the controller records `prompt_meta.messages` or `system_prompt` + `user_prompt`. **Request to the AI lane:** put those in `decide()`'s returned `prompt_meta`, at least once per match for the system prompt.
