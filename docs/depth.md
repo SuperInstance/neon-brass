@@ -182,6 +182,63 @@ Each change lists the measurement that motivated it. Faction batches are level-v
 
 - Mast hold and drones come from a paired test (the same 600 league pairings before and after, pre-fix code): mast endings 188 → 122, Drone Wing 28% → 36% vs the field, Suits 46% → 48%. The same test cut Overclock's bonuses (+20% → +10% tank damage, slow 100% → 50%) with no effect on the Overclock archetype (83% → 84%), so they stay as built; after the bot fixes that archetype is at 73% with carry 9.
 
+**2026-12-11: balance round (code 2e6d7b7). Drone, Suits doctrines, four bot presets, placement rule in the prompt.** It targets the §10 follow-ups.
+
+Kept changes:
+- **Drone** (`units.json`): cost 70 → 55, range 3 → 4.5 tiles.
+- **Fortress** (`tech.json`):
+  - cost 200 → 150, research 1200 → 900 ticks;
+  - the +1 armour now covers every army unit (was infantry only);
+  - new: +25% hp for the HQ, depots, barracks, factory and lab.
+- **Drone Wing:** cost 200 → 150, research 1200 → 900 ticks, new +25% drone hp.
+- **Swarm and Overclock:** unchanged.
+- **Bot presets** (`scripted_bot_v2.gd`, docs/ai.md). Each fix won in two separate seed groups on its own preset row (points vs the field):
+  - turtle: second base at 3600, Fortress at 3000, barracks at 5 workers, attacks from 9000 at a 1.3× edge, meets attacks in the field (+10.8, +4.2);
+  - boom: turret at 2400, home guard of 2, factory at 3600, attacks from 9000 (+9.4, +3.1);
+  - fortress: meets attacks in the field (+3.3, +6.7);
+  - drone_wing: lab at 3600, doctrine at 4200, harass from 6000. In the doctrine screen this moved Drone Wing from −24.4 to −4.4 in-plan and its row from 38% to 58%.
+- **Placement rule in the rules prompt** (`game_rules.gd`, `prompt.gd`):
+  - Why: in 40 league games, 73% of scripted builds stood on tiles the state does not list. That covers every sensor, 87% of turrets and about 60% of home buildings.
+  - The prompt now states the rule (footprint inside the map, explored, no terrain, building or brass node) and says the listed spots are examples.
+  - Bots never read the prompt, so their play is unchanged. E2 reproduces the earlier local run game for game.
+
+How it was measured:
+- Each candidate played the same 2,552 games on Hugging Face cpu-xl jobs (`harness/cloud/hf_batch.py`):
+  - the hard preset round robin of §10 (1,368 games);
+  - the four doctrine presets with doctrine `none` on the same pairings (720);
+  - level mirrors, normal and hard, both seat orders (64, seeds 730000+);
+  - a 400-game mini-league of sampled variants.
+- Every candidate had 0 failed games and passed the local-vs-cloud determinism gate (18–24 canaries identical).
+- **In-plan doctrine value** = the preset's win rate with its doctrine minus the same preset with doctrine `none`, on the same games. It is positive when the doctrine pays inside its own plan; 2se is about ±7.
+- The choice rule was written before any result (scratch `choice_rule.md`):
+  - guardrails: Suits 45–55% in the round robin and the mini-league; mirrors 8–24 of 32; equilibrium support ≥ 4; held-out counter-pick ≥ +10; best vs field ≤ 80%; 0 failures;
+  - then, the doctrine values closest to a +5..+10 band.
+
+| candidate | data vs d04d009 | Suits, round robin | Suits, mini-league | mirrors, Suits wins normal / hard (of 32) | equilibrium support | held-out counter-pick | best vs field | in-plan value Swarm / Overclock / Fortress / Drone Wing |
+|---|---|---|---|---|---|---|---|---|
+| d04d009 (§10) | | 44.9% | | | 5 | +19.6 | overclock 76% | not measured |
+| E2 | drone, placement prompt | 46.5% | 49.9% | 16 / 13 | 4 | +17.6 | overclock 74% | −10.6 / −2.8 / 0.0 / −24.4 |
+| C | E2 + bot presets | 48.0% | 49.9% | 16 / 13 | 4 | +14.4 | swarm 71% | −9.4 / −10.0 / −0.6 / −8.3 |
+| **D, kept** | C + Fortress, Drone Wing | 52.0% | 53.1% | 23 / 16 | **5** | +16.5 | harass 68% | −12.2 / −9.4 / +2.2 / −4.4 |
+| B | D + Swarm, Overclock 150 / 900 | 50.7% | 53.9% | 23 / 15 | 2 | +7.9 | overclock 71% | −8.9 / −4.4 / +5.0 / −3.9 |
+| A | B + Swarm +20% infantry and antiarmor hp | 48.7% | 50.1% | 23 / 15 | 1 (swarm 0.98) | −5.9 | swarm 80% | +1.1 / −7.2 / +8.3 / −5.0 |
+
+**A and B fail the depth guardrails.**
+- A: +20% hp makes Swarm the whole equilibrium, and nothing counters it at 60%.
+- B: cheaper Swarm and Overclock leave Swarm and masts without a 60% counter.
+
+**C, D and E2 pass, and D is closest to the band** (sum of distances 43.8, against 48.3 for C and 57.8 for E2). Compared with d04d009:
+- the presets are flatter: best vs field 68%, against 76%;
+- Drone Wing goes from 29% to 59% vs the field, and turtle from 20% to 24%;
+- the equilibrium keeps five strategies: overclock 0.39, rush 0.27, timing 0.14, fortress 0.10, mast 0.10;
+- every top-10 preset still has a counter at 60% or better;
+- held-out counter-pick is +16.5, median game length 10.1 min, and end reasons are HQ 89%, masts 9%, elimination 2%.
+
+Still short after this round:
+- **Doctrines are still not worth +5..+10 each in-plan.** Fortress (+2.2) and Drone Wing (−4.4) are now within noise of break-even. Swarm (−12.2) and Overclock (−9.4) presets would still win more without their doctrine. Both validated ways of making them pay (B cheaper, A cheaper and tougher) collapsed the counter web, because those two are already the strongest presets (67% vs the field). So they stay as built for Halo.
+- **Suits win 23 of 32 normal mirrors** (72%, 2se ±16), inside the guardrail but high; hard mirrors are 16 of 32.
+- **Rush (31%) and turtle (24%) remain weak presets,** and the adaptive bot is −12.7 points behind the best fixed preset.
+
 ## 10. Final measurement (2026-12-10, code d04d009)
 
 Two runs on the balanced data in §9, both through `harness/depth_report.py`.

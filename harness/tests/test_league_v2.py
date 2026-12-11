@@ -347,6 +347,8 @@ class V2RateSelectTest(unittest.TestCase):
             self.assertEqual((st["kept"], st["other_ruleset"], st["voi_game"]), (2, 1, 1))
             out = [json.loads(x)["metadata"] for x in (td / "o.jsonl").read_text().splitlines()]
             self.assertEqual({m["ruleset"] for m in out}, {"v2"})
+            self.assertEqual({(m["variant"], m["archetype"], m["opponent"], m["opponent_archetype"], m["every"]) for m in out},
+                             {("p", "rush", "normal", "anchor", 100)})
             with self.assertRaises(SystemExit):                     # v1 ratings with a v2 batch
                 vl.select(argparse.Namespace(**dict(ns, ratings=str(td / "r1.json"))))
 

@@ -40,11 +40,24 @@ seed stream and checked again by the exporter and the validator.
     less.
 - **Maps:** the three maps rotate, 13–14 games each.
 - **Opponents:** they go archetype by archetype in a shuffled cycle, so no archetype repeats before all 12 have come up.
-  One focus game in seven is against normal or hard, in turn, which anchors the ratings.
+  Five of each variant's 40 focus games (12.5%) are against normal or hard, in turn, which anchors the ratings.
 - **Recording:** both seats record whenever both are variants. That's about 74 recorded seat-games per variant.
-- **Speed:** about 41 games/min at `--parallel 8`, so 20k games take ~8 h.
+- **Speed:** about 41 games/min on this Mac at `--parallel 8` (~8 h alone). With the cloud runner
+  (`harness/cloud/hf_batch.py`: Mac plus 8 HF cpu-xl jobs, determinism-gated by canary games played on both) it takes
+  ~1¼ h for ~$8–10.
   - The run goes in two halves of 10k. The first half is audited before the second starts.
-  - Traces are gzipped as games finish; 20k games are ~9 GB.
+  - Traces are gzipped as games finish; 20k games are ~9 GB locally, ~6 GB uploaded.
+
+Command (generated and audited 2026-12-11; regenerate at the frozen commit, which gives the same file because `gen`
+is unchanged):
+`python3 harness/variant_league.py gen --ruleset v2 --diverse --balanced --variants 500 --games 20000 --anchor-frac 0.15
+--seed 61 --seed-start 60000 --batch-id league_v2d --out harness/batches/league_v2d.json`
+
+Audit of that file: 20,000 games; 500 recording variants plus the 3 anchors; 41–42 variants per archetype; decision
+intervals 60/80/100/120/150 ticks for 84/84/168/84/80 variants; 40 focus games per variant, 13/13/14 per map; pinned
+variants 40 on their own side; 329 of 333 unpinned variants 20/20 and 4 at 21/19 (pinned opponents force a side), 6,662
+Hackers vs 6,658 Suits overall; 2–3 games against each opponent archetype; seeds 60000–79999, unique, none in the eval
+block; focus seat 0 in exactly half; both seats record in 17,500 games.
 
 The batch file is audited before any game runs: focus games per variant, side and map split per variant, opponent
 archetypes, anchor share, seeds. `harness/tests/test_league_v2.py::test_balanced` pins these properties.

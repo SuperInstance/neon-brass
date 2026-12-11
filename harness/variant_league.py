@@ -1170,7 +1170,7 @@ def select(a) -> dict:
     rj = json.loads(Path(a.ratings).read_text())
     elo = {r["variant"]: r["elo"] for r in rj["ratings"]}
     ruleset = str(rj.get("ruleset", "v1"))
-    paced, every, by_pairing = set(), {}, {}
+    paced, every, by_pairing, arch = set(), {}, {}, {}
     voi = set()     # --voi games record no prompt: a paced twin's rows there would carry the wrong prompt
     for bp in a.batch.split(","):
         batch = json.loads(Path(bp).read_text())
@@ -1178,6 +1178,7 @@ def select(a) -> dict:
         voi |= {p["name"] for p in batch["pairings"] if "voi" in p}
         paced |= {v["name"] for v in batch.get("variants", []) if v.get("paced")}
         every.update({v["name"]: v.get("tune", {}).get("every") for v in batch.get("variants", [])})
+        arch.update({v["name"]: v.get("archetype") for v in batch.get("variants", [])})
         tag = batch.get("batch_id", "")
         by_pairing.update({(tag, p["name"]): p["v"] for p in batch["pairings"]})
     stats = defaultdict(int)
@@ -1253,7 +1254,8 @@ def select(a) -> dict:
             p = int(md["player"])
             r = _strip_wait(row) or _wait_row(row, a.wait_ticks)
             r["metadata"] = dict(md, source="league", variant=v[p], opponent=v[1 - p],
-                                 opponent_elo=elo.get(v[1 - p], 0.0), every=every.get(v[p]))
+                                 opponent_elo=elo.get(v[1 - p], 0.0), every=every.get(v[p]),
+                                 archetype=arch.get(v[p]), opponent_archetype=arch.get(v[1 - p]))
             fo.write(json.dumps(r, ensure_ascii=False, separators=(",", ":")) + "\n")
             stats["kept"] += 1
             kept_games.add(md.get("match_id"))
