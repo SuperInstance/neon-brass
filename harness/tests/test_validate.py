@@ -60,6 +60,17 @@ class ValidateTraceTest(unittest.TestCase):
         errs, _ = self.check(rows)
         self.assertTrue(any("match_id changes" in e for e in errs))
 
+    def test_gzipped_trace(self):
+        # finished leagues may keep traces as .jsonl.gz; the validator reads them like plain ones
+        import gzip
+        plain = write_rows(self.tmp / "t.jsonl", make_trace())
+        gz = self.tmp / "t.jsonl.gz"
+        with open(plain, "rb") as f, gzip.open(gz, "wb") as g:
+            g.write(f.read())
+        errs, _, info = vt.validate_trace(gz)
+        self.assertEqual(errs, [])
+        self.assertEqual(info["decisions"], 6)
+
     def test_lean_trace_may_drop_obs_of_unrecorded_turns(self):
         # config "trace_lean": a decision with no prompt_meta.system_prompt is written without obs
         rows = make_trace()

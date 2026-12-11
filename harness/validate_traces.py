@@ -13,6 +13,7 @@ must be one of spec-v2 §9's values.
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
 import math
 import sys
@@ -130,7 +131,7 @@ def validate_trace(path: str | Path) -> tuple[list[str], list[str], dict]:
     warns: list[str] = []
     info = {"lines": 0, "decisions": 0, "match_id": None, "winner": None}
     rows = []
-    with open(path, "r", encoding="utf-8") as f:
+    with (gzip.open if str(path).endswith(".gz") else open)(path, "rt", encoding="utf-8") as f:   # finished leagues keep .jsonl.gz
         for n, line in enumerate(f, 1):
             if not line.strip():
                 continue
