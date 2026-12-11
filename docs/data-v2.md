@@ -1,7 +1,8 @@
-# Ruleset v2 SFT data: plan (Halo entry, draft 2026-12-11)
+# Ruleset v2 SFT data: plan and production run (Halo entry, 2026-12-11)
 
-Status: **draft for Akshay's approval.** Nothing in §3 runs until the v2 rules are frozen and he signs off on this
-plan and on the pilot rows.
+Status: **approved and run.** Akshay approved this plan and the pilot rows on 2026-12-11. The 20,000 games ran and were
+audited the same day at the frozen commit e1848e0 (§7). One decision is open before training: the opponent rating cut
+(§7.4). The cut in §4 leaves most variants with no rows.
 
 The Halo entry trains and is judged on ruleset v2 (decision of 2026-12-11). v1 rows (SFT v1–v3) don't carry over:
 - the rules prompt differs;
@@ -82,7 +83,8 @@ archetypes, anchor share, seeds. `harness/tests/test_league_v2.py::test_balanced
    - no exact duplicates.
 4. **Select:** `select --cap-per-variant C --balance-factions`.
    - Proposed C = 150, giving a target of ~60k train rows (SFT v3 had 44k).
-   - Rows are ~3.5k tokens; the longest seen is 14.6k chars, inside `max_length` 6144.
+   - Rows are ~6.5k Gemma tokens, not the ~3.5k estimated from characters: the chat template also renders the 14 tool
+     schemas (§7.5). Training needs `max_length` 8192, the game's llama-server context.
 5. **Split:** validation is held out by whole game (~2.5%), so no game has rows on both sides.
 
 What a row says:
@@ -128,12 +130,106 @@ What a row says:
   - 1 epoch;
   - lr 5e-5, cosine schedule;
   - 32 rows per step;
-  - `max_length` 6144.
+  - `max_length` 8192, not v3's 6144: v2 rows are ~6.5k tokens and 6144 cuts the answer off ~70% of them (§7.5).
 
   A cost estimate comes before launch.
 - **Eval, in game:** normal and hard, seeds 900000–900004, both orders, 10 games each (the standing baseline), now on v2.
 - **Eval, judged:** the Halo decision items are rebuilt from v2 games on the eval seeds. This needs the Halo folder's
   v2 port: tool schema, items, scorer, exporter, game copy.
+
+## 7. Production run (2026-12-11)
+
+Everything ran at the frozen commit e1848e0 on a clean tree. The record is in `harness/batches/league_v2d/`: ledgers,
+audits, ratings, reports, hashes and the scripts. The data lives in `traces/league_v2d_run/` (gitignored) and is pinned
+by the sha256 sums there.
+
+### 7.1 Games
+
+The batch (sha256 `24d4192a…`) ran in two halves of 10,000 pairings. Each half was audited before the next step.
+
+| | h1 (g00000–g09999) | h2 (g10000–g19999) |
+|---|---|---|
+| Run | league_v2d-1211-1516 | league_v2d-1211-1552 |
+| Where | 8 HF cpu-xl jobs + 1,339 games on the Mac | 10 cpu-xl jobs; the Mac played only the 48 canaries (disk) |
+| Cloud cost | $3.82 (229 billed min) | $4.50 (270 billed min) |
+| Games ok | 10,000 / 10,000, 27 draws | 10,000 / 10,000, 21 draws |
+| Determinism gate | 48/48 canaries identical (8 shards) | 48/48 identical (10 shards) |
+| validate_traces | 0 errors in 3,570,003 decisions | 0 errors in 3,746,375 decisions |
+| Replays re-run on the frozen tree | 40/40 same final hash (all 9 shards) | 40/40 (all 10 shards) |
+| End reasons | HQ 8,279, elimination 875, mast 716, tick cap 130 | HQ 8,408, elimination 823, mast 656, tick cap 113 |
+| Median length | 11.5 min | 11.3 min |
+| Suits share of decisive games | 54.6% | 54.7% |
+
+Every trace starts with the frozen sha, ruleset v2 and its pairing's seed; no seed is in the eval block; every pairing
+has exactly one ok game; every variant has 20 focus games per half. Total cloud cost $8.32. The halves are cut by
+pairing index, so h2 holds 1,500 of the 2,500 anchor games.
+
+### 7.2 Harvest
+
+Each half was harvested from a `git archive` of e1848e0 with no rating cut (the cut is applied once, over both halves,
+with the 20k ratings). The rows go through gzip as they are written: plain, a half is ~30 GB, because every row repeats
+the system prompt.
+
+| | h1 | h2 |
+|---|---|---|
+| Rows kept | 1,466,826 from 9,048 games | 1,386,666 from 8,547 games |
+| Target names an id the state cut | 2,467 dropped | 2,850 dropped |
+| Exact duplicates | 11,409 dropped | 10,680 dropped |
+| Wait-only turns kept as one wait(20) | 291,225 (19.9%) | 278,496 (20.1%) |
+| File | rows_h1.jsonl.gz, 558 MB | rows_h2.jsonl.gz, 527 MB |
+
+Games with rows match the games a recording seat won (9,087 and 8,650), less those whose every row was filtered.
+
+### 7.3 Ratings
+
+Bradley–Terry over all 20,000 games, scripted normal = 1000. The table rates 502 players: the 500 paced variants,
+normal (1,286 wins, 214 losses) and hard (1,147; 929–71). Easy is listed in the batch but has no games.
+
+- Paced variants: quartiles 513 / 632 / 761, range −41 to 1,140. Only 6 are rated ≥ 1000, 31 ≥ 900, 82 ≥ 800.
+- Archetype medians: boom 781, overclock 757, timing 743, fortress 737, rush 668, adaptive 605, turtle 588, masts 561,
+  drone wing 532, swarm 527, harass 518, wild 422.
+
+The paced bots decide every 60–150 ticks, like the student; the anchors don't. So nearly the whole paced field rates
+below scripted normal.
+
+### 7.4 The opponent cut
+
+§4's harvest keeps only wins over opponents rated ≥ 1000, a number carried over from the v1 league. On v2 it keeps the
+wins over normal, hard and 6 variants: 327 games. That conflicts with the plan's own aims (~60k rows, every bot type),
+which Akshay approved together with it. Both sets are built; nothing else differs (cap 150, factions balanced, seed
+1211, whole-game val 2.5%).
+
+| | Cut 1000 (approved) | Cut 632.1 (paced median) |
+|---|---|---|
+| Rows (train / val) | 22,606 (22,074 / 532) | 56,342 (54,931 / 1,411) |
+| Games (train / val) | 327 (319 / 8) | 6,071 (5,920 / 151) |
+| Variants with rows | 177 of 500 | 486 of 500 |
+| Rows per variant | median 150; 97 at the cap | median 131; 192 at the cap; 51 under 50 |
+| Rows per archetype | 235 (turtle) to 4,122 (rush) | 2,637 (drone wing) to 6,026 (overclock) |
+| Opponent rating quartiles | 1000 / 1000 / 1023 | 678 / 734 / 783 |
+| Rows against normal or hard | 20,180 (89.3%) | 2,097 (3.7%) |
+| Wait-only share (train) | 17.9% | 16.3% |
+| Val sides (Suits / Hackers) | 428 / 104 | 659 / 752 |
+
+Projected from the games (before faction balance): cut 900 → ~41k rows, 229 variants without rows; 800 → ~58k, 115;
+700 → ~70k, 31; 0 → ~75k, 0.
+
+Recommended: the median. It is still "wins over the stronger half of the field", and it is the only one of the two that
+meets the plan's aims. Any other cut is a ten-minute rebuild (`finish.sh CUT NAME`).
+
+### 7.5 Checks (both sets)
+
+- `validate_sft --ruleset v2 --rules --allow-wait-only`: 0 error rows in train and val; one system prompt; 0 duplicates.
+- `check_rows.py`: PASS. Every row carries git_sha e1848e0, ruleset v2, a won game, an opponent at or above the cut and a
+  training seed. Its seed and seats match its pairing. No game is in both splits. At most 150 rows per variant. Hackers
+  and Suits rows are equal. No duplicate state + answer across the splits. Every row is a PLAN message, then 1–12 calls.
+- Template parity: the HF render equals llama-server's render of the GGUF on 21 rows each of median train, median val and
+  1000 train (prompt and full).
+- **Tokens per row** (Gemma tokenizer, full render): median 6,451, p95 6,902, max 7,403. The system prompt is 3,122
+  tokens, the 14 tool schemas 1,680, the state ~1,700 and the answer ~120. About 70% of rows exceed 6144, so training
+  uses `max_length` 8192, the context the game gives llama-server.
+- The "≤ 2,500 tokens" prompt budget (docs/depth.md P5) has always been counted as chars/4: v1's "1,040 tokens" is
+  4,141 chars. By that count v2 is 2,420. By Gemma's tokenizer v1 is 1,329 tokens and v2 is 3,122.
 
 ## Dependencies and gates
 
@@ -164,6 +260,9 @@ Follow-ups found by the player-orders merge check (`harness/prompt_identity.py`,
 
 ## Open for Akshay
 
-- Games: 20k (~8 h) or 10k (~4 h) before the first training run.
-- Rows: cap 150 per variant (~60k rows), and keep opponents rated at least 1000?
-- PLAN line style: judge from the pilot rows.
+- **Opponent cut (§7.4).** The approved cut is opponent rated ≥ 1000, which gives 22.6k rows from 177 of 500 variants.
+  The alternative is the paced field's median (632.1), which gives 56.3k rows from 486 variants. Both sets are built and
+  pass every check. Recommended: the median.
+- **Training length.** `max_length` 8192, not 6144 (§7.5), so each step costs ~1.3× more than v3's recipe. The cost
+  estimate before launch uses 8192.
+- Decided 2026-12-11: 20k games; cap 150 per variant; PLAN line style as in the pilot rows.
