@@ -49,9 +49,12 @@ from job_entry import GODOT_BUILD  # noqa: E402
 DEFAULT_REPO = "akshayrakheja/neon-brass-cloud-runs"
 IMAGE = "python:3.12-slim"
 TERMINAL = {"COMPLETED", "CANCELED", "CANCELLED", "ERROR", "DELETED"}
-# measured on 2026-12-11 (docs/harness.md "Cloud runs"); split's defaults
-DEFAULT_LOCAL_RATE = 41.0   # games/min, the Mac at --parallel 8 (league v2 scripted games)
-DEFAULT_CLOUD_RATE = {"cpu-upgrade": 10.0, "cpu-xl": 20.0, "cpu-performance": 40.0, "cpu-basic": 2.5}
+# games/min of league v2 scripted games (~14k ticks), measured 2026-12-11 (docs/harness.md "Cloud runs"):
+# the Mac at --parallel 8; one job at parallel = its vCPUs (cpu-upgrade 270-305 ticks/s per process, cpu-xl 633).
+# cpu-performance and cpu-basic are not measured (cpu-xl's per-core speed assumed).
+DEFAULT_LOCAL_RATE = 41.0
+DEFAULT_CLOUD_RATE = {"cpu-upgrade": 9.0, "cpu-xl": 38.0, "cpu-performance": 70.0, "cpu-basic": 2.0}
+DEFAULT_FLAVOR = "cpu-xl"
 FALLBACK_PRICE_H = {"cpu-basic": 0.01, "cpu-upgrade": 0.03, "cpu-xl": 1.00, "cpu-performance": 1.90}
 SRC_CACHE = Path(os.environ.get("NB_CLOUD_SRC_CACHE") or Path.home() / ".cache" / "neon-brass-cloud" / "src")
 
@@ -341,6 +344,8 @@ def cmd_launch(a) -> int:
                               name=f"nb-{run['run_id']}-{s['name']}"[:60].lower(),
                               labels={"nb-run": run["run_id"][:60], "nb-shard": s["name"]})
             launched.append(job.id)
+            if s["name"] in run["jobs"]:   # a relaunched shard: keep the earlier job's record and cost
+                run.setdefault("jobs_history", []).append(dict(run["jobs"][s["name"]], shard=s["name"]))
             run["jobs"][s["name"]] = {"job_id": job.id, "url": job.url, "flavor": fl, "price_per_hour": ph,
                                       "timeout_s": timeout_s, "soft_deadline_s": soft, "eta_min": round(eta, 1),
                                       "launched_at": now_iso(), "stage": job.status.stage if job.status else "?"}
@@ -406,6 +411,9 @@ def refresh(api, run: dict) -> dict:
         tot["terminal" if j.get("stage") in TERMINAL else "running"] += 1
         tot["cost_usd"] += j.get("cost_usd", 0.0)
         tot["billed_min"] += j.get("billed_min", 0)
+    for old in run.get("jobs_history", []):   # earlier jobs of relaunched shards (ended)
+        tot["cost_usd"] += old.get("cost_usd", 0.0)
+        tot["billed_min"] += old.get("billed_min", 0)
     tot["cost_usd"] = round(tot["cost_usd"], 4)
     run["totals"] = tot
     return tot
@@ -772,6 +780,9 @@ def cmd_determinism(a) -> int:
     rep = sh.compare_dirs(local_dir, cloud_dir, prompt_samples=6)
     rep_path = run_dir(run) / "determinism.json"
     rep_path.write_text(json.dumps(rep, indent=1))
+    keep = bpath.parent / "cloud" / f"{run_id}.determinism.json"   # next to the batch and its ledger: commit both
+    keep.parent.mkdir(parents=True, exist_ok=True)
+    keep.write_text(json.dumps(rep, indent=1))
     print_compare(rep)
     run["determinism"] = {"t": now_iso(), "pass": rep["pass"], "compared": rep["compared"], "identical": rep["identical"],
                           "different": [g["match_id"] for g in rep["games"] if not g["identical"]],
@@ -779,7 +790,7 @@ def cmd_determinism(a) -> int:
                           "local_host": host_info(find_godot(a.godot)),
                           "cloud_host": _done(run, "c000").get("host")}
     save_ledger(lp, led)
-    print(f"determinism at {sha[:10]}: {'PASS' if rep['pass'] else 'FAIL'}; ledger {lp}; report {rep_path}")
+    print(f"determinism at {sha[:10]}: {'PASS' if rep['pass'] else 'FAIL'}; ledger {lp}; report {keep}")
     return 0 if (rep["pass"] and crc == 0) else 1
 
 
@@ -793,7 +804,7 @@ def main(argv=None) -> int:
     p.add_argument("--cloud-shards", type=int, required=True)
     p.add_argument("--local-rate", type=float, default=DEFAULT_LOCAL_RATE, help="games/min of the Mac (0: canaries only)")
     p.add_argument("--cloud-rate", type=float, default=None, help="games/min of one cloud job (default: per flavor)")
-    p.add_argument("--flavor", default="cpu-upgrade", help="for the default --cloud-rate")
+    p.add_argument("--flavor", default=DEFAULT_FLAVOR, help="for the default --cloud-rate")
     p.add_argument("--overhead-min", type=float, default=4.0, help="cloud start-up minutes (scheduling, Godot, import)")
     p.add_argument("--canaries", type=int, default=48, help="games played both locally and in the cloud (gate)")
     p.add_argument("--sha", default="HEAD")
@@ -804,7 +815,7 @@ def main(argv=None) -> int:
     p = sub.add_parser("launch", help="upload code + shards, start one HF job per cloud shard")
     p.add_argument("ledger")
     p.add_argument("--run", default=None)
-    p.add_argument("--flavor", default="cpu-upgrade", help="flavor, or a comma list cycled over the shards")
+    p.add_argument("--flavor", default=DEFAULT_FLAVOR, help="flavor, or a comma list cycled over the shards")
     p.add_argument("--cloud-rate", type=float, default=None)
     p.add_argument("--timeout", default="auto", help="hard timeout per job (auto: 1.5 x eta + 15 min)")
     p.add_argument("--scheduling-timeout", default="30m", help="fail a job that waits longer for hardware")
