@@ -11,17 +11,18 @@ Ruleset v2 (an item whose state index says "ruleset": "v2"): the same schema che
 then the v2 state checks (_validate_v2): research must be startable now at that lab (the item's
 available.research, updated call by call so a reply cannot start two doctrines or two researches at one lab);
 use_ability needs a caster that has the ability ready and the target its ability takes; build accepts an own
-unfinished site of that type (resume), a listed spot or free expansion site the footprint fits in (and, for a type
-with an anchor rule, near an anchor), or a tile the game accepted for the reference in that state. Every value the
-game data defines (footprints, anchors, doctrines, which buildings fire, who has which ability) comes from the item,
-built from that data; only the command interface (what each ability targets, ABILITY_TARGETS_V2) is written here.
+unfinished site of that type (resume), or a type buildable now on a tile the game's placement rule accepts in that
+state (the item's placement set, computed by the sim: placements.py), not covered by an earlier build of the same
+reply and within the type's count limit. Brass is not checked (as in v1). Every value the game data defines
+(placement, count limits, doctrines, which buildings fire, who has which ability) comes from the item, built from
+that data; only the command interface (what each ability targets, ABILITY_TARGETS_V2) is written here.
 """
 from __future__ import annotations
 
 import json
 import re
 
-from items import intent, item_ruleset
+from items import class_size, intent, is_resume, item_ruleset, placement_ok
 
 # Text formats the game itself accepts (game/ai/reasoning.gd): <tool_call>/<function_call> blocks,
 # then ```json fences, then bare JSON; trailing commas are tolerated.
@@ -233,49 +234,51 @@ def _validate_v2(name: str, cmd: dict, state: dict) -> tuple[bool, str, dict]:
     return True, "", cmd
 
 
-def _size(key: str) -> tuple[int, int] | None:
-    """"3x3" -> (3, 3)."""
-    a, _, b = str(key).partition("x")
-    return (int(a), int(b)) if a.isdigit() and b.isdigit() else None
+def _footprint(state: dict, bt: str, x: int, y: int) -> tuple[int, int, int, int]:
+    w, h = class_size(state["placement"]["types"][bt])
+    return x, y, w, h
 
 
-def _spot_ok_v2(bt: str, x: int, y: int, state: dict) -> bool:
-    """A listed spot or free expansion site that type bt's footprint fits in (a smaller footprint at a listed
-    top-left covers only explored open tiles), near an anchor when bt has an anchor rule; or a tile the game
-    accepted for this type in this state."""
-    if [bt, x, y] in state.get("accepted_builds", []):
-        return True
-    fp = state.get("footprints", {}).get(bt)
-    if not fp:
-        return False
-    fw, fh = fp
-    anchor = state.get("anchors", {}).get(bt)
-    if anchor is not None:
-        cx, cy, r = x + fw / 2, y + fh / 2, float(anchor["radius"])
-        if not any((px - cx) ** 2 + (py - cy) ** 2 <= r * r + 1e-9 for px, py in anchor["points"]):
-            return False
-    lists = [(_size(k), pts) for k, pts in state.get("spots", {}).items()]
-    exp = state.get("expansions") or {}
-    if exp.get("size"):
-        lists.append((tuple(exp["size"]), exp.get("sites", [])))
-    return any(sz and sz[0] >= fw and sz[1] >= fh and [x, y] in pts for sz, pts in lists)
+def _overlap(a: tuple[int, int, int, int], b: list[int]) -> bool:
+    return a[0] < b[0] + b[2] and b[0] < a[0] + a[2] and a[1] < b[1] + b[3] and b[1] < a[1] + a[3]
 
 
 def _check_build_v2(cmd: dict, state: dict) -> tuple[bool, str, dict]:
+    """The sim's v2 build checks bar brass: a worker; a resume of an own unfinished site of that type (one builder
+    per site), or a type buildable now (requirement and count limit: build_types, and limits as earlier calls of
+    the reply used them) on a tile the placement rule accepts (the item's placement set from the sim) that no
+    earlier build of the reply covers."""
     if state["units"][str(cmd["unit"])] != "worker":
         return False, "not_a_worker", cmd
-    bt, xy = cmd["building"], [cmd["x"], cmd["y"]]
+    bt, x, y = cmd["building"], int(cmd["x"]), int(cmd["y"])
     for b in state["buildings"].values():
-        if not b["done"] and b["type"] == bt and b.get("tile") == xy:
+        if not b["done"] and b["type"] == bt and b.get("tile") == [x, y]:
             # resume: free, without the requirement, limit and placement checks; one builder per site
             if b.get("builder") not in (None, cmd["unit"]):
                 return False, "site_busy", cmd
             return True, "", cmd
-    if bt not in state["build_types"]:
+    if bt not in state["build_types"] or bt not in state["placement"]["types"]:
         return False, "cannot_build", cmd
-    if not _spot_ok_v2(bt, cmd["x"], cmd["y"], state):
+    if state.get("limits", {}).get(bt, 1) <= 0:
+        return False, "limit_reached", cmd
+    if not placement_ok(state["placement"], bt, x, y):
+        return False, "bad_spot", cmd
+    if any(_overlap(_footprint(state, bt, x, y), r) for r in state.get("reply_builds", [])):
         return False, "bad_spot", cmd
     return True, "", cmd
+
+
+def _commit_build_v2(state: dict, cmd: dict) -> dict:
+    """The state after a valid new build: its footprint is taken and its type's limit used, for the reply's later
+    calls (the game checks a command against the ones queued before it)."""
+    bt, x, y = cmd["building"], int(cmd["x"]), int(cmd["y"])
+    if is_resume(state, bt, x, y):
+        return state
+    st = dict(state)
+    st["reply_builds"] = list(state.get("reply_builds", [])) + [list(_footprint(state, bt, x, y))]
+    if bt in state.get("limits", {}):
+        st["limits"] = dict(state["limits"], **{bt: state["limits"][bt] - 1})
+    return st
 
 
 def _check_research_v2(cmd: dict, state: dict) -> tuple[bool, str, dict]:
@@ -342,8 +345,8 @@ def _check_ability_v2(cmd: dict, state: dict) -> tuple[bool, str, dict]:
 
 
 def validate_calls(calls: list[dict], state: dict, tools: dict[str, dict]) -> list[tuple[bool, str, dict]]:
-    """validate() for each call of one reply, in order. v2: a valid research changes what later calls may
-    research (the game applies them in order)."""
+    """validate() for each call of one reply, in order. v2: a valid research or build changes what later calls may
+    research or build (the game applies them in order)."""
     if state.get("ruleset", "v1") != "v2":
         return [validate(c, state, tools) for c in calls]
     out = []
@@ -352,6 +355,8 @@ def validate_calls(calls: list[dict], state: dict, tools: dict[str, dict]) -> li
         out.append(r)
         if r[0] and r[2]["tool"] == "research":
             state = _commit_research_v2(state, r[2])
+        elif r[0] and r[2]["tool"] == "build":
+            state = _commit_build_v2(state, r[2])
     return out
 
 

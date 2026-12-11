@@ -4,31 +4,42 @@ An item is one decision state of a game played on a reserved eval seed: the exac
 model gets (system + user), an index of the ids, spots and options that are valid in that state, and
 the commands a reference player issued there. Stdlib only.
 
-    python items.py build TRACE_DIR... --out-dir DIR [--n-eval 300] [--seed 0]
+    python items.py build TRACE_DIR... --out-dir DIR [--n-eval 300] [--seed 0] [--min-tick T] [--placements FILE]
     python items.py generate --pool pool.jsonl --exclude eval.jsonl --n 300 --seed 7 --out fresh.jsonl
 
 Ruleset v2 (docs/spec-v2.md): an item from a v2 game carries "ruleset": "v2" and "map", and its state index
-carries "ruleset": "v2" plus the v2 options (research, abilities, build sites; state_index_v2). The rule facts
-the scorer needs (footprints, turret anchors, doctrines, which buildings fire) are read from the game data
-(game/data/v2, --data-dir) when the item is built and stored in the item, so score.py needs no game data. Build
-v2 items from the same commit the games were played on. A v1 item has no ruleset key and is built exactly as
-before. One item file never mixes rulesets.
+carries "ruleset": "v2" plus the v2 options (research, abilities, unfinished sites; state_index_v2). The rule facts
+the scorer needs (doctrines, count limits, which buildings fire) are read from the game data (game/data/v2,
+--data-dir) when the item is built and stored in the item, so score.py needs no game data. Valid build tiles come
+from the sim: placements.py re-runs each game to every decision and records, per buildable type, every top-left
+tile the placement rule accepts; build --placements stores that set in the item (state["placement"]) and checks the
+reference's accepted builds against it. Build v2 items and their placements from the same commit the games were
+played on. A v1 item has no ruleset key and is built exactly as before. One item file never mixes rulesets. A v2
+item must carry the rules-only prompt: one whose messages hold any of validate_sft.BANNED_RULES (advisor, cheat
+sheet, per-turn cost line) is refused.
+
+build --min-tick T leaves out decisions before tick T (early prompts repeat across games with the same map, faction
+and seat, so they also turn up in training data; dedupe.py drops the exact repeats). build writes report.json in
+--out-dir: the tick distribution of the pool and the eval sample, by TICK_BANDS.
 """
 from __future__ import annotations
 
 import argparse
+import base64
 import gzip
 import json
 import random
 import sys
+import zlib
 from collections import defaultdict
+from functools import lru_cache
 from pathlib import Path
 
 SKIP_TOOLS = ("note", "group")
 WAIT_SHARE = 0.15          # at most this share of sampled items has a wait-only reference
 PHASE_TICKS = (3000, 9000)  # early < 2:30 <= mid < 7:30 <= late (20 ticks per second)
 RULESETS = ("v1", "v2")
-MT = 1000.0               # game data lengths are in milli-tiles
+TICK_BANDS = (600, 1200, 3000)   # report bands (ticks); the share of prompts repeated across games falls band by band
 HERE = Path(__file__).resolve().parent
 # game/data/v2 in the repo (harness/halo_task/..) and in the Halo submission copy (halo_task/ beside game/)
 DATA_DIRS_V2 = (HERE.parent.parent / "game" / "data" / "v2", HERE.parent / "game" / "data" / "v2")
@@ -50,6 +61,64 @@ def load_rules_v2(data_dir: str | Path | None = None) -> dict:
 
 def _entries(table: dict) -> dict:
     return {k: v for k, v in table.items() if not k.startswith("_") and isinstance(v, dict)}
+
+
+def tick_band(tick: int) -> str:
+    """"0-599", "600-1199", "1200-2999" or "3000+" (TICK_BANDS)."""
+    lo = 0
+    for hi in TICK_BANDS:
+        if int(tick) < hi:
+            return f"{lo}-{hi - 1}"
+        lo = hi
+    return f"{lo}+"
+
+
+def band_labels() -> list[str]:
+    return [tick_band(lo) for lo in (0,) + TICK_BANDS]
+
+
+def tick_report(items: list[dict]) -> dict:
+    """Item count by tick band (and phase), with each band's share."""
+    bands = {b: 0 for b in band_labels()}
+    phases: dict[str, int] = {}
+    for it in items:
+        bands[tick_band(it["tick"])] += 1
+        phases[it["phase"]] = phases.get(it["phase"], 0) + 1
+    n = len(items)
+    ticks = sorted(int(it["tick"]) for it in items)
+    return {"items": n, "min_tick": ticks[0] if ticks else None, "median_tick": ticks[n // 2] if ticks else None,
+            "by_tick_band": {b: {"items": c, "share": round(c / n, 4) if n else 0.0} for b, c in bands.items()},
+            "by_phase": dict(sorted(phases.items()))}
+
+
+def _banned_rules() -> tuple[str, ...]:
+    """validate_sft.BANNED_RULES: strings a rules-only prompt never holds (validate_sft.py sits beside halo_task/
+    in the repo and in the Halo submission copy)."""
+    if str(HERE.parent) not in sys.path:
+        sys.path.insert(0, str(HERE.parent))
+    from validate_sft import BANNED_RULES
+    return tuple(BANNED_RULES)
+
+
+def rules_only_violation(messages: list[dict]) -> str:
+    """The first banned string in the prompt's messages, or "" for a rules-only prompt."""
+    banned = _banned_rules()
+    for m in messages:
+        text = m.get("content") if isinstance(m.get("content"), str) else json.dumps(m.get("content"))
+        hit = next((b for b in banned if b in text), "")
+        if hit:
+            return hit
+    return ""
+
+
+def check_rules_only(items: list[dict]) -> None:
+    """Refuse v2 items whose prompt is not rules-only (v1 items, advisor and all, are left as they are)."""
+    for it in items:
+        if it.get("ruleset", "v1") != "v1":
+            hit = rules_only_violation(it["messages"])
+            if hit:
+                raise ValueError(f"item {it.get('id')}: a {it['ruleset']} item must use the rules-only prompt, "
+                                 f"and this one contains {hit!r}")
 
 
 def own_units(obs: dict) -> list[dict]:
@@ -108,11 +177,10 @@ def state_index_v2(obs: dict, rules: dict | None = None, enemy_faction: str | No
     - abilities: {id: {ability, ready}} for own units and buildings (the hq for sweep) that have one now;
     - enemy_types: {id: type} of visible enemies.
     From the game data (rules = load_rules_v2() when not given):
-    - footprints: {building type: [w, h]} of every buildable type;
-    - anchors: {type: {"radius" (tiles), "points": centres of own finished anchor buildings}} for types that must
-      stand near one (turret: hq or depot);
+    - limits: {building type: how many more may be started} for buildable types with a count limit;
     - doctrines: the exclusive techs;
-    - armed_types: building types of the enemy's faction that fire (jam targets; both factions when not known)."""
+    - armed_types: building types of the enemy's faction that fire (jam targets; both factions when not known).
+    Valid build tiles are not in the observation; item_from_decision adds them from the sim (placements.py)."""
     rules = rules or load_rules_v2()
     bdata, tdata = _entries(rules["buildings"]), _entries(rules["tech"])
     obs1 = {k: v for k, v in obs.items() if k != "ruleset"}
@@ -128,16 +196,12 @@ def state_index_v2(obs: dict, rules: dict | None = None, enemy_faction: str | No
         if isinstance(b.get("researching"), dict):
             e["researching"] = str(b["researching"].get("tech", ""))
     av = obs.get("available", {})
-    st["spots"] = {str(k): [list(map(int, s)) for s in ss] for k, ss in (av.get("build_spots") or {}).items()}
-    buildable = {k: v for k, v in bdata.items() if v.get("buildable")}
-    st["footprints"] = {k: [int(v["w"]), int(v["h"])] for k, v in sorted(buildable.items())}
-    drop = sorted(st["footprints"][k] for k, v in buildable.items() if v.get("dropoff"))
-    st["expansions"] = {"size": drop[0] if drop else None,
-                        "sites": [[int(e["x"]), int(e["y"])] for e in av.get("expansions") or [] if e.get("taken") is None]}
-    mine = ([hq] if hq else []) + [b for b in own.get("buildings", []) if b.get("done", True)]
-    st["anchors"] = {k: {"radius": float(v["anchor_radius"]) / MT,
-                         "points": [[float(b["x"]), float(b["y"])] for b in mine if b.get("type") in v.get("anchor_types", [])]}
-                     for k, v in sorted(buildable.items()) if float(v.get("anchor_radius", 0)) > 0}
+    # the sim counts own buildings of the type alive, finished or not (and commands queued before, as in one reply)
+    have = defaultdict(int)
+    for b in st["buildings"].values():
+        have[b["type"]] += 1
+    st["limits"] = {k: int(v["max_count"]) - have[k] for k, v in sorted(bdata.items())
+                    if v.get("buildable") and int(v.get("max_count", 0)) > 0}
     st["research"] = {str(k): list(v) for k, v in (av.get("research") or {}).items()}
     tech = obs.get("tech") or {}
     st["tech"] = {"done": list(tech.get("done") or []),
@@ -251,8 +315,64 @@ def enemy_faction_of(start: dict, player: int) -> str | None:
     return str(facs[1 - player]) if len(facs) == 2 and player in (0, 1) and facs[1 - player] else None
 
 
-def item_from_decision(start: dict, d: dict, rules: dict | None = None) -> dict | None:
-    """rules: the v2 game data (load_rules_v2), read from the default data folder when None."""
+def placement_key(match_id: str, player: int, tick: int) -> tuple[str, int, int]:
+    return str(match_id), int(player), int(tick)
+
+
+def load_placements(paths: list[str | Path]) -> dict[tuple[str, int, int], dict]:
+    """placements.py output lines by (match_id, player, tick)."""
+    out = {}
+    for p in paths:
+        for r in read_jsonl(p):
+            out[placement_key(r["match_id"], r["player"], r["tick"])] = {k: r[k] for k in ("w", "h", "types", "masks")}
+    return out
+
+
+@lru_cache(maxsize=4096)
+def _mask_bits(mask: str) -> bytes:
+    return zlib.decompress(base64.b64decode(mask))
+
+
+def class_size(cls: str) -> tuple[int, int]:
+    """A placement class's footprint: "3x3" or "2x2:turret" -> (w, h)."""
+    w, _, h = cls.split(":")[0].partition("x")
+    return int(w), int(h)
+
+
+def placement_ok(placement: dict, building: str, x: int, y: int) -> bool:
+    """Whether the sim's placement rule accepts building's top-left at tile x, y in this state."""
+    cls = placement["types"].get(building)
+    w, h = int(placement["w"]), int(placement["h"])
+    if cls is None or not (0 <= x < w and 0 <= y < h):
+        return False
+    k = y * w + x
+    return bool(_mask_bits(placement["masks"][cls])[k >> 3] >> (k & 7) & 1)
+
+
+def is_resume(state: dict, building: str, x: int, y: int) -> bool:
+    """A build at the top-left tile of an own unfinished building of that type resumes it."""
+    return any(not b["done"] and b["type"] == building and b.get("tile") == [x, y] for b in state["buildings"].values())
+
+
+def check_placement(item_id: str, state: dict) -> None:
+    """Cross-check of a v2 item's placement set against the observation and the game's own verdicts: every type the
+    observation lists as buildable has a class, and every build the game accepted for the reference in this state
+    (a resumed site aside) is a valid tile of the set. A failure means the set is not this state's."""
+    pl = state["placement"]
+    missing = [t for t in state["build_types"] if t not in pl["types"]]
+    if missing:
+        raise ValueError(f"item {item_id}: buildable {missing} but the placement set has no class for them")
+    if [int(pl["w"]), int(pl["h"])] != state["map"]:
+        raise ValueError(f"item {item_id}: placement set for a {pl['w']}x{pl['h']} map, the state's map is {state['map']}")
+    bad = [b for b in state["accepted_builds"] if not is_resume(state, *b) and not placement_ok(pl, *b)]
+    if bad:
+        raise ValueError(f"item {item_id}: the game accepted the reference's builds {bad}, but the placement set "
+                         f"rejects them: it was not computed from this state")
+
+
+def item_from_decision(start: dict, d: dict, rules: dict | None = None, placement: dict | None = None) -> dict | None:
+    """rules: the v2 game data (load_rules_v2), read from the default data folder when None. placement: the
+    decision's valid build tiles (placements.py); a v2 item needs it (item_ruleset refuses one without)."""
     pm = d.get("prompt_meta") or {}
     if not pm.get("user_prompt") or not pm.get("system_prompt"):
         return None
@@ -266,11 +386,12 @@ def item_from_decision(start: dict, d: dict, rules: dict | None = None) -> dict 
     if not ref:
         return None
     if ruleset == "v2":
-        # The game accepted these builds in this very state (results ok), so their tiles are valid placements even
-        # where the state lists no spot: in v2 a worker may build on any explored open tile that meets the type's
-        # placement rules, and the reference player often does.
+        # The builds the game accepted for the reference in this very state: the cross-check of the placement set.
         state["accepted_builds"] = [[c["building"], int(c["x"]), int(c["y"])] for c, r in zip(d.get("commands", []), ok)
                                     if c.get("tool") == "build" and r.get("ok") is True]
+        if placement is not None:
+            state["placement"] = placement
+            check_placement(f"{start.get('match_id', '?')}:p{d['player']}:t{d['tick']}", state)
     item = {
         "id": f"{start.get('match_id', '?')}:p{d['player']}:t{d['tick']}",
         "seed": int(start.get("seed", 0)), "match_id": start.get("match_id", ""), "player": int(d["player"]),
@@ -285,14 +406,19 @@ def item_from_decision(start: dict, d: dict, rules: dict | None = None) -> dict 
     if ruleset != "v1":
         item["ruleset"] = ruleset
         item["map"] = str((d["obs"].get("map") or {}).get("name") or (start.get("config") or {}).get("map") or "")
+        check_rules_only([item])
     return item
 
 
 def item_ruleset(item: dict) -> str:
-    """An item's ruleset (no key: v1). Its state index must say the same."""
+    """An item's ruleset (no key: v1). Its state index must say the same, and a v2 item must carry its valid build
+    tiles (state["placement"], placements.py)."""
     rs = item.get("ruleset", "v1")
     if (item.get("state") or {}).get("ruleset", "v1") != rs:
         raise ValueError(f"item {item.get('id')}: ruleset {rs} but its state index says {item['state'].get('ruleset', 'v1')}")
+    if rs == "v2" and not isinstance(item["state"].get("placement"), dict):
+        raise ValueError(f"item {item.get('id')}: a v2 item needs its valid build tiles (state.placement); build items "
+                         f"with placements.py and items.py build --placements")
     return rs
 
 
@@ -310,8 +436,10 @@ def trace_files(p: Path) -> list[Path]:
     return [p] if p.is_file() else sorted(list(p.rglob("*.jsonl")) + list(p.rglob("*.jsonl.gz")))
 
 
-def build_pool(paths: list[Path], eval_seeds: tuple[int, int] | None, data_dir: str | Path | None = None) -> list[dict]:
-    """Items from every recorded decision of the traces. data_dir: the v2 game data (default: game/data/v2)."""
+def build_pool(paths: list[Path], eval_seeds: tuple[int, int] | None, data_dir: str | Path | None = None,
+               placements: dict | None = None) -> list[dict]:
+    """Items from every recorded decision of the traces. data_dir: the v2 game data (default: game/data/v2).
+    placements: load_placements() of placements.py run on the same traces (required for v2 games)."""
     files = [q for p in paths for q in trace_files(p)]
     pool, rules = [], (load_rules_v2(data_dir) if data_dir else None)
     for f in files:
@@ -321,10 +449,19 @@ def build_pool(paths: list[Path], eval_seeds: tuple[int, int] | None, data_dir: 
         seed = int(start.get("seed", 0))
         if eval_seeds and not (eval_seeds[0] <= seed <= eval_seeds[1]):
             raise ValueError(f"{f}: seed {seed} is not a reserved eval seed {eval_seeds}; items must come from held-out games")
-        if rules is None and ruleset_of(start) == "v2":
+        v2 = ruleset_of(start) == "v2"
+        if v2 and rules is None:
             rules = load_rules_v2()
+        if v2 and placements is None:
+            raise ValueError(f"{f}: a v2 game; run placements.py on these traces and pass --placements")
         for d in decs:
-            it = item_from_decision(start, d, rules)
+            pl = None
+            if v2:
+                key = placement_key(start.get("match_id", ""), d["player"], d["tick"])
+                pl = placements.get(key)
+                if pl is None and (d.get("prompt_meta") or {}).get("user_prompt"):
+                    raise ValueError(f"{f}: no placement line for {key}; run placements.py on these traces")
+            it = item_from_decision(start, d, rules, pl)
             if it:
                 pool.append(it)
     items_ruleset(pool)
@@ -384,6 +521,8 @@ def main(argv=None) -> int:
     b.add_argument("--eval-seeds", default="900000-909999", help="reserved seed range the games must use ('' = any)")
     b.add_argument("--data-dir", default=None, help="v2 game data folder (default: game/data/v2 of this checkout); "
                                                     "use the commit the games were played on")
+    b.add_argument("--min-tick", type=int, default=0, help="leave out decisions before this tick (default 0: keep all)")
+    b.add_argument("--placements", nargs="*", default=None, help="placements.py output for these traces (v2 games)")
     g = sub.add_parser("generate", help="fresh items from the pool, disjoint from --exclude")
     g.add_argument("--pool", required=True)
     g.add_argument("--exclude", nargs="*", default=[])
@@ -393,12 +532,24 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     if a.cmd == "build":
         rng = tuple(int(x) for x in a.eval_seeds.split("-")) if a.eval_seeds else None
-        pool = build_pool([Path(p) for p in a.paths], rng, a.data_dir)
+        pool = build_pool([Path(p) for p in a.paths], rng, a.data_dir,
+                          load_placements(a.placements) if a.placements else None)
+        below = 0
+        if a.min_tick > 0:
+            kept = [it for it in pool if it["tick"] >= a.min_tick]
+            below, pool = len(pool) - len(kept), kept
         out = Path(a.out_dir)
         write_jsonl(out / "pool.jsonl", pool)
-        n = write_jsonl(out / "eval.jsonl", sample(pool, a.n_eval, a.seed))
-        info = {"pool": len(pool), "eval": n, "games": len({i["match_id"] for i in pool}), "out_dir": str(out)}
+        rows = sample(pool, a.n_eval, a.seed)
+        n = write_jsonl(out / "eval.jsonl", rows)
         ruleset = items_ruleset(pool)
+        report = {"ruleset": ruleset, "min_tick": a.min_tick, "below_min_tick": below,
+                  "pool": tick_report(pool), "eval": tick_report(rows)}
+        (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+        for name in ("pool", "eval"):
+            bands = report[name]["by_tick_band"]
+            print(f"{name}: " + ", ".join(f"{b} {v['items']} ({v['share']:.0%})" for b, v in bands.items()), file=sys.stderr)
+        info = {"pool": len(pool), "eval": n, "games": len({i["match_id"] for i in pool}), "out_dir": str(out)}
         if ruleset != "v1":
             info["ruleset"] = ruleset
         print(json.dumps(info))
@@ -406,6 +557,7 @@ def main(argv=None) -> int:
         excl = {r["id"] for p in a.exclude for r in read_jsonl(p)}
         pool = read_jsonl(a.pool)
         items_ruleset(pool)
+        check_rules_only(pool)
         rows = sample(pool, a.n, a.seed, excl)
         n = write_jsonl(a.out, rows)
         print(json.dumps({"fresh": n, "excluded": len(excl), "out": a.out}))

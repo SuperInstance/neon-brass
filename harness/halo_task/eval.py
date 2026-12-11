@@ -22,7 +22,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from items import items_ruleset, read_jsonl, without_advisor  # noqa: E402
+from items import check_rules_only, items_ruleset, read_jsonl, without_advisor  # noqa: E402
 from score import aggregate, score_item, tools_by_name  # noqa: E402
 
 TOOLS_PATH = Path(__file__).resolve().parent / "tools.json"
@@ -31,9 +31,11 @@ METRICS = ("agreement", "valid_call_rate", "clean_rate", "parse_rate", "plan_rat
 
 
 def tools_for(items: list[dict]) -> tuple[str, list[dict]]:
-    """(ruleset, tool list) of an item file; a file that mixes rulesets is refused."""
+    """(ruleset, tool list) of an item file; a file that mixes rulesets, or holds a v2 item whose prompt is not
+    rules-only, is refused."""
     try:
         rs = items_ruleset(items)
+        check_rules_only(items)
     except ValueError as e:
         raise SystemExit(f"eval: {e}")
     return rs, json.loads(TOOLS_PATHS[rs].read_text())

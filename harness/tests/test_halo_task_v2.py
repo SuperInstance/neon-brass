@@ -1,34 +1,43 @@
 """Offline decision eval (harness/halo_task) on ruleset v2, and v1 left as it was.
 
 tests/fixtures/halo_v2_training_decisions.json holds ten recorded decisions of scripted v2 players from TRAINING
-games (league_v2r_g1, training seeds; observations trimmed, system prompt replaced by a placeholder). It is test
-data only, never eval items. Rule facts are read from game/data/v2 here too, so balance changes do not break these
+games (league_v2r_g1, training seeds; observations trimmed, system prompt replaced by a placeholder), each with its
+placement set (placements.py on the full trace; the replay passed the trace's hash checkpoints). It is test data
+only, never eval items. Rule facts are read from game/data/v2 here too, so balance changes do not break these
 tests; no cost or effect is asserted.
 """
 from __future__ import annotations
 
+import base64
 import contextlib
 import copy
 import gzip
 import importlib
 import io
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 
 from helpers import HARNESS, write_rows
 
 sys.path.insert(0, str(HARNESS / "halo_task"))
+import dedupe  # noqa: E402
 import items as it_mod  # noqa: E402
+import placements  # noqa: E402
 import run_batch  # noqa: E402
 import score  # noqa: E402
 import sync_to_halo  # noqa: E402
-from common import GAME_DIR, eval_seed_range, is_eval_seed  # noqa: E402
+from common import GAME_DIR, eval_seed_range, find_godot, is_eval_seed  # noqa: E402
 from test_halo_task import teacher_trace  # noqa: E402
+from validate_sft import BANNED_RULES  # noqa: E402
 
 eval_mod = importlib.import_module("eval")   # halo_task/eval.py
+GODOT = None if os.environ.get("NB_SKIP_GODOT") else find_godot()
 
 FIXTURE = json.loads((Path(__file__).resolve().parent / "fixtures" / "halo_v2_training_decisions.json").read_text())
 TOOLS_V1 = score.tools_by_name(json.loads((HARNESS / "halo_task" / "tools.json").read_text()))
@@ -48,18 +57,43 @@ def ref_reply(item):
     return reply(*[(c["tool"], {k: v for k, v in c.items() if k != "tool"}) for c in item["reference"]])
 
 
+def placement_of(row: dict) -> dict:
+    return {k: row["placement"][k] for k in ("w", "h", "types", "masks")}
+
+
 def v2_items():
-    return [it_mod.item_from_decision(r["match_start"], r["decision"]) for r in FIXTURE["rows"]]
+    return [it_mod.item_from_decision(r["match_start"], r["decision"], None, placement_of(r)) for r in FIXTURE["rows"]]
 
 
 def item_for(cover: str) -> dict:
     row = next(r for r in FIXTURE["rows"] if cover in r["covers"])
-    return it_mod.item_from_decision(row["match_start"], row["decision"])
+    return it_mod.item_from_decision(row["match_start"], row["decision"], None, placement_of(row))
 
 
 def check(state, name, args, tools=TOOLS_V2):
     ok, err, _ = score.validate({"name": name, "arguments": args}, state, tools)
     return err if not ok else "ok"
+
+
+def valid_tiles(state: dict, building: str) -> set[tuple[int, int]]:
+    w, h = state["map"]
+    return {(x, y) for y in range(h) for x in range(w) if it_mod.placement_ok(state["placement"], building, x, y)}
+
+
+def without_tile(placement: dict, building: str, x: int, y: int) -> dict:
+    """A copy of a placement set with one tile of building's class cleared."""
+    cls = placement["types"][building]
+    bits = bytearray(zlib.decompress(base64.b64decode(placement["masks"][cls])))
+    k = y * int(placement["w"]) + x
+    bits[k >> 3] &= ~(1 << (k & 7)) & 0xFF
+    return dict(placement, masks=dict(placement["masks"], **{cls: base64.b64encode(zlib.compress(bytes(bits))).decode()}))
+
+
+def write_placements(path: Path) -> Path:
+    """The fixture rows' placement lines as placements.py writes them."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(r["placement"]) + "\n" for r in FIXTURE["rows"]))
+    return path
 
 
 def doctrines_of(faction: str) -> list[str]:
@@ -76,12 +110,50 @@ class ItemsV2Test(unittest.TestCase):
             st = it["state"]
             self.assertTrue(V1_STATE_KEYS <= set(st))
             self.assertEqual(st["doctrines"], sorted(t for t, v in TECH.items() if v.get("doctrine")))
-            self.assertEqual(st["footprints"], {k: [v["w"], v["h"]] for k, v in sorted(bdata.items()) if v.get("buildable")})
-            self.assertEqual(set(st["anchors"]), {k for k, v in bdata.items() if v.get("buildable") and v.get("anchor_radius", 0) > 0})
+            have = [b["type"] for b in st["buildings"].values()]
+            self.assertEqual(st["limits"], {k: v["max_count"] - have.count(k) for k, v in sorted(bdata.items())
+                                            if v.get("buildable") and v.get("max_count", 0) > 0})
             self.assertTrue(st["armed_types"] and all(
                 any(isinstance(fe, dict) and fe.get("dmg", 0) > 0 for fe in bdata[t].values()) for t in st["armed_types"]))
+            # the placement set: a class per type buildable now, each class one footprint from the data
+            pl = st["placement"]
+            self.assertTrue(set(st["build_types"]) <= set(pl["types"]))
+            for t, cls in pl["types"].items():
+                self.assertEqual(it_mod.class_size(cls), (bdata[t]["w"], bdata[t]["h"]))
+                self.assertEqual(cls.endswith(":" + t), bdata[t].get("anchor_radius", 0) > 0)
+            self.assertEqual([pl["w"], pl["h"]], st["map"])
         # the decisions' observations say v2 too, so callers of state_index (relabel.py) get the v2 index
         self.assertEqual(it_mod.state_index(FIXTURE["rows"][0]["decision"]["obs"])["ruleset"], "v2")
+
+    def test_placement_cross_check(self):
+        # every build the game accepted for the reference is a tile of the item's placement set (the sim's own rule,
+        # replayed to that tick), listed in the state or not
+        n = unlisted = 0
+        for it in v2_items():
+            st = it["state"]
+            for bt, x, y in st["accepted_builds"]:
+                if it_mod.is_resume(st, bt, x, y):
+                    continue
+                self.assertTrue(it_mod.placement_ok(st["placement"], bt, x, y), (it["id"], bt, x, y))
+                n += 1
+                unlisted += [x, y] not in st["build_spots"]
+        self.assertGreater(n, 0)
+        self.assertGreater(unlisted, 0)      # the state lists only some of the valid tiles
+        # a set that rejects a reference build, lacks a buildable type or has another map size is not that state's
+        row = next(r for r in FIXTURE["rows"] if "build_sensor" in r["covers"])
+        ref = next(c for c in row["decision"]["commands"] if c["tool"] == "build")
+        pl = placement_of(row)
+        for bad in (without_tile(pl, ref["building"], ref["x"], ref["y"]),
+                    dict(pl, types={k: v for k, v in pl["types"].items() if k != ref["building"]}),
+                    dict(pl, w=pl["w"] + 1)):
+            with self.assertRaises(ValueError):
+                it_mod.item_from_decision(row["match_start"], row["decision"], None, bad)
+        # a v2 item without a placement set is refused by score and eval
+        bare = it_mod.item_from_decision(row["match_start"], row["decision"])
+        with self.assertRaises(ValueError):
+            score.score_item(bare, ref_reply(bare), TOOLS_V2)
+        with self.assertRaises(SystemExit):
+            eval_mod.tools_for([bare])
 
     def test_reference_scores_full(self):
         items = v2_items()
@@ -109,14 +181,21 @@ class ItemsV2Test(unittest.TestCase):
             with gzip.open(tmp / "v2" / f"{mid}.jsonl.gz", "wt") as f:
                 for row in rows:
                     f.write(json.dumps(row) + "\n")
-        pool = it_mod.build_pool([tmp / "v2"], None)
+        pls = it_mod.load_placements([write_placements(tmp / "placements.jsonl")])
+        pool = it_mod.build_pool([tmp / "v2"], None, None, pls)
         self.assertEqual(len(pool), len(FIXTURE["rows"]))
         self.assertEqual(it_mod.items_ruleset(pool), "v2")
+        self.assertEqual([it["state"]["placement"] for it in pool],
+                         [pls[it_mod.placement_key(it["match_id"], it["player"], it["tick"])] for it in pool])
+        with self.assertRaises(ValueError):   # v2 games need their placement sets
+            it_mod.build_pool([tmp / "v2"], None)
+        with self.assertRaises(ValueError):   # ... one for every recorded decision
+            it_mod.build_pool([tmp / "v2"], None, None, dict(list(pls.items())[1:]))
         with self.assertRaises(ValueError):   # training seeds: never eval items
-            it_mod.build_pool([tmp / "v2"], eval_seed_range())
+            it_mod.build_pool([tmp / "v2"], eval_seed_range(), None, pls)
         write_rows(tmp / "v1" / "g.jsonl", teacher_trace(eval_seed_range()[0]))
         with self.assertRaises(ValueError):   # one item file never mixes rulesets
-            it_mod.build_pool([tmp / "v1", tmp / "v2"], None)
+            it_mod.build_pool([tmp / "v1", tmp / "v2"], None, None, pls)
         with self.assertRaises(ValueError):   # the trace and the decision disagree on the ruleset
             it_mod.ruleset_of({"config": {"ruleset": "v1"}}, FIXTURE["rows"][0]["decision"])
 
@@ -204,43 +283,56 @@ class ScoreV2Test(unittest.TestCase):
         workers = [int(k) for k, v in res["units"].items() if v == "worker"]
         free = next(v for v in res["buildings"].values() if not v["done"] and v["builder"] is None)
         busy = next(v for v in res["buildings"].values() if not v["done"] and v["builder"] is not None)
-        bare = dict(res, accepted_builds=[])
         other = next(w for w in workers if w != busy["builder"])
-        self.assertEqual(check(bare, "build", {"unit": other, "building": free["type"], "x": free["tile"][0], "y": free["tile"][1]}), "ok")
-        self.assertEqual(check(bare, "build", {"unit": other, "building": busy["type"], "x": busy["tile"][0], "y": busy["tile"][1]}), "site_busy")
+        self.assertEqual(check(res, "build", {"unit": other, "building": free["type"], "x": free["tile"][0], "y": free["tile"][1]}), "ok")
+        self.assertEqual(check(res, "build", {"unit": other, "building": busy["type"], "x": busy["tile"][0], "y": busy["tile"][1]}), "site_busy")
         soldier = next(int(k) for k, v in res["units"].items() if v != "worker")
-        self.assertEqual(check(bare, "build", {"unit": soldier, "building": free["type"], "x": 1, "y": 1}), "not_a_worker")
-        # sensor (1x1): any listed spot fits it; the reference's unlisted tile is valid only because the game accepted it
-        sen = item_for("build_sensor")
-        ref = next(c for c in sen["reference"] if c["tool"] == "build")
-        bare = dict(sen["state"], accepted_builds=[])
-        args = {k: v for k, v in ref.items() if k != "tool"}
-        self.assertEqual(check(sen["state"], "build", args), "ok")
-        self.assertEqual(check(bare, "build", args), "bad_spot")
-        for pts in bare["spots"].values():
-            self.assertEqual(check(bare, "build", dict(args, x=pts[0][0], y=pts[0][1])), "ok")
-        # turret: a listed 2x2 spot, or a bigger listed spot near an anchor; never far from every anchor
-        tur = item_for("build_turret")
-        bare = dict(tur["state"], accepted_builds=[])
-        w = next(c["unit"] for c in tur["reference"] if c["tool"] == "build")
-        fw, fh = bare["footprints"]["turret"]
-        small = next(k for k in bare["spots"] if score._size(k) == (fw, fh))
-        x, y = bare["spots"][small][0]
-        self.assertEqual(check(bare, "build", {"unit": w, "building": "turret", "x": x, "y": y}), "ok")
-        anchor = bare["anchors"]["turret"]
-        far = next(s for s in bare["expansions"]["sites"] if all(
-            (px - s[0] - fw / 2) ** 2 + (py - s[1] - fh / 2) ** 2 > anchor["radius"] ** 2 for px, py in anchor["points"]))
-        self.assertEqual(check(bare, "build", {"unit": w, "building": "turret", "x": far[0], "y": far[1]}), "bad_spot")
-        big = next(t for t, f in bare["footprints"].items() if f[0] > fw and t in bare["build_types"])
-        self.assertEqual(check(bare, "build", {"unit": w, "building": big, "x": x, "y": y}), "bad_spot")
-        # depot at a free expansion site; a type the faction cannot build
-        exp = item_for("build_expansion")
-        bare = dict(exp["state"], accepted_builds=[])
-        c = next(c for c in exp["reference"] if c["tool"] == "build")
-        self.assertIn([c["x"], c["y"]], bare["expansions"]["sites"])
-        self.assertEqual(check(bare, "build", {k: v for k, v in c.items() if k != "tool"}), "ok")
-        missing = next(t for t in bare["footprints"] if t not in bare["build_types"])
-        self.assertEqual(check(bare, "build", dict({k: v for k, v in c.items() if k != "tool"}, building=missing)), "cannot_build")
+        self.assertEqual(check(res, "build", {"unit": soldier, "building": free["type"], "x": 1, "y": 1}), "not_a_worker")
+        # any tile of the placement set is valid, listed in the state or not; every other tile is bad_spot
+        buildable = sorted(k for k, v in RULES["buildings"].items() if not k.startswith("_") and v.get("buildable"))
+        n_cannot = 0
+        for cover in ("build_sensor", "build_turret", "build_expansion"):
+            it = item_for(cover)
+            st = it["state"]
+            ref = next(c for c in it["reference"] if c["tool"] == "build")
+            args = {k: v for k, v in ref.items() if k != "tool"}
+            self.assertEqual(check(st, "build", args), "ok")
+            w, h = st["map"]
+            for bt in st["build_types"]:
+                valid = valid_tiles(st, bt)
+                unlisted = sorted(valid - {tuple(s) for s in st["build_spots"]})
+                self.assertTrue(unlisted, (cover, bt))
+                x, y = unlisted[len(unlisted) // 2]
+                self.assertEqual(check(st, "build", dict(args, building=bt, x=x, y=y)), "ok", (cover, bt))
+                x, y = next((x, y) for y in range(h) for x in range(w) if (x, y) not in valid)
+                self.assertEqual(check(st, "build", dict(args, building=bt, x=x, y=y)), "bad_spot", (cover, bt))
+            for t in buildable:
+                if t not in st["build_types"]:   # the other faction's type, a requirement not met, a full limit
+                    self.assertEqual(check(st, "build", dict(args, building=t)), "cannot_build")
+                    n_cannot += 1
+        self.assertGreater(n_cannot, 0)
+        # one reply: a second build on tiles the first one takes is bad_spot; a type's count limit counts the reply's
+        st = item_for("build_sensor")["state"]
+        wk = next(int(k) for k, v in st["units"].items() if v == "worker")
+        bt3 = next(t for t in st["build_types"] if it_mod.class_size(st["placement"]["types"][t])[0] > 1)
+        v3 = valid_tiles(st, bt3)
+        x, y = next((x, y) for x, y in sorted(v3) if (x + 1, y) in v3)
+        calls = [{"name": "build", "arguments": {"unit": wk, "building": bt3, "x": x, "y": y}},
+                 {"name": "build", "arguments": {"unit": wk, "building": bt3, "x": x + 1, "y": y}}]
+        self.assertEqual([e for _, e, _ in score.validate_calls(calls, st, TOOLS_V2)], ["", "bad_spot"])
+        lim = next(t for t in st["build_types"] if t in st["limits"])
+        n = st["limits"][lim]
+        tiles, taken = [], set()
+        fw, fh = it_mod.class_size(st["placement"]["types"][lim])
+        for x, y in sorted(valid_tiles(st, lim)):
+            fp = {(x + i, y + j) for i in range(fw) for j in range(fh)}
+            if not fp & taken:
+                tiles.append((x, y))
+                taken |= fp
+            if len(tiles) > n:
+                break
+        calls = [{"name": "build", "arguments": {"unit": wk, "building": lim, "x": x, "y": y}} for x, y in tiles]
+        self.assertEqual([e for _, e, _ in score.validate_calls(calls, st, TOOLS_V2)], [""] * n + ["limit_reached"])
 
     def test_v1_tools_and_index_unchanged(self):
         start, decs = {"match_id": "g", "seed": eval_seed_range()[0]}, teacher_trace(eval_seed_range()[0])[1:]
@@ -307,6 +399,293 @@ class EvalV2Test(unittest.TestCase):
         self.assertIn("research", TOOLS_V2)
 
 
+def fixture_traces(tmp: Path) -> Path:
+    """The fixture decisions as gzipped traces, one file per game (training seeds: test data only)."""
+    by_match = {}
+    for r in FIXTURE["rows"]:
+        by_match.setdefault(r["match_start"]["match_id"], [r["match_start"]]).append(r["decision"])
+    (tmp / "v2").mkdir(parents=True, exist_ok=True)
+    for mid, rows in by_match.items():
+        with gzip.open(tmp / "v2" / f"{mid}.jsonl.gz", "wt") as f:
+            for row in rows:
+                f.write(json.dumps(row) + "\n")
+    return tmp / "v2"
+
+
+def sft_row(user, system="SYSTEM", md=None, key="prompt"):
+    """A Halo SFT row: [system, user, PLAN, tool calls] (rows of neutral exports use "messages")."""
+    msgs = [{"role": "system", "content": system}, {"role": "user", "content": user},
+            {"role": "assistant", "content": "PLAN: hold."},
+            {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "wait", "arguments": {}}}]}]
+    return {key: msgs, "tools": [], "metadata": md or {}}
+
+
+def write_lines(path: Path, rows, gz=False) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = "".join(json.dumps(r) + "\n" for r in rows).encode()
+    if gz:
+        with gzip.open(path, "wb") as f:
+            f.write(data)
+    else:
+        path.write_bytes(data)
+    return path
+
+
+def read_raw(path: Path) -> list[bytes]:
+    with (gzip.open(path, "rb") if path.name.endswith(".gz") else open(path, "rb")) as f:
+        return [ln for ln in f if ln.strip()]
+
+
+def quiet(fn, *args):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        rc = fn(*args)
+    return rc, out.getvalue(), err.getvalue()
+
+
+class RulesOnlyTest(unittest.TestCase):
+    """A v2 item must carry the rules-only prompt: no advisor, cheat sheet or per-turn cost line."""
+
+    def test_fixture_prompts_are_rules_only(self):
+        for it in v2_items():
+            self.assertEqual(it_mod.rules_only_violation(it["messages"]), "")
+        self.assertEqual(it_mod._banned_rules(), tuple(BANNED_RULES))
+
+    def test_banned_strings_refused(self):
+        for banned in BANNED_RULES:
+            for field in ("user_prompt", "system_prompt"):
+                row = copy.deepcopy(FIXTURE["rows"][0])
+                pm = row["decision"]["prompt_meta"]
+                pm[field] = pm[field] + f"\n{banned} (sample text)\n"
+                with self.assertRaises(ValueError) as cm:
+                    it_mod.item_from_decision(row["match_start"], row["decision"])
+                self.assertIn(repr(banned), str(cm.exception))
+        # an item file edited after build is refused by generate and eval too
+        items = v2_items()
+        items[3]["messages"][1]["content"] += "\nCHEAT SHEET\n"
+        with self.assertRaises(ValueError):
+            it_mod.check_rules_only(items)
+        with self.assertRaises(SystemExit):
+            eval_mod.tools_for(items)
+        tmp = Path(tempfile.mkdtemp())
+        it_mod.write_jsonl(tmp / "pool.jsonl", items)
+        with self.assertRaises(ValueError):
+            quiet(it_mod.main, ["generate", "--pool", str(tmp / "pool.jsonl"), "--seed", "1", "--out", str(tmp / "f.jsonl")])
+
+    def test_v1_items_left_as_they_are(self):
+        # v1 items (the published file holds the ADVISOR block) load and score as before
+        start = {"match_id": "g", "seed": eval_seed_range()[0]}
+        v1 = [it_mod.item_from_decision(start, d) for d in teacher_trace(eval_seed_range()[0])[1:]]
+        for it in v1:
+            it["messages"][1]["content"] += "\nADVISOR (old v1 items carry it)\nYour move:"
+        it_mod.check_rules_only(v1)
+        self.assertEqual(eval_mod.tools_for(v1)[0], "v1")
+
+
+class BuildReportTest(unittest.TestCase):
+    def test_tick_bands(self):
+        self.assertEqual([it_mod.tick_band(t) for t in (0, 599, 600, 1199, 1200, 2999, 3000, 40000)],
+                         ["0-599", "0-599", "600-1199", "600-1199", "1200-2999", "1200-2999", "3000+", "3000+"])
+        self.assertEqual(it_mod.band_labels(), ["0-599", "600-1199", "1200-2999", "3000+"])
+
+    def build(self, *extra):
+        tmp = Path(tempfile.mkdtemp())
+        traces = fixture_traces(tmp)
+        out = tmp / "out"
+        rc, stdout, stderr = quiet(it_mod.main, ["build", str(traces), "--out-dir", str(out), "--eval-seeds", "",
+                                                 "--n-eval", "6", "--placements",
+                                                 str(write_placements(tmp / "placements.jsonl")), *extra])
+        self.assertEqual(rc, 0)
+        return (json.loads(stdout), stderr, it_mod.read_jsonl(out / "pool.jsonl"), it_mod.read_jsonl(out / "eval.jsonl"),
+                json.loads((out / "report.json").read_text()))
+
+    def test_build_min_tick_and_report(self):
+        ticks = sorted(r["decision"]["tick"] for r in FIXTURE["rows"])
+        info, stderr, pool, ev, rep = self.build()
+        self.assertEqual((info["pool"], info["ruleset"], rep["min_tick"], rep["below_min_tick"]), (len(ticks), "v2", 0, 0))
+        min_tick = ticks[len(ticks) // 2]
+        info, stderr, pool, ev, rep = self.build("--min-tick", str(min_tick))
+        self.assertEqual(sorted(i["tick"] for i in pool), [t for t in ticks if t >= min_tick])
+        self.assertEqual((rep["ruleset"], rep["min_tick"], rep["below_min_tick"]),
+                         ("v2", min_tick, sum(t < min_tick for t in ticks)))
+        self.assertEqual(info["pool"], len(pool))
+        for name, rows in (("pool", pool), ("eval", ev)):
+            r = rep[name]
+            self.assertEqual(r["items"], len(rows))
+            self.assertEqual(list(r["by_tick_band"]), it_mod.band_labels())
+            for b, v in r["by_tick_band"].items():
+                self.assertEqual(v["items"], sum(it_mod.tick_band(i["tick"]) == b for i in rows))
+            self.assertEqual(r["min_tick"], min(i["tick"] for i in rows))
+            self.assertIn(f"{name}: ", stderr)
+
+    def test_v1_build_stdout_unchanged(self):
+        tmp = Path(tempfile.mkdtemp())
+        write_rows(tmp / "t" / "g.jsonl", teacher_trace(eval_seed_range()[0]))
+        rc, stdout, _ = quiet(it_mod.main, ["build", str(tmp / "t"), "--out-dir", str(tmp / "o")])
+        self.assertEqual(list(json.loads(stdout)), ["pool", "eval", "games", "out_dir"])
+        self.assertEqual(json.loads((tmp / "o" / "report.json").read_text())["ruleset"], "v1")
+
+
+class DedupeTest(unittest.TestCase):
+    """dedupe.py: exact user-prompt matches between the eval pool and training rows, both ways."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.items = v2_items()
+        # spread the items over every tick band, and give two pool items the same prompt
+        for it, tick in zip(self.items, (0, 300, 700, 1500, 2000, 3500, 5000, 8000, 12000, 15000)):
+            it["tick"] = tick
+        dup = copy.deepcopy(self.items[8])
+        dup["id"] += ":copy"
+        self.items.append(dup)
+        self.pool = self.tmp / "pool.jsonl"
+        it_mod.write_jsonl(self.pool, self.items)
+
+    def user(self, i):
+        return self.items[i]["messages"][1]["content"]
+
+    def train_files(self):
+        a = write_lines(self.tmp / "train" / "sft_a.jsonl.gz", [
+            sft_row(self.user(0), md={"match_id": "m0", "seed": 40000, "tick": 0, "player": 0}),
+            sft_row(self.user(1), md={"tick": 300}),
+            sft_row(self.user(2) + " "),                         # one trailing space: not the same prompt
+            sft_row(self.user(3), system="ANOTHER SYSTEM PROMPT", md={"tick": 1500}),   # the key is the user message
+            {"prompt": "a plain-text prompt", "completion": "x"},  # no user message: counted, never matched
+        ], gz=True)
+        b = write_lines(self.tmp / "train" / "neutral_b.jsonl", [
+            sft_row([{"type": "text", "text": self.user(8)[:50]}, {"type": "text", "text": self.user(8)[50:]}],
+                    key="messages"),                              # text parts, no tick in metadata
+            sft_row("Tick 5. STATE", md={"tick": 5}),
+        ])
+        return a, b
+
+    def test_user_text_and_hash(self):
+        it = self.items[0]
+        self.assertEqual(dedupe.user_text(it), it["messages"][1]["content"])
+        self.assertEqual(dedupe.user_text(sft_row("u")), "u")
+        self.assertIsNone(dedupe.user_text({"prompt": "text"}))
+        self.assertEqual(dedupe.prompt_hash("u"), "0bfe935e70c321c7ca3afc75ce0d0ca2f98b5422e008bb31c00c6d7f1f1c0ad6")
+
+    def test_pool_mode(self):
+        a, b = self.train_files()
+        out, audit_p = self.tmp / "clean" / "pool_clean.jsonl", self.tmp / "clean" / "audit.json"
+        rc, stdout, _ = quiet(dedupe.main, ["pool", "--pool", str(self.pool), "--train", str(a), str(b),
+                                            "--out", str(out), "--audit", str(audit_p)])
+        self.assertEqual(rc, 0)
+        audit = json.loads(audit_p.read_text())
+        drop = {0, 1, 3, 8, 10}                                    # item 10 copies item 8's prompt
+        raw = read_raw(self.pool)
+        self.assertEqual(read_raw(out), [ln for i, ln in enumerate(raw) if i not in drop])   # byte for byte, in order
+        self.assertEqual({d["id"] for d in audit["dropped_items"]}, {self.items[i]["id"] for i in drop})
+        self.assertEqual((audit["dropped"], audit["kept"]), (len(drop), len(self.items) - len(drop)))
+        self.assertEqual(audit["pool"], {"file": "pool.jsonl", "sha256": dedupe.file_sha256(self.pool),
+                                         "items": len(self.items), "distinct_prompts": len(self.items) - 1,
+                                         "items_sharing_a_prompt": 2})
+        self.assertEqual(audit["out"]["sha256"], dedupe.file_sha256(out))
+        self.assertEqual([(t["file"], t["rows"], t["rows_with_user"]) for t in audit["train"]],
+                         [("sft_a.jsonl.gz", 5, 4), ("neutral_b.jsonl", 2, 2)])
+        bands = audit["by_tick_band"]
+        self.assertEqual(list(bands), it_mod.band_labels())
+        for band, v in bands.items():
+            in_band = {i for i, it in enumerate(self.items) if it_mod.tick_band(it["tick"]) == band}
+            self.assertEqual((v["pool"], v["dropped"], v["kept"]),
+                             (len(in_band), len(in_band & drop), len(in_band - drop)), band)
+        self.assertEqual(bands["0-599"]["dropped_share"], 1.0)
+        for band in it_mod.band_labels():
+            self.assertIn(band, stdout)
+        text = audit_p.read_text()
+        self.assertTrue(all(self.user(i)[:200] not in text for i in range(len(self.items))))   # hashes, no prompts
+        # inputs are never overwritten, and a broken line stops the run
+        with self.assertRaises(SystemExit):
+            quiet(dedupe.main, ["pool", "--pool", str(self.pool), "--train", str(a), "--out", str(self.pool),
+                                "--audit", str(audit_p)])
+        bad = self.tmp / "bad.jsonl"
+        bad.write_text(json.dumps(sft_row("x")) + "\n{not json\n")
+        with self.assertRaises(SystemExit):
+            quiet(dedupe.main, ["pool", "--pool", str(self.pool), "--train", str(bad), "--out", str(out),
+                                "--audit", str(audit_p)])
+
+    def test_train_mode(self):
+        a, b = self.train_files()
+        rep_p, out_dir = self.tmp / "hits.json", self.tmp / "train_clean"
+        rc, stdout, _ = quiet(dedupe.main, ["train", "--pool", str(self.pool), "--train", str(a), str(b),
+                                            "--report", str(rep_p), "--out-dir", str(out_dir)])
+        self.assertEqual(rc, 0)
+        rep = json.loads(rep_p.read_text())
+        self.assertEqual(rep["hits"], 4)
+        hits = {(h["file"], h["line"]): h for h in rep["rows"]}
+        self.assertEqual(set(hits), {("sft_a.jsonl.gz", 1), ("sft_a.jsonl.gz", 2), ("sft_a.jsonl.gz", 4),
+                                     ("neutral_b.jsonl", 1)})
+        h = hits[("sft_a.jsonl.gz", 1)]
+        self.assertEqual((h["match_id"], h["seed"], h["tick"], h["player"], h["items"]),
+                         ("m0", 40000, 0, 0, [self.items[0]["id"]]))
+        self.assertEqual(hits[("neutral_b.jsonl", 1)]["items"], [self.items[8]["id"], self.items[10]["id"]])
+        self.assertEqual(rep["by_tick_band"], {"0-599": 2, "600-1199": 0, "1200-2999": 1, "3000+": 0, "unknown": 1})
+        self.assertEqual((rep["pool_items"], rep["pool_distinct_prompts"]), (len(self.items), len(self.items) - 1))
+        # the training files without the hits: same names and compression, other lines byte for byte
+        self.assertEqual(read_raw(out_dir / "sft_a.jsonl.gz"), [ln for i, ln in enumerate(read_raw(a)) if i in (2, 4)])
+        self.assertEqual(read_raw(out_dir / "neutral_b.jsonl"), read_raw(b)[1:])
+        self.assertEqual([(f["file"], f["rows"], f["hits"], f["out"]["rows"]) for f in rep["train"]],
+                         [("sft_a.jsonl.gz", 5, 3, 2), ("neutral_b.jsonl", 2, 1, 1)])
+        self.assertIn("training rows", stdout)
+        with self.assertRaises(SystemExit):   # never writes over the inputs
+            quiet(dedupe.main, ["train", "--pool", str(self.pool), "--train", str(a), "--report", str(rep_p),
+                                "--out-dir", str(a.parent)])
+
+    def test_both_directions_agree(self):
+        # once the pool is cleaned against the training files, no training row matches it
+        a, b = self.train_files()
+        clean = self.tmp / "pool_clean.jsonl"
+        quiet(dedupe.main, ["pool", "--pool", str(self.pool), "--train", str(a), str(b), "--out", str(clean),
+                            "--audit", str(self.tmp / "audit.json")])
+        quiet(dedupe.main, ["train", "--pool", str(clean), "--train", str(a), str(b), "--report", str(self.tmp / "hits.json")])
+        self.assertEqual(json.loads((self.tmp / "hits.json").read_text())["hits"], 0)
+        # and generate draws from the cleaned pool as from any pool
+        rc, stdout, _ = quiet(it_mod.main, ["generate", "--pool", str(clean), "--n", "3", "--seed", "0",
+                                            "--out", str(self.tmp / "fresh.jsonl")])
+        self.assertEqual(json.loads(stdout)["fresh"], 3)
+
+
+class PlacementsTest(unittest.TestCase):
+    def test_pack_and_check(self):
+        raw = bytes([0b00000101, 0, 0b10000000])     # tiles 0, 2 and 23 of a 6x4 map
+        pl = {"w": 6, "h": 4, "types": {"x": "1x1"}, "masks": {"1x1": placements.pack(base64.b64encode(raw).decode())}}
+        self.assertEqual([(x, y) for y in range(4) for x in range(6) if it_mod.placement_ok(pl, "x", x, y)],
+                         [(0, 0), (2, 0), (5, 3)])
+        self.assertFalse(it_mod.placement_ok(pl, "x", 6, 0) or it_mod.placement_ok(pl, "y", 0, 0))
+        obs = {"resources": {"brass": 40}, "own": {"hq": {"id": 1}, "buildings": [{"id": 9}, {"id": 4}]}}
+        self.assertEqual(placements._check({"check": {"brass": 40, "buildings": [1, 4, 9]}}, obs), "")
+        self.assertIn("brass 41 != trace 40", placements._check({"check": {"brass": 41, "buildings": [1, 4, 9]}}, obs))
+
+
+@unittest.skipUnless(GODOT, "godot not available")
+class PlacementsGodotTest(unittest.TestCase):
+    """placements.py on a short real v2 match of scripted players recording the v2 prompt (eval_items_v2.json's
+    players, a non-eval seed): the replay passes its hash checkpoint and matches the trace, the reference's accepted
+    builds are all in the sets, and the reference scores 1.0."""
+
+    def test_short_match(self):
+        tmp = Path(tempfile.mkdtemp())
+        job = run_batch.expand_jobs(json.loads((HARNESS / "batches" / "eval_items_v2.json").read_text()), tmp)[0]
+        mid = "itest_placements"
+        cfg = dict(job["config"], seed=41, max_ticks=1200, match_id=mid, trace_path=str(tmp / f"{mid}.jsonl"),
+                   replay_path=str(tmp / "replays" / f"{mid}.replay.json"))
+        (tmp / "replays").mkdir()
+        (tmp / "cfg.json").write_text(json.dumps(cfg))
+        p = subprocess.run(run_batch.godot_cmd(GODOT, [f"--match={tmp / 'cfg.json'}"]), capture_output=True, text=True,
+                           timeout=600)
+        self.assertEqual(p.returncode, 0, p.stderr[-2000:])
+        rc, stdout, _ = quiet(placements.main, [str(tmp / f"{mid}.jsonl"), "--out", str(tmp / "placements.jsonl")])
+        stats = json.loads(stdout)
+        self.assertEqual((stats["games"], stats["games_without_checkpoints"]), (1, 0))
+        self.assertGreater(stats["checkpoints_verified"], 0)
+        pool = it_mod.build_pool([tmp / f"{mid}.jsonl"], None, None, it_mod.load_placements([tmp / "placements.jsonl"]))
+        self.assertGreater(len(pool), 50)
+        self.assertGreater(sum(len(it["state"]["accepted_builds"]) for it in pool), 0)
+        rows = [score.score_item(it, ref_reply(it), TOOLS_V2) for it in pool]
+        self.assertEqual({m: score.aggregate(rows)[m] for m in METRICS}, {m: 1.0 for m in METRICS})
+
+
 class BatchAndSyncTest(unittest.TestCase):
     def test_eval_items_v2_batch(self):
         v1 = json.loads((HARNESS / "batches" / "eval_items.json").read_text())
@@ -332,7 +711,8 @@ class BatchAndSyncTest(unittest.TestCase):
         self.assertEqual(len(set(per_map)), 1, per_map)   # every pool map gets the same number of seeds
 
     def test_sync_lists_v2_files(self):
-        for f in ("halo_task/tools_v2.json", "batches/eval_items_v2.json"):
+        for f in ("halo_task/tools_v2.json", "batches/eval_items_v2.json", "halo_task/dedupe.py",
+                  "halo_task/placements.py", "halo_task/placements.gd"):
             self.assertIn(f, sync_to_halo.FILES)
         for f in sync_to_halo.FILES:
             self.assertTrue((HARNESS / f).exists(), f)
