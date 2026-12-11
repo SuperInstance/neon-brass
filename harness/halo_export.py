@@ -17,6 +17,12 @@ Ruleset v2 (docs/spec-v2.md): a match's ruleset comes from its match_start; v2 r
 (game/ai/tools_v2.json, else tool_schema's §8 mirror) and metadata ruleset/map. One export never mixes rulesets:
 --ruleset v1|v2 keeps only that ruleset's matches; without it, finding two rulesets is an error. Matches with an
 omniscient seat (spec-v2 §10, value-of-information measurement) are never exported. v1 output is unchanged.
+
+Player orders (docs/orders.md): a decision made with an ORDERS block in its prompt is skipped by default and counted
+in the summary ("orders_decisions_skipped", by mode). That is an LLM seat in strategy or coached mode (the decision's
+prompt_meta.orders_mode) or a scripted teacher whose recorded prompt was given a block (prompt_meta.prompt_opts.orders,
+mode "record_prompt"). Benchmark decisions, every scripted teacher by default, export exactly as before.
+--include-orders keeps them; their rows then carry metadata.orders_mode.
 """
 from __future__ import annotations
 
@@ -64,6 +70,23 @@ def load_match(path: Path) -> dict | None:
     if start is None or end is None:
         return None
     return {"start": start, "end": end, "decisions": decisions, "path": str(path)}
+
+
+ORDERS_MODES = ("strategy", "coached")   # game/ai/orders.gd MODES other than the default, benchmark
+
+
+def orders_mode(d: dict) -> str:
+    """The player-orders mode a decision was made under: "benchmark" (no ORDERS block), "strategy" or "coached"
+    (prompt_meta.orders_mode: the LLM controller records it on every decision of a non-benchmark seat, and only
+    there), or "record_prompt" (a scripted teacher whose recorded prompt got an ORDERS block via
+    record_prompt.orders, which shows in prompt_meta.prompt_opts.orders)."""
+    pm = d.get("prompt_meta") or {}
+    mode = str(pm.get("orders_mode") or "").strip().lower()
+    if mode in ORDERS_MODES:
+        return mode
+    if str((pm.get("prompt_opts") or {}).get("orders") or ""):
+        return "record_prompt"
+    return "benchmark"
 
 
 def returns_to_go(decisions: list[dict], gamma: float) -> list[float]:
@@ -134,6 +157,9 @@ def build_records(match: dict, args, tools: list[dict], system_default: str) -> 
             })
             if ruleset != "v1":   # v1 rows stay as they were; training sets never mix rulesets
                 recs[-1]["metadata"].update(ruleset=ruleset, map=str(start.get("map_name") or start.get("map", "")))
+            om = orders_mode(d)
+            if om != "benchmark":   # benchmark rows stay as they were; export() skips these unless --include-orders
+                recs[-1]["metadata"]["orders_mode"] = om
     return recs
 
 
@@ -169,6 +195,7 @@ def export(paths, args) -> dict:
     system_default = default_system_prompt(args.system_prompt)
     recs, n_matches, skipped, held_out = [], 0, 0, 0
     other_rs, omni, seen_rs = 0, 0, set()
+    orders_skipped: dict[str, int] = {}
     for f in iter_trace_files(paths):
         m = load_match(f)
         if m is None:
@@ -191,7 +218,13 @@ def export(paths, args) -> dict:
         if rs not in tools_by_rs:
             tools_by_rs[rs] = load_tools(args.tools, rs)
         n_matches += 1
-        recs += [r for r in build_records(m, args, tools_by_rs[rs], system_default) if keep(r, args)]
+        for r in build_records(m, args, tools_by_rs[rs], system_default):
+            om = r["metadata"].get("orders_mode")
+            if om and not getattr(args, "include_orders", False):
+                orders_skipped[om] = orders_skipped.get(om, 0) + 1   # player orders in the prompt: not benchmark play
+                continue
+            if keep(r, args):
+                recs.append(r)
     if args.format == "neutral":
         rows = recs
     elif args.format == "sft":
@@ -215,6 +248,9 @@ def export(paths, args) -> dict:
         info["other_ruleset_matches"] = other_rs
     if omni:
         info["omniscient_matches"] = omni
+    if orders_skipped:
+        info["orders_decisions_skipped"] = sum(orders_skipped.values())
+        info["orders_skipped_by_mode"] = dict(sorted(orders_skipped.items()))
     if args.format != "neutral":
         snip = Path(str(args.out) + ".halo.yaml")
         snip.write_text(halo_adapter.config_snippet(args.format, str(Path(args.out).resolve()),
@@ -258,6 +294,9 @@ def make_parser() -> argparse.ArgumentParser:
                                                   "else the spec mirror)")
     ap.add_argument("--ruleset", choices=("v1", "v2"), default=None,
                     help="export only this ruleset's matches (default: all, which must share one ruleset)")
+    ap.add_argument("--include-orders", action="store_true",
+                    help="also export decisions made with player orders in the prompt (strategy or coached LLM seats, "
+                         "teachers given record_prompt.orders; skipped and counted by default; docs/orders.md)")
     return ap
 
 

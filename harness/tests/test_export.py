@@ -161,3 +161,57 @@ class TeacherRowsTest(unittest.TestCase):
         self.assertEqual((calls["role"], calls["content"], len(calls["tool_calls"])), ("assistant", "", 2))
         with self.assertRaises(ValueError):
             run_export(tmp, ["--format", "grpo", "--plan-placement", "split"], [rows])
+
+
+class OrdersRowsTest(unittest.TestCase):
+    """Decisions made with player orders in the prompt (docs/orders.md) are not benchmark play: skipped by default,
+    counted, kept only with --include-orders. Benchmark rows are untouched."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        rows = make_trace()
+        p0 = [r for r in rows if r.get("type") == "decision" and r["player"] == 0]
+        p1 = [r for r in rows if r.get("type") == "decision" and r["player"] == 1]
+        p0[0]["prompt_meta"].update({"orders_mode": "strategy", "orders_block": "ORDERS FROM YOUR PLAYER\n- Rush."})
+        p0[1]["prompt_meta"].update({"orders_mode": "coached", "orders_block": "ORDERS ...", "order": "push",
+                                     "order_tick": 5})
+        p0[2]["prompt_meta"]["orders_mode"] = "benchmark"   # never recorded by the game, but it means no orders
+        for r in p1:
+            r["prompt_meta"].update({"teacher": True, "system_prompt": "SYS", "user_prompt": "Tick.",
+                                     "prompt_opts": {"rules": True}})
+        p1[1]["prompt_meta"]["prompt_opts"] = {"rules": True, "orders": "ORDERS FROM YOUR PLAYER\n- Boom."}
+        self.rows = rows
+
+    def test_orders_mode(self):
+        modes = [halo_export.orders_mode(r) for r in self.rows if r.get("type") == "decision"]
+        self.assertEqual(modes, ["strategy", "coached", "benchmark", "benchmark", "record_prompt", "benchmark"])
+        self.assertEqual(halo_export.orders_mode({}), "benchmark")
+
+    def test_skipped_by_default_and_counted(self):
+        for fmt in ("neutral", "sft"):
+            info, rows = run_export(self.tmp, ["--format", fmt], [self.rows])
+            self.assertEqual(info["orders_decisions_skipped"], 3)
+            self.assertEqual(info["orders_skipped_by_mode"], {"coached": 1, "record_prompt": 1, "strategy": 1})
+            self.assertEqual(info["records"], 3)
+            self.assertEqual(sorted((r["metadata"]["player"], r["metadata"]["tick"]) for r in rows),
+                             [(0, 20), (1, 0), (1, 20)])
+            self.assertFalse(any("orders_mode" in r["metadata"] for r in rows))
+
+    def test_include_orders(self):
+        info, rows = run_export(self.tmp, ["--format", "neutral", "--include-orders"], [self.rows])
+        self.assertNotIn("orders_decisions_skipped", info)
+        self.assertEqual(len(rows), 6)
+        got = {(r["metadata"]["player"], r["metadata"]["tick"]): r["metadata"].get("orders_mode") for r in rows}
+        self.assertEqual(got, {(0, 0): "strategy", (0, 10): "coached", (0, 20): None, (1, 0): None,
+                               (1, 10): "record_prompt", (1, 20): None})
+
+    def test_benchmark_rows_unchanged(self):
+        # a trace without orders exports the same bytes with or without --include-orders, and no orders keys
+        rows = make_trace()
+        outs = []
+        for extra in ([], ["--include-orders"]):
+            info, _ = run_export(self.tmp, ["--format", "sft"] + extra, [rows])
+            self.assertFalse({"orders_decisions_skipped", "orders_skipped_by_mode"} & set(info))
+            outs.append((self.tmp / "out.jsonl").read_bytes())
+        self.assertEqual(outs[0], outs[1])
+        self.assertNotIn(b"orders_mode", outs[0])
