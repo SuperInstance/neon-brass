@@ -47,6 +47,14 @@ def state_index(obs: dict) -> dict:
     av = obs.get("available", {})
     spots = [list(map(int, s)) for ss in (av.get("build_spots") or {}).values() for s in ss]
     mp = obs.get("map", {})
+    v2 = {}
+    if obs.get("ruleset") == "v2":
+        # spec-v2: research options per lab, free expansion sites (a depot's top-left), the ruleset itself.
+        # v1 states have none of these keys, so v1 items stay byte-identical.
+        v2 = {"ruleset": "v2",
+              "research": {str(k): list(v) for k, v in (av.get("research") or {}).items()},
+              "expansion_spots": [[int(e["x"]), int(e["y"])] for e in av.get("expansions") or []
+                                  if e.get("taken") in (None, "", "none")]}
     return {
         "map": [int(mp.get("w", 64)), int(mp.get("h", 64))],
         "own_start": mp.get("your_start"), "enemy_start": mp.get("enemy_start"),
@@ -61,6 +69,7 @@ def state_index(obs: dict) -> dict:
         "enemy_buildings": [int(e["id"]) for e in obs.get("known_enemy_buildings", [])],
         "nodes": [int(r["id"]) for r in obs.get("visible_resources", []) if int(r.get("amount", 1)) > 0],
         "threats_near_hq": int(obs.get("summary", {}).get("threats_near_hq", 0)),
+        **v2,
     }
 
 
@@ -85,6 +94,8 @@ def category(cmd: dict, state: dict) -> str | None:
         return f"build:{cmd.get('building', '')}"
     if t == "use_ability":
         return f"ability:{cmd.get('ability', '')}"
+    if t == "research":   # v2's 14th tool
+        return f"research:{cmd.get('tech', '')}"
     if t in ("attack", "attack_move", "move", "stop"):
         types = {state["units"].get(str(u), "") for u in cmd.get("units", [])}
         who = "workers" if types == {"worker"} else "army"

@@ -20,7 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from items import read_jsonl, without_advisor  # noqa: E402
-from score import aggregate, score_item, tools_by_name  # noqa: E402
+from score import aggregate, item_ruleset, load_tools, score_item, tools_by_name  # noqa: E402
 
 TOOLS_PATH = Path(__file__).resolve().parent / "tools.json"
 METRICS = ("agreement", "valid_call_rate", "clean_rate", "parse_rate", "plan_rate")
@@ -59,7 +59,10 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
 
     items = load_items(a.items)[: a.limit]
-    tools = json.loads(TOOLS_PATH.read_text())
+    rulesets = {item_ruleset(it) for it in items}   # v2 items get the 14 v2 tools; a set never mixes rulesets
+    if len(rulesets) > 1:
+        raise SystemExit(f"{a.items} mixes rulesets {sorted(rulesets)}; score each ruleset's items separately")
+    tools = json.loads(TOOLS_PATH.read_text()) if rulesets <= {"v1"} else load_tools(rulesets.pop())
     spec = tools_by_name(tools)
     backend = build_backend(a)
     per_seed, dump = {}, []

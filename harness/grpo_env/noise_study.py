@@ -1,12 +1,21 @@
 """Noise study for the GRPO branch reward. Stdlib only.
 
 For N pool states (phase-stratified) and each takeover delay, it scores the teacher's own move
-(baseline) and a do-nothing "wait" move at horizons 600/1200/2400 ticks, each with K re-seeded
-continuations (salt 0 = the source match's RNG stream, salts 1..K-1 reseed the damage jitter after T).
-It also repeats one request (determinism), sends the teacher's reference commands through the reply
-path, and times replay restores vs clone restores.
+(baseline) and a do-nothing "wait" move at the horizons (default 600/1200/2400 ticks), each with K
+re-seeded continuations (salt 0 = the source match's RNG stream, salts 1..K-1 reseed the damage jitter
+after T). It also repeats one request (determinism), sends the teacher's reference commands through the
+reply path (K continuations), and times replay restores vs clone restores.
+
+With --bad-moves it also scores deliberately poor moves (suicide, stop_workers) and adds `reward_options`:
+the scalar reward of each move (the teacher's commands sent as a reply, wait, the bad moves) under each
+candidate weight mix (REWARD_OPTIONS), computed the way branch_client.Scorer does it (format_valid from the
+sim's accept/reject, agreement from halo_task/score.py, game = sigmoid((D_move - D_teacher) / sigma) with
+move and baseline on the same salt), at the first horizon. It reports how often the teacher's commands
+out-score each other move and the signal-to-noise of one K=1 evaluation of that difference.
 
     python3 harness/grpo_env/noise_study.py traces/grpo_pool_v1 --n 200 --procs 8 --out traces/grpo_noise_v1.json
+    python3 harness/grpo_env/noise_study.py POOL_V2 --n 24 --k 3 --takeovers 100 --horizons 600,1200 --bad-moves \
+        --procs 2 --out noise_v2.json
 """
 from __future__ import annotations
 
@@ -22,11 +31,20 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import branch_client as bc  # noqa: E402
 from branch_client import BranchPool, resolve_match  # noqa: E402
 from build_pool import phase_sample  # noqa: E402
 
 HORIZONS = [600, 1200, 2400]
 WAIT_CALL = [{"name": "wait", "arguments": {"ticks": 10}}]
+SIGMA = bc.DEFAULT_SIGMA
+# Candidate reward mixes (docs/grpo_env.md, "Reward for v2"): weights of format_valid, agreement, game.
+REWARD_OPTIONS = {
+    "A_approved_0.2f_0.5a_0.3g": {"format": 0.2, "agreement": 0.5, "game": 0.3},
+    "B_outcome_0.2f_0.8g": {"format": 0.2, "agreement": 0.0, "game": 0.8},
+    "C_outcome_anchor_0.2f_0.1a_0.7g": {"format": 0.2, "agreement": 0.1, "game": 0.7},
+    "D_game_only": {"format": 0.0, "agreement": 0.0, "game": 1.0},
+}
 
 
 def ref_calls(item: dict) -> list[dict]:
@@ -49,12 +67,19 @@ def bad_moves(item: dict) -> dict:
     return out
 
 
+def _move_rec(r: dict, item: dict, calls: list[dict]) -> dict:
+    """D per horizon and salt, plus what the reward's non-game terms see for this move."""
+    return {"D_hk": r["D_hk"], "format_valid": float(bool(r.get("parsed"))) * min(1.0, float(r.get("accepted_frac", 0.0))),
+            "agreement": bc.agreement(item, calls) or 0.0, "n_calls": r.get("n_calls", 0),
+            "accepted": len(r.get("accepted", [])), "winner": r.get("winner")}
+
+
 def run_state(pool: BranchPool, item: dict, pool_dir: Path, k: int, takeovers: list[int], replay_timing: bool,
               with_bad: bool = False) -> dict:
     base = {"match": resolve_match(item, pool_dir), "tick": item["tick"], "player": item["player"],
             "horizons": HORIZONS, "latency_ticks": 0}
     out = {"id": item["id"], "phase": item["phase"], "faction": item["faction"], "tick": item["tick"],
-           "intent": item["reference_intent"], "runs": {}}
+           "intent": item["reference_intent"], "runs": {}, "moves": {}}
 
     def req(**kw):
         r = pool.request(dict(base, **kw))
@@ -68,10 +93,15 @@ def run_state(pool: BranchPool, item: dict, pool_dir: Path, k: int, takeovers: l
         out["runs"][str(to)] = {"teacher": t["D_hk"], "wait": w["D_hk"], "ms_teacher": t["ms"], "ms_wait": w["ms"],
                                 "restore_teacher": t["restore"], "ms_restore_teacher": t["ms_restore"],
                                 "win_teacher": t["winner"], "win_wait": w["winner"]}
+        moves = {"wait": _move_rec(w, item, WAIT_CALL)}
         if with_bad:
             for name, calls in bad_moves(item).items():
                 b = req(native_calls=calls, reply=f"PLAN: {name}.", k=k, takeover_ticks=to)
                 out["runs"][str(to)][name] = b["D_hk"]
+                moves[name] = _move_rec(b, item, calls)
+            rc = req(native_calls=ref_calls(item), reply="PLAN: teacher.", k=k, takeover_ticks=to)
+            moves["teacher_reply"] = _move_rec(rc, item, ref_calls(item))
+        out["moves"][str(to)] = moves
     to0 = takeovers[0]
     rep = req(baseline=True, k=1, takeover_ticks=to0)
     out["repeat_equal"] = rep["D_hk"][str(HORIZONS[-1])][0] == out["runs"][str(to0)]["teacher"][str(HORIZONS[-1])][0]
@@ -124,6 +154,47 @@ def contrast(rows: list[dict], to: int, h: int, other: str) -> dict:
             "snr_k1": round(st.mean(abs(x) for x in deltas) / (math.sqrt(2) * sigma), 2) if sigma > 0 else None}
 
 
+def move_rewards(row: dict, to: int, h: int, weights: dict, sigma: float = SIGMA) -> dict:
+    """{move: [reward per salt k]} for one state: the move and the teacher baseline on the same salt."""
+    base = row["runs"][str(to)]["teacher"][str(h)]
+    out = {}
+    for name, m in row.get("moves", {}).get(str(to), {}).items():
+        out[name] = [bc.objective(m["format_valid"], m["agreement"], d, b, sigma, weights)
+                     for d, b in zip(m["D_hk"][str(h)], base)]
+    return out
+
+
+def reward_options(rows: list[dict], to: int, h: int, sigma: float = SIGMA) -> dict:
+    """Per weight mix: mean reward per move, and teacher_reply vs each other move (share of states where the
+    teacher's commands score higher on average over K, the mean gap, and the SNR of one K=1 evaluation)."""
+    out = {}
+    for opt, w in REWARD_OPTIONS.items():
+        per_move: dict = {}
+        noise: list = []
+        pairs: dict = {}
+        for r in rows:
+            rw = move_rewards(r, to, h, w, sigma)
+            for name, xs in rw.items():
+                per_move.setdefault(name, []).append(st.mean(xs))
+                if len(xs) > 1:
+                    noise.append(st.stdev(xs))
+            if "teacher_reply" not in rw:
+                continue
+            for name, xs in rw.items():
+                if name != "teacher_reply":
+                    pairs.setdefault(name, []).append(st.mean(rw["teacher_reply"]) - st.mean(xs))
+        sig = math.sqrt(st.mean([x * x for x in noise])) if noise else 0.0
+        out[opt] = {"weights": w, "mean_reward": {k: round(st.mean(v), 3) for k, v in sorted(per_move.items())},
+                    "reward_noise_std_rms_k1": round(sig, 3)}
+        for name, ds in sorted(pairs.items()):
+            out[opt][f"teacher_reply_vs_{name}"] = {
+                "states": len(ds), "share_teacher_higher": round(sum(1 for d in ds if d > 1e-9) / len(ds), 3),
+                "share_equal": round(sum(1 for d in ds if abs(d) <= 1e-9) / len(ds), 3),
+                "mean_gap": round(st.mean(ds), 3),
+                "snr_k1": round(st.mean(abs(d) for d in ds) / (math.sqrt(2) * sig), 2) if sig > 0 else None}
+    return out
+
+
 def summarize(rows: list[dict], takeovers: list[int], k: int) -> dict:
     summ = {}
     others = sorted({m for r in rows for run in r["runs"].values() for m in run
@@ -131,7 +202,7 @@ def summarize(rows: list[dict], takeovers: list[int], k: int) -> dict:
     for to in takeovers:
         for h in HORIZONS:
             hk = str(h)
-            sig, deltas, d0, std_t, std_w, wins = [], [], [], [], [], 0
+            deltas, d0, std_t, std_w, wins = [], [], [], [], 0
             for r in rows:
                 run = r["runs"][str(to)]
                 t, w = run["teacher"][hk], run["wait"][hk]
@@ -157,6 +228,8 @@ def summarize(rows: list[dict], takeovers: list[int], k: int) -> dict:
             }
             for o in ["wait"] + others:
                 summ[f"to{to}_h{h}"][f"teacher_vs_{o}"] = contrast(rows, to, h, o)
+        if any(r.get("moves", {}).get(str(to), {}).get("teacher_reply") for r in rows):
+            summ[f"to{to}_h{HORIZONS[0]}"]["reward_options"] = reward_options(rows, to, HORIZONS[0])
     ms = {}
     for to in takeovers:
         ms[f"to{to}_ms_per_request_k{k}"] = round(st.mean([r["runs"][str(to)]["ms_teacher"] for r in rows]
@@ -179,17 +252,21 @@ def summarize(rows: list[dict], takeovers: list[int], k: int) -> dict:
 
 
 def main(argv=None) -> int:
+    global HORIZONS
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("pool_dir")
     ap.add_argument("--n", type=int, default=200)
     ap.add_argument("--k", type=int, default=4)
     ap.add_argument("--takeovers", default="10,100")
+    ap.add_argument("--horizons", default=",".join(map(str, HORIZONS)), help="ticks after T at which D is read")
     ap.add_argument("--procs", type=int, default=8)
     ap.add_argument("--replay-timing", type=int, default=24, help="states that also time a full replay restore")
-    ap.add_argument("--bad-moves", action="store_true", help="also score deliberately poor moves (suicide, stop_workers)")
+    ap.add_argument("--bad-moves", action="store_true", help="also score deliberately poor moves (suicide, stop_workers) "
+                                                             "and the reward options")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", required=True)
     a = ap.parse_args(argv)
+    HORIZONS = sorted({int(x) for x in a.horizons.split(",")})
     pool_dir = Path(a.pool_dir)
     rows = [json.loads(x) for x in open(pool_dir / "pool.jsonl") if x.strip()]
     items = phase_sample(rows, a.n, random.Random(a.seed))
@@ -201,12 +278,13 @@ def main(argv=None) -> int:
             futs = [ex.submit(run_state, pool, it, pool_dir, a.k, takeovers, i < a.replay_timing, a.bad_moves) for i, it in enumerate(items)]
             for i, f in enumerate(futs):
                 results.append(f.result())
-                if (i + 1) % 20 == 0:
+                if (i + 1) % 4 == 0:
                     print(f"{i + 1}/{len(futs)} states, {time.time() - t0:.0f}s", file=sys.stderr)
     s = summarize(results, takeovers, a.k)
     s["wall_s"] = round(time.time() - t0, 1)
     s["procs"] = a.procs
     s["k"] = a.k
+    s["horizons"] = HORIZONS
     s["phases"] = {p: sum(1 for r in results if r["phase"] == p) for p in ("early", "mid", "late")}
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     Path(a.out).write_text(json.dumps({"summary": s, "states": results}, indent=1) + "\n")

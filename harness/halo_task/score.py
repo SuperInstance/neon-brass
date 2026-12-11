@@ -159,15 +159,20 @@ def validate(call: dict, state: dict, tools: dict[str, dict]) -> tuple[bool, str
         if k not in cmd:
             return False, f"missing:{k}", {}
     units, blds = state["units"], state["buildings"]
+    v2 = state.get("ruleset") == "v2"
     w, h = state["map"]
     if "x" in cmd and not (0 <= cmd["x"] < w) or "y" in cmd and not (0 <= cmd["y"] < h):
         return False, "off_map", cmd
     if any(str(u) not in units for u in cmd.get("units", [])):
         return False, "unknown_unit", cmd
-    if name in ("build", "use_ability") and str(cmd["unit"]) not in units:
+    if name == "build" and str(cmd["unit"]) not in units:
         return False, "unknown_unit", cmd
-    if name in ("train", "cancel", "set_rally") and str(cmd["building"]) not in blds:
+    if name == "use_ability" and str(cmd["unit"]) not in units and not (v2 and str(cmd["unit"]) in blds):
+        return False, "unknown_unit", cmd   # v2: a building may use one (the Suits hq's sweep)
+    if name in ("train", "cancel", "set_rally", "research") and str(cmd["building"]) not in blds:
         return False, "unknown_building", cmd
+    if name == "research" and "research" in state and cmd["tech"] not in state["research"].get(str(cmd["building"]), []):
+        return False, "cannot_research_here", cmd
     if name == "attack" and cmd["target"] not in state["enemies"] + state["enemy_buildings"]:
         return False, "unknown_target", cmd
     if name == "gather" and cmd["node"] not in state["nodes"]:
@@ -181,7 +186,11 @@ def validate(call: dict, state: dict, tools: dict[str, dict]) -> tuple[bool, str
             return False, "not_a_worker", cmd
         if cmd["building"] not in state["build_types"]:
             return False, "cannot_build", cmd
-        if [cmd["x"], cmd["y"]] not in state["build_spots"]:
+        spot = [cmd["x"], cmd["y"]]
+        # v2: a depot may go on a free expansion site, a sensor on any explored open tile (not in the state index)
+        v2_ok = v2 and (cmd["building"] == "sensor" or
+                        (cmd["building"] == "depot" and spot in state.get("expansion_spots", [])))
+        if spot not in state["build_spots"] and not v2_ok:
             return False, "bad_spot", cmd
     return True, "", cmd
 
@@ -232,3 +241,21 @@ def aggregate(rows: list[dict]) -> dict:
 
 def tools_by_name(tools: list[dict]) -> dict[str, dict]:
     return {t["function"]["name"]: t["function"] for t in tools}
+
+
+TOOL_FILES = {"v1": "tools.json", "v2": "tools_v2.json"}   # v2: the game's tools_v2.json (14 tools, research)
+
+
+def load_tools(ruleset: str = "v1") -> list[dict]:
+    """The tool list a ruleset's prompt offers (OpenAI function format), from the file beside this module."""
+    from pathlib import Path
+    return json.loads((Path(__file__).resolve().parent / TOOL_FILES[ruleset]).read_text())
+
+
+def item_ruleset(item: dict) -> str:
+    """An item's ruleset: its own field, else its state's, else its prompt options'; v1 when none says."""
+    for v in (item.get("ruleset"), (item.get("state") or {}).get("ruleset"),
+              (item.get("prompt_opts") or {}).get("ruleset")):
+        if v in TOOL_FILES:
+            return v
+    return "v1"

@@ -90,10 +90,12 @@ def agreement(item: dict, native_calls: list[dict], reply_text: str = "") -> flo
     if "score" not in _AGREE:
         import score as nb_score   # halo_task/score.py (stdlib)
         _AGREE["score"] = nb_score
-        _AGREE["tools"] = nb_score.tools_by_name(json.loads((HERE.parent / "halo_task" / "tools.json").read_text()))
     nb_score = _AGREE["score"]
+    rs = nb_score.item_ruleset(item)   # v2 items validate against the 14 v2 tools (research)
+    if rs not in _AGREE:
+        _AGREE[rs] = nb_score.tools_by_name(nb_score.load_tools(rs))
     msg = {"content": reply_text, "tool_calls": [{"function": c} for c in native_calls] or None}
-    return float(nb_score.score_item(item, msg, _AGREE["tools"])["agreement"])
+    return float(nb_score.score_item(item, msg, _AGREE[rs])["agreement"])
 
 
 def split_reply(reply) -> dict:

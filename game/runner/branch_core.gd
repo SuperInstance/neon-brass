@@ -35,13 +35,13 @@ func load_source(path: String) -> Dictionary:
 		return {"error": "no such match file: %s" % rp}
 	var config: Dictionary = {}
 	var cps: Dictionary = {}
-	if rp.ends_with(".jsonl"):
-		var f := FileAccess.open(rp, FileAccess.READ)
-		var first: Variant = JSON.parse_string(f.get_line())
-		f.close()
+	if rp.ends_with(".jsonl") or rp.ends_with(".jsonl.gz"):
+		var first: Variant = JSON.parse_string(_first_line(rp))
 		if not (first is Dictionary) or str(first.get("type", "")) != "match_start":
 			return {"error": "%s: first line is not a match_start record" % rp}
 		config = U.normalize(first.get("config", {}))
+		if not config.has("ruleset") and first.has("ruleset"):
+			config["ruleset"] = first["ruleset"]
 		var mid := str(config.get("match_id", first.get("match_id", "")))
 		for cand in [rp.get_base_dir().path_join("replays").path_join(mid + ".replay.json"),
 				rp.get_base_dir().path_join(mid + ".replay.json"), str(config.get("replay_path", ""))]:
@@ -74,9 +74,23 @@ func load_source(path: String) -> Dictionary:
 		# The teacher prompt recording does not change play (same hashes); skip its cost.
 		cc.erase("record_prompt")
 		cfg["players"][p]["controller"] = cc
-	var src := {"config": cfg, "checkpoints": cps, "match_id": str(cfg.get("match_id", "")), "seed": seed, "path": rp}
+	var src := {"config": cfg, "checkpoints": cps, "match_id": str(cfg.get("match_id", "")), "seed": seed, "path": rp,
+		"ruleset": U.ruleset_of(cfg)}
 	_sources[rp] = src
 	return src
+
+
+## First line of a trace, plain .jsonl or gzipped .jsonl.gz (finished league traces are kept compressed).
+static func _first_line(path: String) -> String:
+	if path.ends_with(".gz"):
+		var raw := FileAccess.get_file_as_bytes(path)
+		var text := raw.decompress_dynamic(-1, FileAccess.COMPRESSION_GZIP).get_string_from_utf8()
+		var nl := text.find("\n")
+		return text if nl < 0 else text.left(nl)
+	var f := FileAccess.open(path, FileAccess.READ)
+	var line := f.get_line()
+	f.close()
+	return line
 
 
 func _new_runner(src: Dictionary) -> Variant:
@@ -257,7 +271,7 @@ func handle(req: Dictionary) -> Dictionary:
 		"accepted": accepted, "rejected": rejected, "dropped": int(parse.get("dropped", 0)),
 		"accepted_frac": minf(1.0, float(n_ok) / float(maxi(1, n_calls))) if not baseline else 1.0,
 		"repairs": parse.get("repairs", []), "parser": parse.get("parser", ""),
-		"forced_decision": first.forced, "baseline": baseline,
+		"forced_decision": first.forced, "baseline": baseline, "ruleset": src.ruleset,
 		"restore": rs.how, "restore_from_tick": rs.from_tick, "verified_ticks": rs.verified,
 		"ms_restore": (t_restored - t_start) / 1000.0,
 		"ms": (Time.get_ticks_usec() - t_start) / 1000.0,

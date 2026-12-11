@@ -26,6 +26,12 @@ The reward client is a module named by import path in ``reward_client`` (``rewar
 ``score(item, reply, latency_ticks) -> dict`` and ``reward(scored) -> float``, or those two functions itself; ``reply``
 is the assistant message ``{"content", "tool_calls"}``. The fake client next to this file scores with the offline
 decision scorer, so the environment runs without Godot.
+
+Ruleset v2 (the game repo's docs/spec-v2.md; set ``ruleset: v2`` in ``environment_kwargs``): the model gets the v2 tool
+list (halo_task/tools_v2.json, the game's game/ai/tools_v2.json: 14 tools, ``research`` new), each call is checked
+against the v2 state index (research options per lab, free expansion sites for a depot, a sensor on any tile, the
+Suits hq's sweep), and every row must be a v2 row: a row of another ruleset stops the run at reset, since its prompt
+and tools would disagree. ``ruleset: v1`` (the default) is the environment as it was.
 """
 
 from __future__ import annotations
@@ -62,7 +68,6 @@ SYSTEM_FIELD = "nb_system"
 ITEM_FIELD = "nb_item"
 _SCORED_KEY = "nb_scored"
 _REWARD_KEY = "nb_reward"
-_DEFAULT_TOOLS = _HALO_TASK / "tools.json"
 _GRPO_ENV = Path(__file__).resolve().parent.parent / "grpo_env"
 
 
@@ -103,6 +108,7 @@ class NeonBrassDecisionEnvironment(AsyncEnvironmentBase):
         ms_per_tick: float = 50.0,
         invalid_call_penalty: float = 0.0,
         max_concurrent_scores: int = 8,
+        ruleset: str = "v1",
         **kwargs,
     ):
         """``reward_client_kwargs`` go to the client's ``make_client`` (for the branch service: port, procs, work_dir,
@@ -110,10 +116,13 @@ class NeonBrassDecisionEnvironment(AsyncEnvironmentBase):
         ``reward_range`` [lo, hi] maps the client's reward onto the objective's [0, 1] (clipped). ``ms_per_token``
         prices a reply's sampled tokens as game latency (``latency_ticks = ceil(tokens * ms_per_token / ms_per_tick)``,
         the game's own cost_ticks rule); 0 replays at zero latency. ``invalid_call_penalty`` is charged per call the
-        state refuses, under ``reward/invalid_calls``."""
+        state refuses, under ``reward/invalid_calls``. ``ruleset`` (v1 | v2) picks the tool list when ``tools_path``
+        is not given, and every row must carry it."""
         super().__init__(**kwargs)
         if max_tool_calls_per_turn < 1:
             raise ValueError(f"max_tool_calls_per_turn must be >= 1, got {max_tool_calls_per_turn}")
+        if ruleset not in nb_score.TOOL_FILES:
+            raise ValueError(f"ruleset must be one of {sorted(nb_score.TOOL_FILES)}, got {ruleset!r}")
         lo, hi = reward_range or (0.0, 1.0)
         if not hi > lo:
             raise ValueError(f"reward_range must be [lo, hi] with hi > lo, got {reward_range}")
@@ -130,7 +139,8 @@ class NeonBrassDecisionEnvironment(AsyncEnvironmentBase):
         self.ms_per_tick = ms_per_tick
         self.invalid_call_penalty = invalid_call_penalty
         self.max_concurrent_scores = max_concurrent_scores
-        self._tools = json.loads(Path(tools_path or _DEFAULT_TOOLS).read_text())
+        self.ruleset = ruleset
+        self._tools = json.loads(Path(tools_path).read_text()) if tools_path else nb_score.load_tools(ruleset)
         self._tools_by_name = nb_score.tools_by_name(self._tools)
         self._client = None
         self._client_lock = threading.Lock()
@@ -152,6 +162,14 @@ class NeonBrassDecisionEnvironment(AsyncEnvironmentBase):
             raise ValueError(
                 f"a Neon Brass row needs the context fields {SYSTEM_FIELD!r} and {ITEM_FIELD!r}: set "
                 f"context_fields: [{SYSTEM_FIELD}, {ITEM_FIELD}] in the training config"
+            )
+        raw = ctx[ITEM_FIELD]
+        item = json.loads(raw) if isinstance(raw, str) else dict(raw or {})
+        rs = nb_score.item_ruleset(item)
+        if rs != self.ruleset:
+            raise ValueError(
+                f"row {item.get('id')!r} is a ruleset {rs} row but the environment plays {self.ruleset} (its tools and "
+                f"prompt would disagree): set environment_kwargs.ruleset or use the {self.ruleset} dataset"
             )
         return self._init_trajectory(prompt, context, system_prompt=system)
 
