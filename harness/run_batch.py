@@ -60,7 +60,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import (CLI_SCRIPT, GAME_DIR, TRACES_DIR, controller_label, endpoint_key,  # noqa: E402
-                    find_godot, git_sha, is_eval_seed, local_model_path)
+                    find_godot, git_sha, host_info, is_eval_seed, local_model_path)
 
 ALL_FACTIONS = [["hackers", "suits"], ["suits", "hackers"], ["hackers", "hackers"], ["suits", "suits"]]
 DEFAULT_BASE = {
@@ -472,10 +472,12 @@ def merge_previous(out_dir: Path, results: list[dict]) -> list[dict]:
     return sorted(merged.values(), key=lambda r: r["match_id"])
 
 
-def write_outputs(out_dir: Path, batch: dict, results: list[dict], sha: str) -> dict:
+def write_outputs(out_dir: Path, batch: dict, results: list[dict], sha: str, host: dict | None = None) -> dict:
     stats = aggregate(results)
     manifest = {"batch_id": batch.get("batch_id"), "created": time.strftime("%Y-%m-%dT%H:%M:%S"), "git_sha": sha,
                 "batch": batch, "matches": [{k: v for k, v in r.items() if k != "config"} for r in results]}
+    if host:
+        manifest["host"] = host   # machine + Godot build (harness/cloud merges shards with this provenance)
     (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=1))
     (out_dir / "stats.json").write_text(json.dumps(stats, indent=1))
     return stats
@@ -542,6 +544,7 @@ def main(argv=None) -> int:
     if not a.no_import:
         ensure_imported(godot)
     sha = git_sha()
+    host = host_info(godot)
     env = dict(os.environ, NB_GIT_SHA=sha)
     t0 = time.time()
 
@@ -552,7 +555,7 @@ def main(argv=None) -> int:
         print(f"[{r['status']:7s}] {r['match_id']:48s} winner={s.get('winner', '?')} ticks={s.get('ticks', '?')} "
               f"wall={r['wall_s']:.1f}s", file=sys.stderr, flush=True)
         results.append(r)
-        write_outputs(out_dir, batch, merge_previous(out_dir, [r]), sha)   # crash-safe progress
+        write_outputs(out_dir, batch, merge_previous(out_dir, [r]), sha, host)   # crash-safe progress
 
     sched = Scheduler(lambda j: godot_cmd(godot, [f"--match={j['config_path']}"]), parallel,
                       batch.get("endpoint_concurrency", {}), float(batch.get("timeout_s", 3600)), on_done,
@@ -569,7 +572,7 @@ def main(argv=None) -> int:
     results.sort(key=lambda r: r["match_id"])
     if a.verify or batch.get("verify_replays"):
         verify_all(godot, [r for r in results if r["status"] == "ok"], parallel, env)
-    stats = write_outputs(out_dir, batch, merge_previous(out_dir, results), sha)
+    stats = write_outputs(out_dir, batch, merge_previous(out_dir, results), sha, host)
     print(format_stats(stats), file=sys.stderr)
     print(f"done in {time.time() - t0:.1f}s -> {out_dir / 'manifest.json'}", file=sys.stderr)
     print(json.dumps({"batch_id": batch_id, "out_dir": str(out_dir), "ok": stats["ok"], "failed": stats["failed"],
