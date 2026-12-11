@@ -207,7 +207,8 @@ def git_shim(sha: str) -> Path:
 
 def check_clean(sha: str, allow_dirty: bool) -> None:
     if resolve_sha("HEAD") == sha:
-        dirty = git("status", "--porcelain", "--", "game", "harness")
+        # tracked files only: both sides run `git archive <sha>`, so untracked ledgers or batches change nothing
+        dirty = git("status", "--porcelain", "--untracked-files=no", "--", "game", "harness")
         if dirty and not allow_dirty:
             raise SystemExit("game/ or harness/ has uncommitted changes; the jobs run the committed code at "
                              f"{sha[:10]}. Commit first or pass --allow-dirty.\n{dirty[:800]}")
