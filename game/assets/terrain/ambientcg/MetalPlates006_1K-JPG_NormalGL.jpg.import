@@ -4,15 +4,16 @@ importer="texture"
 type="CompressedTexture2D"
 uid="uid://i77rjasfe5gt"
 path.s3tc="res://.godot/imported/MetalPlates006_1K-JPG_NormalGL.jpg-faab11121b2b28d86b1ed3a3d4eacce6.s3tc.ctex"
+path.etc2="res://.godot/imported/MetalPlates006_1K-JPG_NormalGL.jpg-faab11121b2b28d86b1ed3a3d4eacce6.etc2.ctex"
 metadata={
-"imported_formats": ["s3tc_bptc"],
+"imported_formats": ["s3tc_bptc", "etc2_astc"],
 "vram_texture": true
 }
 
 [deps]
 
 source_file="res://assets/terrain/ambientcg/MetalPlates006_1K-JPG_NormalGL.jpg"
-dest_files=["res://.godot/imported/MetalPlates006_1K-JPG_NormalGL.jpg-faab11121b2b28d86b1ed3a3d4eacce6.s3tc.ctex"]
+dest_files=["res://.godot/imported/MetalPlates006_1K-JPG_NormalGL.jpg-faab11121b2b28d86b1ed3a3d4eacce6.s3tc.ctex", "res://.godot/imported/MetalPlates006_1K-JPG_NormalGL.jpg-faab11121b2b28d86b1ed3a3d4eacce6.etc2.ctex"]
 
 [params]
 

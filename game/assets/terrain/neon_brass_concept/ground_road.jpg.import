@@ -4,15 +4,16 @@ importer="texture"
 type="CompressedTexture2D"
 uid="uid://cy1t04decaqhw"
 path.s3tc="res://.godot/imported/ground_road.jpg-e5c696dd47a076ff9632977b6638bbf2.s3tc.ctex"
+path.etc2="res://.godot/imported/ground_road.jpg-e5c696dd47a076ff9632977b6638bbf2.etc2.ctex"
 metadata={
-"imported_formats": ["s3tc_bptc"],
+"imported_formats": ["s3tc_bptc", "etc2_astc"],
 "vram_texture": true
 }
 
 [deps]
 
 source_file="res://assets/terrain/neon_brass_concept/ground_road.jpg"
-dest_files=["res://.godot/imported/ground_road.jpg-e5c696dd47a076ff9632977b6638bbf2.s3tc.ctex"]
+dest_files=["res://.godot/imported/ground_road.jpg-e5c696dd47a076ff9632977b6638bbf2.s3tc.ctex", "res://.godot/imported/ground_road.jpg-e5c696dd47a076ff9632977b6638bbf2.etc2.ctex"]
 
 [params]
 
