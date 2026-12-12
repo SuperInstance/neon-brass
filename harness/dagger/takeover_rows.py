@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""SFT rows from DAgger takeover branches (harness/dagger/takeover_v2.gd), in the league rows' format.
+
+    python3 harness/dagger/takeover_rows.py traces/dagger_v2d_student traces/dagger_v2d_takeover \
+        --out exports/dagger_v2d_rows.jsonl [--window 1200] [--wait-ticks 20]
+
+1. Identity check, per branch: the teacher's first decision (at the takeover tick T) must have the student's exact
+   system prompt, user prompt and observation at T. That proves the restore (sim, opponent, scheduler, the student's
+   notes). A branch that fails is dropped whole and counted.
+2. Export: halo_export with the league harvest's options (--controller-type scripted --plan-placement split
+   --thinking-style none --ruleset v2; rejected commands dropped, failed calls dropped, eval seeds held out).
+3. Keep the teacher seat's turns with T <= tick < T + --window, then variant_league's row filters: wait() stripped from
+   mixed turns, a wait-only turn kept as one wait(--wait-ticks), no target naming an id the state cut from its lists,
+   no exact duplicates (same prompt after the system message and same answer).
+
+No winner filter: the teacher's turns are labels for states the student reached, whoever wins from there.
+metadata.source is "dagger_takeover", with the teacher variant, the student game, T and the turn's offset from T.
+Stdlib only (plus the harness modules).
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import hashlib
+import io
+import json
+import sys
+from collections import defaultdict
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(HERE))
+import halo_export  # noqa: E402
+from common import is_eval_seed  # noqa: E402
+from variant_league import _strip_wait, _unlisted_ids, _wait_row  # noqa: E402
+
+
+def read_trace(path: Path, seat: int) -> tuple[dict, list[dict]]:
+    start, decs = {}, []
+    with open(path) as f:
+        for line in f:
+            try:
+                d = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if d.get("type") == "match_start":
+                start = d
+            elif d.get("type") == "decision" and int(d.get("player", -1)) == seat:
+                decs.append(d)
+    return start, decs
+
+
+def identity(branch: Path, student_dir: Path, cache: dict) -> tuple[dict | None, str]:
+    """(takeover info, "") if the teacher's first prompt and observation are the student's at T, else (info, why)."""
+    start, _ = read_trace(branch, -99)
+    to = start.get("takeover")
+    if not to:
+        return None, "not a takeover branch"
+    seat, T = int(to["seat"]), int(to["tick"])
+    src = to["source"]
+    if src not in cache:
+        cache[src] = read_trace(student_dir / f"{src}.jsonl", seat)
+    s_start, s_decs = cache[src]
+    if not s_start:
+        return to, "student trace missing"
+    if is_eval_seed(int(s_start.get("seed", 0))):
+        return to, "eval seed"
+    s_at = [d for d in s_decs if int(d["tick"]) == T]
+    _, b_decs = read_trace(branch, seat)
+    b_at = [d for d in b_decs if int(d["tick"]) == T]
+    if len(s_at) != 1 or len(b_at) != 1:
+        return to, f"decisions at T: student {len(s_at)}, branch {len(b_at)}"
+    s, b = s_at[0], b_at[0]
+    sp, bp = s.get("prompt_meta") or {}, b.get("prompt_meta") or {}
+    if not bp.get("teacher"):
+        return to, "branch decision at T is not a teacher's"
+    for k in ("system_prompt", "user_prompt"):
+        if not sp.get(k) or sp.get(k) != bp.get(k):
+            return to, f"{k} differs"
+    if s.get("obs") != b.get("obs"):
+        return to, "obs differs"
+    return to, ""
+
+
+def build(a) -> dict:
+    st = defaultdict(int)
+    why = defaultdict(int)
+    cache: dict = {}
+    info: dict[str, dict] = {}
+    good: list[str] = []
+    for bp in sorted(Path(a.branches).glob("*.jsonl")):
+        to, bad = identity(bp, Path(a.student), cache)
+        if to is None:
+            st["not_branch"] += 1
+            continue
+        st["branches"] += 1
+        if bad:
+            st["branch_identity_failed"] += 1
+            why[bad] += 1
+            continue
+        info[bp.stem] = to
+        good.append(str(bp))
+    tmp = Path(a.out).with_name(Path(a.out).stem + ".export.jsonl")
+    if good:
+        with contextlib.redirect_stdout(io.StringIO()):
+            halo_export.main([*good, "--controller-type", "scripted", "--plan-placement", "split",
+                              "--thinking-style", "none", "--ruleset", "v2", "--out", str(tmp)])
+    seen: set[str] = set()
+    games, teachers = set(), defaultdict(int)
+    with open(a.out, "w") as fo:
+        rows = open(tmp) if good else io.StringIO("")
+        for line in rows:
+            row = json.loads(line)
+            md = row.get("metadata") or {}
+            to = info.get(str(md.get("match_id", "")))
+            if to is None:
+                st["unknown_match"] += 1
+                continue
+            T, seat = int(to["tick"]), int(to["seat"])
+            if int(md.get("player", -1)) != seat or not md.get("teacher"):
+                st["not_teacher_seat"] += 1
+                continue
+            tick = int(md.get("tick", -1))
+            if not (T <= tick < T + a.window):
+                st["outside_window"] += 1
+                continue
+            sr = _strip_wait(row) or _wait_row(row, a.wait_ticks)
+            if sr is None:
+                st["no_calls"] += 1
+                continue
+            if _unlisted_ids(sr):
+                st["unlisted_id"] += 1
+                continue
+            key = hashlib.sha1(json.dumps(sr["prompt"][1:], sort_keys=True).encode()).hexdigest()
+            if key in seen:
+                st["duplicate"] += 1
+                continue
+            seen.add(key)
+            if not any(c.get("function", {}).get("name") != "wait" for m in sr["prompt"] for c in m.get("tool_calls") or []):
+                st["wait_only_kept"] += 1
+            sr["metadata"] = dict(md, source="dagger_takeover", teacher_name=to["teacher"], source_match=to["source"],
+                                  takeover_tick=T, dt=tick - T, window=a.window)
+            fo.write(json.dumps(sr, ensure_ascii=False, separators=(",", ":")) + "\n")
+            st["kept"] += 1
+            st["first_turn_kept"] += tick == T
+            games.add(to["source"])
+            teachers[to["teacher"]] += 1
+        rows.close()
+    tmp.unlink(missing_ok=True)
+    Path(str(tmp) + ".halo.yaml").unlink(missing_ok=True)
+    out = dict(st)
+    out["identity_failures"] = dict(why)
+    out["student_games"] = len(games)
+    out["rows_by_teacher"] = dict(teachers)
+    return out
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("student", help="dir with the student's traces (<match>.jsonl)")
+    ap.add_argument("branches", help="dir with takeover_v2.gd's branch traces")
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--window", type=int, default=1200, help="keep teacher turns with T <= tick < T + window")
+    ap.add_argument("--wait-ticks", type=int, default=20)
+    a = ap.parse_args(argv)
+    print(json.dumps(build(a)))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
