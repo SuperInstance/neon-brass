@@ -7,7 +7,7 @@ unchanged (seats, servers, one game per server at a time), so a shard plays exac
 
     # code: git archive of HEAD (must be clean) ; GGUF: a file on volume nb-runs under /gguf
     uvx modal run --profile rhdeck harness/cloud/modal_games.py --batch harness/batches/X.json \
-        --gguf neon-brass-e2b-sft-v2d_q4_0.gguf [--latency mac|real] [--run-id ID] [--gpu L4]
+        --gguf neon-brass-e2b-sft-v2d_q4_0.gguf [--latency mac|real] [--run-id ID] [--seeds a,b]
     # traces land on the volume under /games/<run_id>/<seed>/<batch_id>/; fetch and merge them:
     python3 harness/cloud/collect_games.py <run_id> --batch harness/batches/X.json --out traces/<name>
 
@@ -79,10 +79,13 @@ def shard_batch(batch: dict, seed: int, gguf: str, latency: str) -> dict:
     return b
 
 
-@app.function(gpu="L4", cpu=8, memory=32768, timeout=SHARD_TIMEOUT_S, volumes={"/mnt/nb": vol})
+# single_use_containers: one shard per container. A reused container (Modal sends queued inputs to warm ones, e.g. under
+# the workspace GPU cap) still has the last shard's /tmp/src, proxy sockets and processes; that failed 3 of 5 shards.
+@app.function(gpu="L4", cpu=8, memory=32768, timeout=SHARD_TIMEOUT_S, volumes={"/mnt/nb": vol}, single_use_containers=True)
 def play_shard(batch: dict, seed: int, gguf: str, latency: str, run_id: str) -> dict:
     import shutil
     t0 = time.time()
+    shutil.rmtree("/tmp/src", ignore_errors=True)
     shutil.copytree("/work/src", "/tmp/src")      # writable copy: `godot --import` writes game/.godot
     sys.path.insert(0, "/tmp/src/harness/cloud")
     b = shard_batch(batch, seed, gguf, latency)
@@ -108,6 +111,7 @@ def play_shard(batch: dict, seed: int, gguf: str, latency: str, run_id: str) -> 
                               "--out", str(out)], cwd="/tmp/src", stdout=log, stderr=subprocess.STDOUT)
     for srv in proxies:
         srv.shutdown()
+        srv.server_close()
     late = total = 0
     for p in out.glob("proxy_*.jsonl"):
         for line in open(p):
@@ -141,7 +145,7 @@ def fetch_gguf(repo: str, filename: str) -> None:
 
 
 @app.local_entrypoint()
-def main(batch: str, gguf: str, latency: str = "mac", run_id: str = "") -> None:
+def main(batch: str, gguf: str, latency: str = "mac", run_id: str = "", seeds: str = "") -> None:
     if not CODE or not CODE_SHA:
         raise SystemExit("set NB_CODE (extracted git archive of HEAD) and NB_GIT_SHA; see the docstring")
     if latency not in ("mac", "real"):
@@ -149,7 +153,11 @@ def main(batch: str, gguf: str, latency: str = "mac", run_id: str = "") -> None:
     bt = json.loads(Path(batch).read_text())
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     import run_batch
-    seeds = sorted({int(s) for s in run_batch.split_seeds(bt, run_batch.expand_seeds(bt.get("seeds", [1])))})
+    all_seeds = sorted({int(s) for s in run_batch.split_seeds(bt, run_batch.expand_seeds(bt.get("seeds", [1])))})
+    pick = {int(x) for x in seeds.split(",") if x.strip()}   # --seeds a,b: rerun only these shards of the run
+    if pick - set(all_seeds):
+        raise SystemExit(f"--seeds {sorted(pick - set(all_seeds))} not in the batch")
+    seeds = [s for s in all_seeds if not pick or s in pick]
     rid = run_id or f"{bt['batch_id']}-{latency}-{time.strftime('%m%d-%H%M')}"
     print(f"run {rid}: {len(seeds)} seed shards of batch {bt['batch_id']} ({gguf}, latency {latency}, code {CODE_SHA[:10]})")
     results = list(play_shard.starmap([(bt, s, gguf, latency, rid) for s in seeds], return_exceptions=True))
