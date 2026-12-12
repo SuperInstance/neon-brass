@@ -16,7 +16,8 @@ item pools) plus a replay sample of split v2e, so the continued SFT from v2e c54
   missing keys. metadata.mix is "hardbot" or "v2e_replay/<the v2e mix>".
 - Checks (any failure exits non-zero, nothing written): no eval seed (harness/eval_split.json) and no dev seed
   (950000-959999) in any row; hard train and val seeds disjoint; one system prompt and one tool list (canonical JSON)
-  across every row; every row ends with an assistant turn that calls a tool.
+  across every row; every row ends with an assistant turn that calls a tool. Val rows whose user prompt equals a train
+  row's (exact or digit runs -> '#') are dropped: different seeds can reach the same state.
 Writes train.jsonl, val.jsonl (both shuffled), stats.json and SHA256SUMS. Stdlib only (plus harness/).
 """
 from __future__ import annotations
@@ -25,6 +26,7 @@ import argparse
 import hashlib
 import json
 import random
+import re
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -48,6 +50,11 @@ def read(path: Path):
 
 def canon(x) -> str:
     return hashlib.sha256(json.dumps(x, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def pkeys(row: dict) -> tuple[str, str]:
+    u = row["prompt"][1]["content"]
+    return (hashlib.sha256(u.encode()).hexdigest(), "near:" + hashlib.sha256(re.sub(r"\d+", "#", u).encode()).hexdigest())
 
 
 def cap_waits(rows: list[dict], share: float, rng: random.Random, st: Counter, tag: str) -> list[dict]:
@@ -127,6 +134,13 @@ def main(argv=None) -> int:
         raise SystemExit(f"expected one system prompt and one tool list, got {dict(systems)} {dict(tools)}")
     if {int(r["metadata"]["seed"]) for r in h_train} & {int(r["metadata"]["seed"]) for r in h_val}:
         raise SystemExit("hard train and val seeds overlap")
+
+    # games on different seeds can reach the same state (same map, scripted players), so holding out by seed does not
+    # make val disjoint: drop every val row whose user prompt equals a train row's, exact or with digit runs -> '#'
+    tkeys = {k for r in train for k in pkeys(r)}
+    n_val = len(val)
+    val = [r for r in val if not (set(pkeys(r)) & tkeys)]
+    st["val_dropped_prompt_in_train"] = n_val - len(val)
 
     sch = schema(train + val)
     train = [normalise(r, sch) for r in train]
