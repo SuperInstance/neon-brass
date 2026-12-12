@@ -5,16 +5,20 @@ learned, so the continued SFT keeps what v2d knows while it learns the student's
     python3 harness/dagger/mix_v2e.py --dagger exports/dagger_v2e_rows.jsonl \
         --league traces/league_v2d_run/sft_v2d_cmed --out-dir exports/sft_v2e \
         [--league-ratio 0.5] [--max-train 0] [--val-seeds 2] [--max-dagger-val 0] [--league-val 300] [--seed 0] \
-        [--early-tick 9000] [--early-weight 2] [--build-weight 2]
+        [--phase-weights 3000:3,9000:2] [--build-weight 2] [--keep-replay-waits]
 
 - Validation is held out by seed: every takeover row of --val-seeds student seeds (all games on those seeds, all
   teachers) goes to val, never to train. Games on one seed share the map and opening, and branches of one game share
   states, so a hold-out by game or row would leak. --max-dagger-val keeps a random subset of those val rows (eval
   passes cost GPU time); the rest are simply unused, never moved to train.
 - League replay: --league-ratio x the DAgger train rows from the league train split (sft_v2d_cmed train.jsonl, already
-  split by game), drawn by weighted reservoir sampling: weight --early-weight for turns before --early-tick (the
-  student's games end around tick 8,000-9,000, it never sees a late game) times --build-weight for turns that build;
-  --league-val rows from the league val split, drawn the same way. Rows are copied unchanged but for the metadata.
+  split by game), drawn by weighted reservoir sampling. A row's weight is its phase weight (--phase-weights: tick
+  bounds and weights, default x3 before tick 3,000 and x2 before 9,000; the student spends 38% of its turns before
+  3,000 against 16.5% of league rows, and its games end around 8,000-9,000) times --build-weight for turns that build.
+  Wait-only rows the prompt does not justify are never drawn (takeover_rows.wait_justified: brass under 100,
+  population at max, or all production training; Fable's data review found 31% of league waits had brass and room,
+  e.g. "Gather the army at the staging point" + wait); --keep-replay-waits turns that off. --league-val rows come from
+  the league val split, drawn the same way. Rows are copied unchanged but for the metadata.
 - --max-train caps the train rows (DAgger and league cut in the same proportion). The DAgger rows cut are the ones
   furthest from their takeover tick (largest dt): the rows at the takeover are the student's own states, later ones
   drift toward the teacher's.
@@ -41,6 +45,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 from common import is_eval_seed  # noqa: E402
+sys.path.insert(0, str(HERE / "dagger"))
+from takeover_rows import only_waits, wait_justified  # noqa: E402
 
 DEV_SEEDS = (950000, 959999)   # dev games (checkpoint picks, temperature checks): never trained on
 
@@ -54,12 +60,18 @@ def calls(row: dict) -> list[str]:
             for c in m.get("tool_calls") or []]
 
 
+def phase_weights(spec: str) -> list[tuple[int, float]]:
+    out = sorted((int(b), float(w)) for b, w in (x.split(":") for x in spec.split(",") if x.strip()))
+    return out
+
+
 def weight(row: dict, a) -> float:
-    w = a.early_weight if int(row["metadata"].get("tick", 0)) < a.early_tick else 1.0
+    t = int(row["metadata"].get("tick", 0))
+    w = next((pw for bound, pw in a.phases if t < bound), 1.0)
     return w * (a.build_weight if "build" in calls(row) else 1.0)
 
 
-def weighted_sample(path: Path, k: int, rng: random.Random, a) -> list[dict]:
+def weighted_sample(path: Path, k: int, rng: random.Random, a, st: Counter) -> list[dict]:
     """k rows of a big JSONL file without replacement, P ~ weight (Efraimidis-Spirakis A-Res), one pass."""
     heap: list[tuple[float, int, dict]] = []
     if k <= 0:
@@ -68,6 +80,12 @@ def weighted_sample(path: Path, k: int, rng: random.Random, a) -> list[dict]:
         if not line.strip():
             continue
         r = json.loads(line)
+        st[f"{path.name}_rows"] += 1
+        if only_waits(r) and not a.keep_replay_waits:
+            why = wait_justified(r)
+            if not why:
+                st[f"{path.name}_wait_unjustified_skipped" if why == "" else f"{path.name}_wait_unparsed_skipped"] += 1
+                continue
         key = rng.random() ** (1.0 / weight(r, a))
         if len(heap) < k:
             heapq.heappush(heap, (key, i, r))
@@ -136,12 +154,14 @@ def main(argv=None) -> int:
     ap.add_argument("--val-seeds", type=int, default=2)
     ap.add_argument("--max-dagger-val", type=int, default=0, help="random subset of the held-out DAgger rows (0: all)")
     ap.add_argument("--league-val", type=int, default=300)
-    ap.add_argument("--early-tick", type=int, default=9000)
-    ap.add_argument("--early-weight", type=float, default=2.0)
+    ap.add_argument("--phase-weights", default="3000:3,9000:2", help="tick bound:weight pairs for the league replay")
     ap.add_argument("--build-weight", type=float, default=2.0)
+    ap.add_argument("--keep-replay-waits", action="store_true", help="draw replay wait-only rows the prompt does not justify")
     ap.add_argument("--seed", type=int, default=0)
     a = ap.parse_args(argv)
+    a.phases = phase_weights(a.phase_weights)
     rng = random.Random(a.seed)
+    replay_st: Counter = Counter()
 
     by_seed: dict[int, list[dict]] = defaultdict(list)
     for line in open(a.dagger):
@@ -172,8 +192,8 @@ def main(argv=None) -> int:
         d_train = d_train[:keep]
         n_league = a.max_train - len(d_train)
     lg = Path(a.league)
-    l_train = weighted_sample(lg / "train.jsonl", n_league, rng, a)
-    l_val = weighted_sample(lg / "val.jsonl", a.league_val, rng, a)
+    l_train = weighted_sample(lg / "train.jsonl", n_league, rng, a, replay_st)
+    l_val = weighted_sample(lg / "val.jsonl", a.league_val, rng, a, replay_st)
 
     for r in d_train + d_val:
         r["metadata"]["mix"] = "dagger"
@@ -239,7 +259,8 @@ def main(argv=None) -> int:
         c = Counter()
         for r in rows:
             md = r["metadata"]
-            ph = "early" if int(md.get("tick", 0)) < a.early_tick else "late"
+            t = int(md.get("tick", 0))
+            ph = "t<3000" if t < 3000 else ("t<9000" if t < 9000 else "late")
             c[f"{md['mix']}/{ph}/{'build' if 'build' in calls(r) else 'no_build'}"] += 1
             c[f"{md['mix']}/wait_only"] += all(n == "wait" for n in calls(r))
         return dict(sorted(c.items()))
@@ -250,7 +271,8 @@ def main(argv=None) -> int:
              "league_val": len(l_val), "dagger_val_held_out": d_val_held, "dagger_cut_from_dt": cut_dt, "dagger_rows_by_teacher": dict(teachers),
              "train_by_mix_faction": facts(train), "val_by_mix_faction": facts(val),
              "train_phase_build": mix_facts(train), "metadata_keys": list(sch), "system_prompt": next(iter(sys_h)),
-             "tools": next(iter(tools_h)), "args": vars(a)}
+             "tools": next(iter(tools_h)), "replay_source": dict(replay_st),
+             "args": {k: v for k, v in vars(a).items() if k != "phases"}}
     (out / "stats.json").write_text(json.dumps(stats, indent=1) + "\n")
     print(json.dumps({k: stats[k] for k in ("train", "val", "dagger_train", "league_train", "dagger_val", "league_val",
                                             "val_seeds", "dagger_cut_from_dt")}))

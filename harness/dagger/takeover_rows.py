@@ -2,7 +2,7 @@
 """SFT rows from DAgger takeover branches (harness/dagger/takeover_v2.gd), in the league rows' format.
 
     python3 harness/dagger/takeover_rows.py traces/dagger_v2d_student traces/dagger_v2d_takeover \
-        --out exports/dagger_v2d_rows.jsonl [--window 1200] [--wait-ticks 20] [--rich 300] [--keep-idle-wait]
+        --out exports/dagger_v2d_rows.jsonl [--window 1200] [--wait-ticks 20] [--keep-idle-wait]
 
 1. Identity check, per branch: the teacher's first decision (at the takeover tick T) must have the student's exact
    system prompt, user prompt and observation at T. That proves the restore (sim, opponent, scheduler, the student's
@@ -12,11 +12,12 @@
 3. Keep the teacher seat's turns with T <= tick < T + --window, then variant_league's row filters: wait() stripped from
    mixed turns, a wait-only turn kept as one wait(--wait-ticks), no target naming an id the state cut from its lists,
    no exact duplicates (same prompt after the system message and same answer).
-4. Idle waits dropped (unless --keep-idle-wait): a teacher turn that only waits is not kept when the state it answers is
-   pop-capped below the population max or holds --rich brass or more. The student's failure was exactly that (39% of its
-   eval turns were pop-capped, with brass banked, and half its turns only waited); the bots wait there too (two builds
-   per decision, a depot already pending), so these rows would teach the habit DAgger is meant to fix (Fable review,
-   2026-12-12). Brass and population come from the state line "Brass N. Pop P/C (max M)." of the user prompt.
+4. Unjustified waits dropped (unless --keep-idle-wait): a teacher turn that only waits is kept only when the prompt
+   shows why: brass under 100, population at its max, or every finished production building (hq, barracks, factory)
+   already training. Otherwise the bot waits for reasons the prompt does not hold (orders it remembers, a pending
+   depot, two builds per decision), and the row teaches "wait with brass and room", the student's failure (half its
+   eval turns only waited, 39% at the population cap with brass banked). Fable reviews, 2026-12-12. Brass and
+   population come from the state line "Brass N. Pop P/C (max M).", queues from the hq and building lines.
 
 No winner filter: the teacher's turns are labels for states the student reached, whoever wins from there.
 metadata.source is "dagger_takeover", with the teacher variant, the student game, T and the turn's offset from T.
@@ -48,6 +49,42 @@ def econ(row: dict) -> tuple[int, int, int, int] | None:
     users = [m for m in row.get("prompt", []) if m.get("role") == "user"]
     m = STATE_RE.search(str(users[-1].get("content", ""))) if users else None
     return tuple(int(x) for x in m.groups()) if m else None
+
+
+HQ_Q_RE = re.compile(r"^Your hq: id \d+ at [^,]*,[^,]*, hp \d+/\d+, queue (\d+)", re.M)
+PROD_RE = re.compile(r"^(?:barracks|factory) \d+ at \([^)]*\)( \(under construction[^)]*\))? queue (\d+)")
+
+
+def production_busy(row: dict) -> bool | None:
+    """True if the hq and every finished barracks/factory are training; None if the state has no hq line."""
+    users = [m for m in row.get("prompt", []) if m.get("role") == "user"]
+    text = str(users[-1].get("content", "")) if users else ""
+    m = HQ_Q_RE.search(text)
+    if not m:
+        return None
+    busy = int(m.group(1)) > 0
+    bl = re.search(r"^Your buildings: (.*)\.$", text, re.M)
+    for item in (bl.group(1).split("; ") if bl else []):
+        p = PROD_RE.match(item)
+        if p and not p.group(1):
+            busy = busy and int(p.group(2)) > 0
+    return busy
+
+
+def wait_justified(row: dict) -> str | None:
+    """Why the prompt justifies waiting ("poor", "maxed", "busy"), "" if it does not, None if unparsable."""
+    ec = econ(row)
+    busy = production_busy(row)
+    if ec is None or busy is None:
+        return None
+    brass, pop, cap, pmax = ec
+    if brass < 100:
+        return "poor"
+    if pop >= pmax:
+        return "maxed"
+    if busy:
+        return "busy"
+    return ""
 
 
 def only_waits(row: dict) -> bool:
@@ -152,17 +189,14 @@ def build(a) -> dict:
                 st["unlisted_id"] += 1
                 continue
             if only_waits(sr) and not a.keep_idle_wait:
-                ec = econ(sr)
-                if ec is None:
+                why_wait = wait_justified(sr)
+                if why_wait is None:
                     st["wait_only_dropped_unparsed_state"] += 1
                     continue
-                brass, pop, cap, pmax = ec
-                if pop >= cap and cap < pmax:
-                    st["wait_only_dropped_capped"] += 1
+                if why_wait == "":
+                    st["wait_only_dropped_unjustified"] += 1
                     continue
-                if brass >= a.rich:
-                    st["wait_only_dropped_rich"] += 1
-                    continue
+                st[f"wait_only_kept_{why_wait}"] += 1
             key = hashlib.sha1(json.dumps(sr["prompt"][1:], sort_keys=True).encode()).hexdigest()
             if key in seen:
                 st["duplicate"] += 1
@@ -194,8 +228,7 @@ def main(argv=None) -> int:
     ap.add_argument("--out", required=True)
     ap.add_argument("--window", type=int, default=1200, help="keep teacher turns with T <= tick < T + window")
     ap.add_argument("--wait-ticks", type=int, default=20)
-    ap.add_argument("--rich", type=int, default=300, help="drop wait-only turns with this much brass or more")
-    ap.add_argument("--keep-idle-wait", action="store_true", help="keep wait-only turns in capped or rich states")
+    ap.add_argument("--keep-idle-wait", action="store_true", help="keep wait-only turns the prompt does not justify")
     a = ap.parse_args(argv)
     print(json.dumps(build(a)))
     return 0
