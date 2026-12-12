@@ -50,8 +50,8 @@ All game-side steps ran from the frozen commit e1848e0 (`git archive` of game/ a
 
 Paired over the 300 items (mean of 3 seeds per item, bootstrap 95% CI): v2d - base +0.188 [+0.154, +0.223];
 v2e - base +0.172 [+0.141, +0.204]; v2e - v2d -0.016 [-0.044, +0.012] (77 items better, 80 worse, 143 equal).
-Base's most common error is `unknown_node` (176 calls on seed 0); the fine-tuned models have at most 7 errors
-per seed. Per-seed error counts are in the result JSON.
+Base's most common error is `unknown_node` (176 calls on seed 0); the fine-tuned models have 5-14 call errors per
+seed (base 222-265). Per-seed error counts are in the result JSON.
 
 For comparison, the same three on the current judged v1 items (hf://akshayrakheja/neon-brass-decision-eval:eval.jsonl,
 v1 prompts with the advisor, 13 tools): base 0.147, v2d 0.320, v2e c540 0.276 agreement.
