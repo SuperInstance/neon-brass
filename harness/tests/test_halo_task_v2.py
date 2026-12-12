@@ -680,6 +680,95 @@ class DedupeTest(unittest.TestCase):
         self.assertEqual(json.loads(stdout)["fresh"], 3)
 
 
+class DistinctPromptSampleTest(unittest.TestCase):
+    """items.sample draws each prompt once (exact or near, dedupe.py's keys), and generate --exclude also leaves out
+    the excluded items' prompts under other ids (scripted games on seeds sharing a map repeat states across seeds)."""
+
+    @staticmethod
+    def synthetic(letter, tick, gid, brass=50, ph="early", intent=("gather",)):
+        user = f"Tick {tick}. Brass {brass}.\nSTATE {letter}\nYour move:"
+        return {"id": f"{gid}:p0:t{tick}", "phase": ph, "reference_intent": list(intent),
+                "messages": [{"role": "system", "content": "SYS"}, {"role": "user", "content": user}]}
+
+    def pool(self):
+        return [self.synthetic("A", 700, "g1"),
+                self.synthetic("A", 700, "g2"),                                   # g1's state, another id: exact
+                self.synthetic("A", 9100, "g3", brass=75, ph="late", intent=("build:depot",)),   # near, other stratum
+                *[self.synthetic(c, 700 + i, f"g{4 + i}") for i, c in enumerate("BCDEF")]]
+
+    @staticmethod
+    def keys(rows):
+        return [it_mod.prompt_keys(r) for r in rows]
+
+    def test_each_prompt_once(self):
+        pool = self.pool()
+        self.assertEqual(it_mod.prompt_keys(pool[0])[0], ("exact", dedupe.prompt_hash(dedupe.user_text(pool[0]))))
+        self.assertEqual(it_mod.prompt_keys(pool[2])[1], it_mod.prompt_keys(pool[0])[1])
+        self.assertNotEqual(it_mod.prompt_keys(pool[2])[0], it_mod.prompt_keys(pool[0])[0])
+        self.assertIsNone(it_mod.prompt_keys({"id": "x"}))
+        for seed in range(20):
+            st = {}
+            got = it_mod.sample(pool, len(pool), seed, stats=st)
+            letters = sorted(dedupe.user_text(g).split("STATE ")[1][0] for g in got)
+            self.assertEqual(letters, list("ABCDEF"), seed)
+            exact, near = zip(*self.keys(got))
+            self.assertEqual((len(set(exact)), len(set(near))), (6, 6))
+            self.assertEqual(st, {"repeat_prompt": 2, "excluded_prompt": 0})
+            self.assertEqual(got, it_mod.sample(pool, len(pool), seed))   # deterministic
+        # a pool without repeats draws as before: nothing skipped
+        st = {}
+        distinct = [p for p in pool if not p["id"].startswith(("g2:", "g3:"))]
+        self.assertEqual(len(it_mod.sample(distinct, 10, 3, stats=st)), 6)
+        self.assertEqual(st["repeat_prompt"], 0)
+
+    def test_exclude_by_prompt(self):
+        pool, first = self.pool(), self.pool()[0]
+        # by id alone, g1's state still comes back under g2 or g3
+        got = it_mod.sample(pool, len(pool), 0, exclude={first["id"]})
+        self.assertEqual(sum("STATE A" in dedupe.user_text(g) for g in got), 1)
+        for seed in range(10):
+            st = {}
+            got = it_mod.sample(pool, len(pool), seed, exclude={first["id"]},
+                                exclude_prompts=it_mod.prompt_key_set([first]), stats=st)
+            self.assertEqual(sorted(dedupe.user_text(g).split("STATE ")[1][0] for g in got), list("BCDEF"))
+            self.assertEqual(st, {"repeat_prompt": 0, "excluded_prompt": 2})
+
+    def test_generate_exclude_cli(self):
+        # real v2 items: an eval file, and a pool holding its states again under other ids (exact and near)
+        import re as _re
+        renum = lambda t: _re.sub(r"[0-9]+", lambda m: str(int(m.group()) + 3), t)
+        items = v2_items()
+        ev = items[:3]
+        dups = []
+        for i, src in enumerate(ev):
+            d = copy.deepcopy(src)
+            d["id"] = f"other_game_{i}:{src['id']}"
+            if i == 2:
+                d["messages"][1]["content"] = renum(d["messages"][1]["content"])
+            dups.append(d)
+        again = copy.deepcopy(items[5])
+        again["id"] += ":again"
+        pool = items + dups + [again]
+        tmp = Path(tempfile.mkdtemp())
+        it_mod.write_jsonl(tmp / "pool.jsonl", pool)
+        it_mod.write_jsonl(tmp / "eval.jsonl", ev)
+        rc, stdout, _ = quiet(it_mod.main, ["generate", "--pool", str(tmp / "pool.jsonl"), "--exclude",
+                                            str(tmp / "eval.jsonl"), "--n", str(len(pool)), "--seed", "7",
+                                            "--out", str(tmp / "fresh.jsonl")])
+        self.assertEqual(rc, 0)
+        info, fresh = json.loads(stdout), it_mod.read_jsonl(tmp / "fresh.jsonl")
+        ev_keys = it_mod.prompt_key_set(ev)
+        self.assertFalse({f["id"] for f in fresh} & {e["id"] for e in ev})
+        self.assertFalse(it_mod.prompt_key_set(fresh) & ev_keys)
+        exact, near = zip(*self.keys(fresh))
+        self.assertEqual(len(set(exact)), len(fresh))
+        self.assertEqual(len(set(near)), len(fresh))
+        n_left = len({k for k in it_mod.prompt_key_set(items) if k[0] == "near"} - ev_keys)
+        self.assertEqual(len(fresh), min(n_left, len(pool)))
+        self.assertEqual((info["fresh"], info["excluded"], info["skipped_excluded_prompt"], info["skipped_repeat_prompt"]),
+                         (len(fresh), 3, 3, 1))
+
+
 class PlacementsTest(unittest.TestCase):
     def test_pack_and_check(self):
         raw = bytes([0b00000101, 0, 0b10000000])     # tiles 0, 2 and 23 of a 6x4 map
