@@ -632,6 +632,40 @@ class DedupeTest(unittest.TestCase):
             quiet(dedupe.main, ["train", "--pool", str(self.pool), "--train", str(a), "--report", str(rep_p),
                                 "--out-dir", str(a.parent)])
 
+    def test_near_mode(self):
+        # --near also matches a prompt that differs only in its numbers; exact mode does not
+        import re as _re
+        renum = lambda t: _re.sub(r"[0-9]+", lambda m: str(int(m.group()) + 7), t)
+        u5 = self.user(5)
+        self.assertNotEqual(renum(u5), u5)
+        a = write_lines(self.tmp / "train" / "near.jsonl", [
+            sft_row(renum(u5), md={"tick": 3500}),     # item 5 with every number changed: near only
+            sft_row(self.user(0)),                     # item 0 exactly
+            sft_row(self.user(2) + " "),               # a trailing space is not a digit: never matched
+        ])
+        self.assertEqual(dedupe.near_hash(renum(u5)), dedupe.near_hash(u5))
+        for near, drop in ((False, {0}), (True, {0, 5})):
+            out, audit_p = self.tmp / f"clean{near}" / "pool.jsonl", self.tmp / f"clean{near}" / "audit.json"
+            args = ["pool", "--pool", str(self.pool), "--train", str(a), "--out", str(out), "--audit", str(audit_p)]
+            rc, _, _ = quiet(dedupe.main, args + (["--near"] if near else []))
+            self.assertEqual(rc, 0)
+            audit = json.loads(audit_p.read_text())
+            self.assertEqual({d["id"] for d in audit["dropped_items"]}, {self.items[i]["id"] for i in drop})
+            raw = read_raw(self.pool)
+            self.assertEqual(read_raw(out), [ln for i, ln in enumerate(raw) if i not in drop])
+            if near:
+                self.assertEqual({d["id"]: d["match"] for d in audit["dropped_items"]},
+                                 {self.items[0]["id"]: "exact", self.items[5]["id"]: "near"})
+                self.assertEqual(audit["dropped_near_only"], 1)
+                self.assertIn("near", audit["match"])
+            else:
+                self.assertNotIn("match", audit["dropped_items"][0])
+                self.assertNotIn("dropped_near_only", audit)
+        rep_p = self.tmp / "near_hits.json"
+        quiet(dedupe.main, ["train", "--pool", str(self.pool), "--train", str(a), "--report", str(rep_p), "--near"])
+        rep = json.loads(rep_p.read_text())
+        self.assertEqual(sorted((h["line"], h["match"]) for h in rep["rows"]), [(1, "near"), (2, "exact")])
+
     def test_both_directions_agree(self):
         # once the pool is cleaned against the training files, no training row matches it
         a, b = self.train_files()

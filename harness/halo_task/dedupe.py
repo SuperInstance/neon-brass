@@ -6,10 +6,12 @@ An eval item whose prompt is also a training prompt is a train/eval duplicate, e
 seeds. This tool finds them.
 
 Match key: the sha256 of the user message text (UTF-8, nothing normalised). Every row shares the same rules-only
-system prompt, so the system prompt is not part of the key.
+system prompt, so the system prompt is not part of the key. --near also matches two prompts that are equal once every
+run of digits is replaced by "#" (states that differ only in numbers: tick, brass, ids, coordinates, counts); each
+dropped item or hit row then says which key matched ("exact" or "near").
 
-    python dedupe.py pool --pool pool.jsonl --train TRAIN.jsonl[.gz]... --out pool_clean.jsonl --audit dedupe_audit.json
-    python dedupe.py train --pool pool_clean.jsonl --train TRAIN.jsonl[.gz]... --report train_hits.json [--out-dir DIR]
+    python dedupe.py pool --pool pool.jsonl --train TRAIN.jsonl[.gz]... --out pool_clean.jsonl --audit dedupe_audit.json [--near]
+    python dedupe.py train --pool pool_clean.jsonl --train TRAIN.jsonl[.gz]... --report train_hits.json [--out-dir DIR] [--near]
 
 pool:  drops every pool item whose user prompt appears in any training file and copies the other lines byte for byte,
        in order. It prints counts by tick band and writes an audit JSON fit to publish: file names and sha256, counts,
@@ -30,6 +32,7 @@ import argparse
 import gzip
 import hashlib
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -38,6 +41,8 @@ sys.path.insert(0, str(HERE))
 from items import band_labels, tick_band  # noqa: E402
 
 MATCH = ("sha256 of the user message text, UTF-8, nothing normalised; the shared system prompt is not part of the key")
+MATCH_NEAR = (MATCH + "; or near: the same sha256 after every run of digits is replaced by '#'")
+DIGITS = re.compile(r"[0-9]+")
 MESSAGE_KEYS = ("prompt", "messages")
 
 
@@ -89,6 +94,11 @@ def prompt_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def near_hash(text: str) -> str:
+    """The prompt hash with every run of digits replaced by '#' (a state that differs only in numbers)."""
+    return prompt_hash(DIGITS.sub("#", text))
+
+
 def file_sha256(path: Path) -> str:
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -104,9 +114,10 @@ def item_hash(path: Path, n: int, item: dict) -> str:
     return prompt_hash(text)
 
 
-def train_hashes(paths: list[Path]) -> tuple[set[str], list[dict]]:
-    """Every user-prompt hash of the training files, and per-file counts for the audit."""
+def train_hashes(paths: list[Path], near: bool = False) -> tuple[set[str], list[dict], set[str]]:
+    """Every user-prompt hash of the training files, per-file counts for the audit, and (with near) every near hash."""
     seen: set[str] = set()
+    seen_near: set[str] = set()
     stats = []
     for p in paths:
         st = {"file": p.name, "sha256": file_sha256(p), "rows": 0, "rows_with_user": 0}
@@ -117,17 +128,19 @@ def train_hashes(paths: list[Path]) -> tuple[set[str], list[dict]]:
             if text is not None:
                 st["rows_with_user"] += 1
                 mine.add(prompt_hash(text))
+                if near:
+                    seen_near.add(near_hash(text))
         st["distinct_prompts"] = len(mine)
         seen |= mine
         stats.append(st)
-    return seen, stats
+    return seen, stats, seen_near
 
 
-def dedupe_pool(pool_path: Path, train_paths: list[Path], out_path: Path) -> dict:
+def dedupe_pool(pool_path: Path, train_paths: list[Path], out_path: Path, near: bool = False) -> dict:
     """Write pool_path minus the items whose user prompt is a training prompt to out_path; return the audit."""
     if out_path.resolve() == pool_path.resolve() or out_path.resolve() in {p.resolve() for p in train_paths}:
         raise ValueError(f"--out {out_path} would overwrite an input")
-    train, train_stats = train_hashes(train_paths)
+    train, train_stats, train_near = train_hashes(train_paths, near)
     bands = {b: {"pool": 0, "dropped": 0, "kept": 0} for b in band_labels()}
     counts: dict[str, int] = {}
     dropped = []
@@ -137,9 +150,10 @@ def dedupe_pool(pool_path: Path, train_paths: list[Path], out_path: Path) -> dic
             counts[h] = counts.get(h, 0) + 1
             band = bands[tick_band(item["tick"])]
             band["pool"] += 1
-            if h in train:
+            kind = "exact" if h in train else ("near" if near and near_hash(user_text(item)) in train_near else "")
+            if kind:
                 band["dropped"] += 1
-                dropped.append({"id": item.get("id"), "tick": int(item["tick"]), "sha256": h})
+                dropped.append({"id": item.get("id"), "tick": int(item["tick"]), "sha256": h, **({"match": kind} if near else {})})
             else:
                 band["kept"] += 1
                 out.write(raw)
@@ -147,25 +161,29 @@ def dedupe_pool(pool_path: Path, train_paths: list[Path], out_path: Path) -> dic
         v["dropped_share"] = round(v["dropped"] / v["pool"], 4) if v["pool"] else 0.0
     n_pool = sum(counts.values())
     return {
-        "tool": "halo_task/dedupe.py pool", "match": MATCH,
+        "tool": "halo_task/dedupe.py pool", "match": MATCH_NEAR if near else MATCH,
         "pool": {"file": pool_path.name, "sha256": file_sha256(pool_path), "items": n_pool,
                  "distinct_prompts": len(counts), "items_sharing_a_prompt": sum(c for c in counts.values() if c > 1)},
         "train": train_stats, "train_distinct_prompts": len(train),
         "dropped": len(dropped), "kept": n_pool - len(dropped),
+        **({"dropped_near_only": sum(1 for d in dropped if d.get("match") == "near")} if near else {}),
         "out": {"file": out_path.name, "sha256": file_sha256(out_path)},
         "by_tick_band": bands,
         "dropped_items": dropped,
     }
 
 
-def train_hits(pool_paths: list[Path], train_paths: list[Path], out_dir: Path | None = None) -> dict:
+def train_hits(pool_paths: list[Path], train_paths: list[Path], out_dir: Path | None = None, near: bool = False) -> dict:
     """The training rows whose user prompt appears in the item files; with out_dir, the training files without
     them."""
     pool: dict[str, list[str]] = {}
+    pool_near: dict[str, list[str]] = {}
     n_items = 0
     for p in pool_paths:
         for n, _raw, item in lines(p):
             pool.setdefault(item_hash(p, n, item), []).append(str(item.get("id")))
+            if near:
+                pool_near.setdefault(near_hash(user_text(item)), []).append(str(item.get("id")))
             n_items += 1
     if out_dir is not None:
         outs = [out_dir / p.name for p in train_paths]
@@ -185,13 +203,16 @@ def train_hits(pool_paths: list[Path], train_paths: list[Path], out_dir: Path | 
                 st["rows"] += 1
                 text = user_text(row)
                 h = prompt_hash(text) if text is not None else None
-                if h in pool:
+                nh = near_hash(text) if near and text is not None else None
+                ids = pool.get(h) if h in pool else (pool_near.get(nh) if nh in pool_near else None)
+                if ids is not None:
                     md = row.get("metadata") or {}
                     tick = md.get("tick")
                     bands[tick_band(tick) if isinstance(tick, int) else "unknown"] += 1
                     st["hits"] += 1
                     hits.append({"file": p.name, "line": n, "sha256": h, "match_id": md.get("match_id"),
-                                 "seed": md.get("seed"), "tick": tick, "player": md.get("player"), "items": pool[h]})
+                                 "seed": md.get("seed"), "tick": tick, "player": md.get("player"), "items": ids,
+                                 **({"match": "exact" if h in pool else "near"} if near else {})})
                 elif out is not None:
                     out.write(raw)
         finally:
@@ -203,7 +224,7 @@ def train_hits(pool_paths: list[Path], train_paths: list[Path], out_dir: Path | 
     if not bands["unknown"]:
         del bands["unknown"]
     return {
-        "tool": "halo_task/dedupe.py train", "match": MATCH,
+        "tool": "halo_task/dedupe.py train", "match": MATCH_NEAR if near else MATCH,
         "pool": [{"file": p.name, "sha256": file_sha256(p)} for p in pool_paths],
         "pool_items": n_items, "pool_distinct_prompts": len(pool),
         "train": files, "hits": len(hits), "by_tick_band": bands, "rows": hits,
@@ -223,15 +244,17 @@ def main(argv=None) -> int:
     p.add_argument("--train", nargs="+", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--audit", required=True)
+    p.add_argument("--near", action="store_true", help="also match prompts equal after digit runs -> '#'")
     t = sub.add_parser("train", help="list (and with --out-dir drop) training rows whose user prompt is in the pool")
     t.add_argument("--pool", nargs="+", required=True)
     t.add_argument("--train", nargs="+", required=True)
     t.add_argument("--report", required=True)
     t.add_argument("--out-dir", default=None)
+    t.add_argument("--near", action="store_true", help="also match prompts equal after digit runs -> '#'")
     a = ap.parse_args(argv)
     try:
         if a.cmd == "pool":
-            audit = dedupe_pool(Path(a.pool), [Path(x) for x in a.train], Path(a.out))
+            audit = dedupe_pool(Path(a.pool), [Path(x) for x in a.train], Path(a.out), a.near)
             _write_json(Path(a.audit), audit)
             for b, v in audit["by_tick_band"].items():
                 print(f"{b:>10}: pool {v['pool']:6d}  dropped {v['dropped']:6d} ({v['dropped_share']:.1%})  kept {v['kept']:6d}")
@@ -239,7 +262,7 @@ def main(argv=None) -> int:
                               "out": a.out, "audit": a.audit}))
         else:
             rep = train_hits([Path(x) for x in a.pool], [Path(x) for x in a.train],
-                             Path(a.out_dir) if a.out_dir else None)
+                             Path(a.out_dir) if a.out_dir else None, a.near)
             _write_json(Path(a.report), rep)
             for b, c in rep["by_tick_band"].items():
                 print(f"{b:>10}: {c:6d} training rows share a prompt with the pool")
