@@ -4,12 +4,13 @@ learned, so the continued SFT keeps what v2d knows while it learns the student's
 
     python3 harness/dagger/mix_v2e.py --dagger exports/dagger_v2e_rows.jsonl \
         --league traces/league_v2d_run/sft_v2d_cmed --out-dir exports/sft_v2e \
-        [--league-ratio 0.5] [--max-train 0] [--val-seeds 2] [--league-val 300] [--seed 0] \
+        [--league-ratio 0.5] [--max-train 0] [--val-seeds 2] [--max-dagger-val 0] [--league-val 300] [--seed 0] \
         [--early-tick 9000] [--early-weight 2] [--build-weight 2]
 
 - Validation is held out by seed: every takeover row of --val-seeds student seeds (all games on those seeds, all
   teachers) goes to val, never to train. Games on one seed share the map and opening, and branches of one game share
-  states, so a hold-out by game or row would leak.
+  states, so a hold-out by game or row would leak. --max-dagger-val keeps a random subset of those val rows (eval
+  passes cost GPU time); the rest are simply unused, never moved to train.
 - League replay: --league-ratio x the DAgger train rows from the league train split (sft_v2d_cmed train.jsonl, already
   split by game), drawn by weighted reservoir sampling: weight --early-weight for turns before --early-tick (the
   student's games end around tick 8,000-9,000, it never sees a late game) times --build-weight for turns that build;
@@ -133,6 +134,7 @@ def main(argv=None) -> int:
     ap.add_argument("--league-ratio", type=float, default=0.5)
     ap.add_argument("--max-train", type=int, default=0)
     ap.add_argument("--val-seeds", type=int, default=2)
+    ap.add_argument("--max-dagger-val", type=int, default=0, help="random subset of the held-out DAgger rows (0: all)")
     ap.add_argument("--league-val", type=int, default=300)
     ap.add_argument("--early-tick", type=int, default=9000)
     ap.add_argument("--early-weight", type=float, default=2.0)
@@ -155,6 +157,9 @@ def main(argv=None) -> int:
     val_seeds = sorted(seeds[: a.val_seeds])
     d_train = [r for s in sorted(seeds[a.val_seeds:]) for r in by_seed[s]]
     d_val = [r for s in val_seeds for r in by_seed[s]]
+    d_val_held = len(d_val)
+    if a.max_dagger_val and len(d_val) > a.max_dagger_val:
+        d_val = rng.sample(d_val, a.max_dagger_val)
 
     n_league = int(round(len(d_train) * a.league_ratio))
     cut_dt = None
@@ -242,7 +247,7 @@ def main(argv=None) -> int:
     teachers = Counter(r["metadata"].get("teacher_name") for r in train + val if r["metadata"]["mix"] == "dagger")
     stats = {"student_seeds": sorted(by_seed), "val_seeds": val_seeds, "train": len(train), "val": len(val),
              "dagger_train": len(d_train), "league_train": len(l_train), "dagger_val": len(d_val),
-             "league_val": len(l_val), "dagger_cut_from_dt": cut_dt, "dagger_rows_by_teacher": dict(teachers),
+             "league_val": len(l_val), "dagger_val_held_out": d_val_held, "dagger_cut_from_dt": cut_dt, "dagger_rows_by_teacher": dict(teachers),
              "train_by_mix_faction": facts(train), "val_by_mix_faction": facts(val),
              "train_phase_build": mix_facts(train), "metadata_keys": list(sch), "system_prompt": next(iter(sys_h)),
              "tools": next(iter(tools_h)), "args": vars(a)}
