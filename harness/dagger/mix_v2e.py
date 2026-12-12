@@ -16,7 +16,7 @@ learned, so the continued SFT keeps what v2d knows while it learns the student's
   bounds and weights, default x3 before tick 3,000 and x2 before 9,000; the student spends 38% of its turns before
   3,000 against 16.5% of league rows, and its games end around 8,000-9,000) times --build-weight for turns that build.
   Wait-only rows the prompt does not justify are never drawn (takeover_rows.wait_justified: brass under 100,
-  population at max, or all production training; Fable's data review found 31% of league waits had brass and room,
+  population at max, or all production training with brass under 300; Fable's data review found 31% of league waits had brass and room,
   e.g. "Gather the army at the staging point" + wait); --keep-replay-waits turns that off. --league-val rows come from
   the league val split, drawn the same way. Rows are copied unchanged but for the metadata.
 - --max-train caps the train rows (DAgger and league cut in the same proportion). The DAgger rows cut are the ones

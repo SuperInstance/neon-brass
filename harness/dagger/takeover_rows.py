@@ -14,10 +14,18 @@
    no exact duplicates (same prompt after the system message and same answer).
 4. Unjustified waits dropped (unless --keep-idle-wait): a teacher turn that only waits is kept only when the prompt
    shows why: brass under 100, population at its max, or every finished production building (hq, barracks, factory)
-   already training. Otherwise the bot waits for reasons the prompt does not hold (orders it remembers, a pending
-   depot, two builds per decision), and the row teaches "wait with brass and room", the student's failure (half its
-   eval turns only waited, 39% at the population cap with brass banked). Fable reviews, 2026-12-12. Brass and
-   population come from the state line "Brass N. Pop P/C (max M).", queues from the hq and building lines.
+   already training while brass is under 300. Otherwise the bot waits for reasons the prompt does not hold (orders it
+   remembers, a pending depot, two builds per decision), and the row teaches "wait with brass and room", the student's
+   failure (half its eval turns only waited, 39% at the population cap with brass banked). Fable reviews, 2026-12-12:
+   "busy" alone kept 1,229 waits with 300+ brass banked (e.g. brass 1,625 at pop 25/25, max 60). Brass and population
+   come from the state line "Brass N. Pop P/C (max M).", queues from the hq and building lines.
+5. Rallies at the takeover tick: the fresh teacher re-issues every rally on its first turn (2.1 set_rally calls per row
+   at T against 0.06 later), whatever the student had set; the state does not show rally points, so the call is an
+   artifact of the teacher's start, not a decision the prompt supports. set_rally is stripped from turns at T; a turn
+   left with no call becomes a wait-only turn (then rule 4 applies).
+6. Conflicting labels: teachers often see the identical prompt (the student's state at T). Where one teacher spends
+   (build, train or research) and another does not, the passive label is dropped: the student's failure is banking,
+   and the two labels on one prompt would teach their average.
 
 No winner filter: the teacher's turns are labels for states the student reached, whoever wins from there.
 metadata.source is "dagger_takeover", with the teacher variant, the student game, T and the turn's offset from T.
@@ -71,6 +79,9 @@ def production_busy(row: dict) -> bool | None:
     return busy
 
 
+BUSY_BRASS_MAX = 300   # "all production training" justifies a wait only below this much banked brass
+
+
 def wait_justified(row: dict) -> str | None:
     """Why the prompt justifies waiting ("poor", "maxed", "busy"), "" if it does not, None if unparsable."""
     ec = econ(row)
@@ -82,9 +93,31 @@ def wait_justified(row: dict) -> str | None:
         return "poor"
     if pop >= pmax:
         return "maxed"
-    if busy:
+    if busy and brass < BUSY_BRASS_MAX:
         return "busy"
     return ""
+
+
+SPEND_TOOLS = {"build", "train", "research"}
+
+
+def answer_calls(row: dict) -> list[str]:
+    return [(c.get("function") or {}).get("name") for m in row["prompt"] if m.get("role") == "assistant"
+            for c in m.get("tool_calls") or []]
+
+
+def strip_rallies(row: dict, wait_ticks: int) -> tuple[dict, int]:
+    """The row without set_rally calls (rule 5), and how many were removed; no call left -> one wait(wait_ticks)."""
+    msgs, n = [], 0
+    for m in row["prompt"]:
+        if m.get("role") == "assistant" and m.get("tool_calls"):
+            calls = [c for c in m["tool_calls"] if (c.get("function") or {}).get("name") != "set_rally"]
+            n += len(m["tool_calls"]) - len(calls)
+            if not calls:
+                calls = [{"type": "function", "function": {"name": "wait", "arguments": {"ticks": int(wait_ticks)}}}]
+            m = dict(m, tool_calls=calls)
+        msgs.append(m)
+    return dict(row, prompt=msgs), n
 
 
 def only_waits(row: dict) -> bool:
@@ -164,6 +197,7 @@ def build(a) -> dict:
                               "--thinking-style", "none", "--ruleset", "v2", "--out", str(tmp)])
     seen: set[str] = set()
     games, teachers = set(), defaultdict(int)
+    kept: list[tuple] = []
     with open(a.out, "w") as fo:
         rows = open(tmp) if good else io.StringIO("")
         for line in rows:
@@ -181,6 +215,10 @@ def build(a) -> dict:
             if not (T <= tick < T + a.window):
                 st["outside_window"] += 1
                 continue
+            if tick == T:
+                row, n = strip_rallies(row, a.wait_ticks)
+                st["takeover_rally_calls_stripped"] += n
+                st["takeover_rally_only_to_wait"] += bool(n) and only_waits(row)
             sr = _strip_wait(row) or _wait_row(row, a.wait_ticks)
             if sr is None:
                 st["no_calls"] += 1
@@ -188,6 +226,7 @@ def build(a) -> dict:
             if _unlisted_ids(sr):
                 st["unlisted_id"] += 1
                 continue
+            why_wait = ""
             if only_waits(sr) and not a.keep_idle_wait:
                 why_wait = wait_justified(sr)
                 if why_wait is None:
@@ -196,22 +235,32 @@ def build(a) -> dict:
                 if why_wait == "":
                     st["wait_only_dropped_unjustified"] += 1
                     continue
-                st[f"wait_only_kept_{why_wait}"] += 1
             key = hashlib.sha1(json.dumps(sr["prompt"][1:], sort_keys=True).encode()).hexdigest()
             if key in seen:
                 st["duplicate"] += 1
                 continue
             seen.add(key)
-            if only_waits(sr):
-                st["wait_only_kept"] += 1
             sr["metadata"] = dict(md, source="dagger_takeover", teacher_name=to["teacher"], source_match=to["source"],
                                   takeover_tick=T, dt=tick - T, window=a.window)
-            fo.write(json.dumps(sr, ensure_ascii=False, separators=(",", ":")) + "\n")
-            st["kept"] += 1
-            st["first_turn_kept"] += tick == T
-            games.add(to["source"])
-            teachers[to["teacher"]] += 1
+            user = hashlib.sha1(json.dumps([m for m in sr["prompt"] if m.get("role") != "assistant"],
+                                           sort_keys=True).encode()).hexdigest()
+            spends = bool(SPEND_TOOLS & set(answer_calls(sr)))
+            kept.append((user, spends, why_wait if only_waits(sr) else None, tick == T, to["source"], to["teacher"],
+                         json.dumps(sr, ensure_ascii=False, separators=(",", ":"))))
         rows.close()
+        spenders = {k[0] for k in kept if k[1]}
+        for user, spends, waits, at_t, source, teacher, line in kept:
+            if user in spenders and not spends:
+                st["conflict_passive_dropped"] += 1
+                continue
+            if waits is not None:
+                st["wait_only_kept"] += 1
+                st[f"wait_only_kept_{waits or 'unchecked'}"] += 1
+            fo.write(line + "\n")
+            st["kept"] += 1
+            st["first_turn_kept"] += at_t
+            games.add(source)
+            teachers[teacher] += 1
     tmp.unlink(missing_ok=True)
     Path(str(tmp) + ".halo.yaml").unlink(missing_ok=True)
     out = dict(st)
