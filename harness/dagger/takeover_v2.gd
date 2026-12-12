@@ -56,7 +56,10 @@ class Playback:
 		for c in cmds:
 			if String(c.get("tool", "")) == "note":
 				note_texts.append(String(c.get("text", "")))
-		var note_text: String = note_texts.back() if not note_texts.is_empty() else PromptLib.summarize(thinking, cmds)
+		# As llm_controller.gd writes a v2 (rules-only) seat's note: wait() left out (since 2026-12-12; student games
+		# recorded before that wrote "did: wait" and fail the takeover identity check here).
+		var noted: Array = cmds.filter(func(c): return String(c.get("tool", "")) != "wait")
+		var note_text: String = note_texts.back() if not note_texts.is_empty() else PromptLib.summarize(thinking, noted)
 		notes.push(int(obs.get("tick", ctx.get("tick", 0))), note_text)
 		return {"commands": cmds, "latency_ms": int(r.get("latency_ms", 0)), "thinking": thinking,
 			"tokens": r.get("tokens", {}) if r.get("tokens") is Dictionary else {}}

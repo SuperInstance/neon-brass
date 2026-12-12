@@ -266,7 +266,14 @@ func decide(obs: Dictionary, ctx: Dictionary) -> Dictionary:
 			commands.append({"tool": "wait", "ticks": clampi(dw, 1, 200)})
 	if ex.thinking == "" and not batch.notes.is_empty():
 		ex.thinking = "(note) " + String(batch.notes.back())
-	var note_text: String = batch.notes.back() if not batch.notes.is_empty() else _Prompt.summarize(ex.thinking, commands)
+	# Rules-only seats (every v2 seat) leave wait() out of their note, as the scripted teachers' rules recordings do
+	# (scripted_bot.gd, scripted_bot_v2.gd): a waiting turn reads "did: nothing | PLAN ...", the form every SFT row's
+	# "Your recent notes" line has. Before 2026-12-12 the seat wrote "did: wait", a string no training row contains
+	# (Fable data review, #50).
+	var noted: Array = commands
+	if rules_only or _ruleset == "v2":
+		noted = commands.filter(func(c): return String(c.get("tool", "")) != "wait")
+	var note_text: String = batch.notes.back() if not batch.notes.is_empty() else _Prompt.summarize(ex.thinking, noted)
 	notes.push(int(obs.get("tick", ctx.get("tick", 0))), note_text)
 	var tokens: Dictionary = res.get("tokens", {})
 	var raw := {
