@@ -6,8 +6,9 @@ models in parallel, every reply and score kept on the nb-runs Volume.
         [--seeds 0,1,2] [--limit N] [--gpu L40S]
 
 - Image: the public Halo image (public.ecr.aws/whitecircle/halo:hopper-1.3.0, the one the judges run), plus this
-  checkout's harness/halo_task as /task. Nothing is installed: eval.py needs stdlib, torch, transformers and
-  huggingface_hub, which the image has.
+  checkout's harness/halo_task as /nb/halo_task, with validate_sft.py, common.py and tool_schema.py beside it (as in
+  competition/neon_brass/). Nothing is installed: eval.py needs stdlib, torch, transformers and huggingface_hub,
+  which the image has.
 - --models: HF ids (a private repo is read with HF_TOKEN from the Modal secret nb-hf) or Volume paths (/mnt/nb/...).
 - --items: a Volume path, or hf://<dataset repo>:<file> as in the judged command.
 - Each model writes /mnt/nb/evals/<tag>/<model stem>.json (eval.py's printed JSON) and .replies.jsonl (--out: every
@@ -27,9 +28,15 @@ HERE = Path(__file__).resolve().parent
 TASK = HERE.parent / "halo_task"
 TIMEOUT_S = 75 * 60
 
+# halo_task/ plus the modules beside it that it imports (items.py reads validate_sft.BANNED_RULES, which imports
+# common and tool_schema), laid out as in the Halo submission copy (competition/neon_brass/).
+SIBLINGS = ("validate_sft.py", "common.py", "tool_schema.py", "eval_split.json")
 image = (modal.Image.from_registry("public.ecr.aws/whitecircle/halo:hopper-1.3.0").entrypoint([])
          .env({"HF_HOME": "/tmp/hf", "PYTHONUNBUFFERED": "1"})
-         .add_local_dir(TASK, "/task", ignore=["__pycache__", "*.pyc"]))
+         .add_local_dir(TASK, "/nb/halo_task", ignore=["__pycache__", "*.pyc"]))
+for _f in SIBLINGS:
+    if (HERE.parent / _f).is_file():
+        image = image.add_local_file(HERE.parent / _f, f"/nb/{_f}")
 app = modal.App("nb-decision-eval")
 vol = modal.Volume.from_name("nb-runs", version=2)
 
@@ -42,7 +49,7 @@ def _run(model: str, items: str, seeds: list[str], tag: str, extra: list[str]) -
     out_dir = Path("/mnt/nb/evals") / tag
     out_dir.mkdir(parents=True, exist_ok=True)
     name = stem(model)
-    cmd = ["python3", "/task/eval.py", "--model", model, "--items", items, "--seeds", *seeds,
+    cmd = ["python3", "/nb/halo_task/eval.py", "--model", model, "--items", items, "--seeds", *seeds,
            "--out", str(out_dir / f"{name}.replies.jsonl"), *extra]
     print("+", " ".join(cmd), flush=True)
     p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
