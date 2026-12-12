@@ -7,12 +7,14 @@ unchanged (seats, servers, one game per server at a time), so a shard plays exac
 
     # code: git archive of HEAD (must be clean) ; GGUF: a file on volume nb-runs under /gguf
     uvx modal run --profile rhdeck harness/cloud/modal_games.py --batch harness/batches/X.json \
-        --gguf neon-brass-e2b-sft-v2d_q4_0.gguf [--latency mac|real] [--run-id ID] [--seeds a,b]
+        --gguf neon-brass-e2b-sft-v2d_q4_0.gguf [--latency mac|real] [--run-id ID] [--seeds a,b] [--gpu L4|L40S|H100]
     # traces land on the volume under /games/<run_id>/<seed>/<batch_id>/; fetch and merge them:
     python3 harness/cloud/collect_games.py <run_id> --batch harness/batches/X.json --out traces/<name>
 
 Cost (rhdeck, Modal list prices): an L4 container ($0.80/h GPU + 8 cores + 32 GiB) runs ~$1.45/h; a seed shard
 (2 pairings x 2 faction orders = 4 games, two at a time) takes ~15 min at Mac latency. The function timeout caps it.
+--gpu picks the shard GPU (default L4): L40S runs the same image through with_options; H100 uses its own image,
+with llama-server built for CUDA arch 90 instead of 89 (same llama.cpp tag and flags otherwise).
 """
 from __future__ import annotations
 
@@ -35,7 +37,9 @@ SHARD_TIMEOUT_S = 50 * 60
 CODE = os.environ.get("NB_CODE", "")          # extracted `git archive HEAD game harness` (see main)
 CODE_SHA = os.environ.get("NB_GIT_SHA", "")
 
-image = (
+def _image(cuda_arch: str) -> modal.Image:
+    """The shard image; llama-server built for one CUDA arch (89: Ada, L4/L40S; 90: Hopper, H100)."""
+    return (
     modal.Image.from_registry("nvidia/cuda:12.8.1-devel-ubuntu24.04", add_python="3.12")
     .apt_install("git", "cmake", "build-essential", "curl", "unzip", "ca-certificates", "libgomp1")
     .run_commands(
@@ -43,7 +47,7 @@ image = (
         # LLAMA_BUILD_NUMBER: a shallow clone counts 1 commit, and the server's prebuilt UI assets are fetched by build
         # number (b1 does not exist); 12359 also makes --version read as the Mac's build
         f"cd /llama && cmake -B build -DLLAMA_BUILD_NUMBER={LLAMA_TAG[1:]} -DGGML_NATIVE=OFF -DGGML_CUDA=ON"
-        " -DCMAKE_CUDA_ARCHITECTURES=89 -DLLAMA_CURL=OFF"
+        f" -DCMAKE_CUDA_ARCHITECTURES={cuda_arch} -DLLAMA_CURL=OFF"
         " -DLLAMA_BUILD_TESTS=OFF -DCMAKE_EXE_LINKER_FLAGS=-Wl,--allow-shlib-undefined"
         " && cmake --build build --target llama-server -j 16 && cp build/bin/llama-server /usr/local/bin/",
         # shared ggml/llama libraries when the build makes them (BUILD_SHARED_LIBS); the binary must exist either way
@@ -56,9 +60,14 @@ image = (
     )
     .pip_install("huggingface_hub")
     .env({"NB_MODELS_LOCAL": "/mnt/nb/gguf", "GODOT": "/usr/local/bin/godot", "NB_GIT_SHA": CODE_SHA})
-)
+    )
+
+
+image = _image("89")          # L4 (the default) and L40S, through play_shard.with_options
+image_h100 = _image("90")     # H100: its own build, so the Ada image (and every run made with it) is unchanged
 if CODE:
     image = image.add_local_dir(CODE, "/work/src")
+    image_h100 = image_h100.add_local_dir(CODE, "/work/src")
 
 app = modal.App("nb-games", image=image)
 vol = modal.Volume.from_name("nb-runs", version=2)
@@ -81,8 +90,21 @@ def shard_batch(batch: dict, seed: int, gguf: str, latency: str) -> dict:
 
 # single_use_containers: one shard per container. A reused container (Modal sends queued inputs to warm ones, e.g. under
 # the workspace GPU cap) still has the last shard's /tmp/src, proxy sockets and processes; that failed 3 of 5 shards.
-@app.function(gpu="L4", cpu=8, memory=32768, timeout=SHARD_TIMEOUT_S, volumes={"/mnt/nb": vol}, single_use_containers=True)
+SHARD_KW = dict(cpu=8, memory=32768, timeout=SHARD_TIMEOUT_S, volumes={"/mnt/nb": vol}, single_use_containers=True)
+GPUS = ("L4", "L40S", "H100")
+
+
+@app.function(gpu="L4", **SHARD_KW)
 def play_shard(batch: dict, seed: int, gguf: str, latency: str, run_id: str) -> dict:
+    return _play_shard(batch, seed, gguf, latency, run_id)
+
+
+@app.function(gpu="H100", image=image_h100, **SHARD_KW)
+def play_shard_h100(batch: dict, seed: int, gguf: str, latency: str, run_id: str) -> dict:
+    return _play_shard(batch, seed, gguf, latency, run_id)
+
+
+def _play_shard(batch: dict, seed: int, gguf: str, latency: str, run_id: str) -> dict:
     import shutil
     t0 = time.time()
     shutil.rmtree("/tmp/src", ignore_errors=True)
@@ -145,11 +167,14 @@ def fetch_gguf(repo: str, filename: str) -> None:
 
 
 @app.local_entrypoint()
-def main(batch: str, gguf: str, latency: str = "mac", run_id: str = "", seeds: str = "") -> None:
+def main(batch: str, gguf: str, latency: str = "mac", run_id: str = "", seeds: str = "", gpu: str = "L4") -> None:
     if not CODE or not CODE_SHA:
         raise SystemExit("set NB_CODE (extracted git archive of HEAD) and NB_GIT_SHA; see the docstring")
     if latency not in ("mac", "real"):
         raise SystemExit("--latency mac|real")
+    if gpu not in GPUS:
+        raise SystemExit(f"--gpu {'|'.join(GPUS)}")
+    fn = {"L4": play_shard, "L40S": play_shard.with_options(gpu="L40S"), "H100": play_shard_h100}[gpu]
     bt = json.loads(Path(batch).read_text())
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     import run_batch
@@ -158,9 +183,10 @@ def main(batch: str, gguf: str, latency: str = "mac", run_id: str = "", seeds: s
     if pick - set(all_seeds):
         raise SystemExit(f"--seeds {sorted(pick - set(all_seeds))} not in the batch")
     seeds = [s for s in all_seeds if not pick or s in pick]
-    rid = run_id or f"{bt['batch_id']}-{latency}-{time.strftime('%m%d-%H%M')}"
-    print(f"run {rid}: {len(seeds)} seed shards of batch {bt['batch_id']} ({gguf}, latency {latency}, code {CODE_SHA[:10]})")
-    results = list(play_shard.starmap([(bt, s, gguf, latency, rid) for s in seeds], return_exceptions=True))
+    rid = run_id or f"{bt['batch_id']}-{latency}-{gpu}-{time.strftime('%m%d-%H%M')}"
+    print(f"run {rid}: {len(seeds)} seed shards of batch {bt['batch_id']} ({gguf}, latency {latency}, gpu {gpu},"
+          f" code {CODE_SHA[:10]})")
+    results = list(fn.starmap([(bt, s, gguf, latency, rid) for s in seeds], return_exceptions=True))
     ok = [r for r in results if isinstance(r, dict) and r.get("rc") == 0]
     for r in results:
         print(json.dumps(r) if isinstance(r, dict) else f"shard error: {r!r}")
