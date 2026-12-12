@@ -43,6 +43,14 @@ import gemma4_calls  # noqa: E402
 DEFAULT_GAME_DIR = next((d for d in (HERE.parent.parent / "game", HERE.parent / "game") if (d / "project.godot").is_file()),
                         HERE.parent.parent / "game")
 SERVER_SCRIPT = "res://runner/branch_server.gd"
+# The playback server (scripted sources as above, plus model games played back: branch_playback.gd); res:// paths are
+# relative to the game dir, so this one needs harness/ beside game/ (the repo layout, or a git archive of it).
+PLAYBACK_SERVER_SCRIPT = "res://../harness/grpo_env/branch_server_pb.gd"
+
+
+def server_script(explicit: str | None = None) -> str:
+    """The branch server script a client starts: explicit, else $NB_BRANCH_SERVER, else runner/branch_server.gd."""
+    return explicit or os.environ.get("NB_BRANCH_SERVER") or SERVER_SCRIPT
 
 # Defaults from the noise study (docs/grpo_env.md).
 DEFAULT_HORIZON = 600
@@ -138,8 +146,10 @@ class BranchClient:
     """One Godot branch-server process. Not thread-safe on its own; BranchPool locks per client."""
 
     def __init__(self, godot: str | None = None, game_dir: str | Path | None = None, timeout_s: float = 120.0,
-                 start_timeout_s: float = 60.0, log_path: str | None = None, env: dict | None = None):
+                 start_timeout_s: float = 60.0, log_path: str | None = None, env: dict | None = None,
+                 script: str | None = None):
         self.godot = godot or find_godot()
+        self.script = server_script(script)
         self.game_dir = str(game_dir or os.environ.get("NB_GAME_DIR") or DEFAULT_GAME_DIR)
         self.timeout_s = timeout_s
         self.start_timeout_s = start_timeout_s
@@ -159,7 +169,7 @@ class BranchClient:
         if self.env:
             env.update(self.env)
         err = open(self.log_path, "a") if self.log_path else subprocess.DEVNULL
-        self.proc = subprocess.Popen([self.godot, "--headless", "--path", self.game_dir, "-s", SERVER_SCRIPT],
+        self.proc = subprocess.Popen([self.godot, "--headless", "--path", self.game_dir, "-s", self.script],
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, text=True,
                                      bufsize=1, env=env)
         self._q = queue.Queue()
@@ -290,7 +300,15 @@ class Scorer:
 
     def __init__(self, pool: BranchPool, pool_dir: str | Path | None = None, horizon: int = DEFAULT_HORIZON,
                  sigma: float = DEFAULT_SIGMA, takeover_ticks: int = DEFAULT_TAKEOVER, k: int = 1, salt: int = 0,
-                 baseline_same_latency: bool = True, weights: dict | None = None):
+                 baseline_same_latency: bool = True, weights: dict | None = None, baseline_latency_ticks: int = -1,
+                 takeover_after_latency: bool = False):
+        """baseline_latency_ticks >= 0: the teacher baseline always applies at that latency (one baseline per state,
+        whatever the reply's latency), so a reply charged its own generation time (the env's latency switch) is compared
+        with a teacher that answers in that fixed time; -1 (default): the baseline uses the reply's latency
+        (baseline_same_latency) or 0. takeover_after_latency: the seat's bot takes over takeover_ticks after the
+        reply's commands apply (decision tick + latency + takeover_ticks) instead of after the decision tick; with a
+        latency-charged reply this stands in for the model's own next decision cycle (wait, then its next latency), so a
+        fast do-nothing reply does not hand the seat to the instant scripted bot sooner than a slower real move."""
         self.pool = pool
         self.pool_dir = pool_dir
         self.horizon = horizon
@@ -299,6 +317,8 @@ class Scorer:
         self.k = k
         self.salt = salt
         self.baseline_same_latency = baseline_same_latency
+        self.baseline_latency_ticks = int(baseline_latency_ticks)
+        self.takeover_after_latency = bool(takeover_after_latency)
         self.weights = {**DEFAULT_WEIGHTS, **(weights or {})}
         unknown = set(self.weights) - set(DEFAULT_WEIGHTS)
         if unknown or any(v < 0 for v in self.weights.values()):
@@ -311,13 +331,16 @@ class Scorer:
     def _req(self, item: dict, latency_ticks: int) -> dict:
         return {"match": resolve_match(item, self.pool_dir), "tick": int(item["tick"]), "player": int(item["player"]),
                 "latency_ticks": int(latency_ticks), "horizon": self.horizon, "k": self.k, "salt": self.salt,
-                "takeover_ticks": self.takeover_ticks,
+                "takeover_ticks": self.takeover_ticks + (int(latency_ticks) if self.takeover_after_latency else 0),
                 "advisor_pick": bool((item.get("prompt_opts") or {}).get("advisor_pick", False)),
                 "max_commands": int((item.get("prompt_opts") or {}).get("max_commands", 12))}
 
     def baseline(self, item: dict, latency_ticks: int = 0) -> dict:
-        lat = int(latency_ticks) if self.baseline_same_latency else 0
-        key = (item["id"], lat, self.horizon, self.takeover_ticks, self.k, self.salt)
+        if self.baseline_latency_ticks >= 0:
+            lat = self.baseline_latency_ticks
+        else:
+            lat = int(latency_ticks) if self.baseline_same_latency else 0
+        key = (item["id"], lat, self.horizon, self.takeover_ticks, self.takeover_after_latency, self.k, self.salt)
         while True:
             with self._base_lock:
                 if key in self._base:

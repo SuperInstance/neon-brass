@@ -76,11 +76,27 @@ class ServiceConfig:
     w_agreement: float = bc.DEFAULT_WEIGHTS["agreement"]
     w_game: float = bc.DEFAULT_WEIGHTS["game"]
     request_timeout_s: float = 180.0
+    # -1: the teacher baseline applies at the reply's latency (as before); >= 0: always at this latency, so a reply
+    # charged its own generation time is compared with a teacher answering in fixed time (one baseline per state).
+    baseline_latency_ticks: int = -1
+    # 1: the bot takes over takeover_ticks after the reply's commands apply (decision + latency + takeover_ticks), the
+    # model's own next decision cycle; 0 (default): takeover_ticks after the decision, as before.
+    takeover_after_latency: int = 0
+    # The Godot server script (None: $NB_BRANCH_SERVER or runner/branch_server.gd); branch_client.PLAYBACK_SERVER_SCRIPT
+    # also restores the model's own games (playback pool sources).
+    server_script: str | None = None
 
     def reward_settings(self) -> dict:
-        return {"horizon": self.horizon, "takeover_ticks": self.takeover_ticks, "sigma": float(self.sigma), "k": self.k,
-                "weights": {"format": float(self.w_format), "agreement": float(self.w_agreement),
-                            "game": float(self.w_game)}}
+        out = {"horizon": self.horizon, "takeover_ticks": self.takeover_ticks, "sigma": float(self.sigma), "k": self.k,
+               "weights": {"format": float(self.w_format), "agreement": float(self.w_agreement),
+                           "game": float(self.w_game)}}
+        if self.baseline_latency_ticks >= 0:   # absent at the default, so a default service's settings are unchanged
+            out["baseline_latency_ticks"] = int(self.baseline_latency_ticks)
+        if self.takeover_after_latency:
+            out["takeover_after_latency"] = True
+        if self.server_script:
+            out["server_script"] = self.server_script
+        return out
 
     def argv(self) -> list[str]:
         out = []
@@ -170,13 +186,18 @@ class Service:
         self.game_dir = game
         (self.work_dir / "sources").mkdir(parents=True, exist_ok=True)
         (self.work_dir / "logs").mkdir(parents=True, exist_ok=True)
+        script = bc.server_script(cfg.server_script)
+        if script.startswith("res://../") and not (game.parent / script[len("res://../"):]).is_file():
+            raise bc.BranchError(f"{script} is not beside the game dir {game} (a read-only game dir is copied into "
+                                 f"work_dir without harness/: give the service a writable checkout)")
         self.pool = bc.BranchPool(cfg.procs, godot=godot, game_dir=game, timeout_s=cfg.request_timeout_s,
-                                  env=env or None)
+                                  env=env or None, script=script)
         for i, c in enumerate(self.pool.clients):
             c.log_path = str(self.work_dir / "logs" / f"godot_{i}.log")
         s = cfg.reward_settings()
         self.scorer = bc.Scorer(self.pool, horizon=s["horizon"], sigma=s["sigma"], takeover_ticks=s["takeover_ticks"],
-                                k=s["k"], weights=s["weights"])
+                                k=s["k"], weights=s["weights"], baseline_latency_ticks=cfg.baseline_latency_ticks,
+                                takeover_after_latency=bool(cfg.takeover_after_latency))
         starters = [threading.Thread(target=c.start) for c in self.pool.clients]
         for t in starters:
             t.start()
@@ -210,7 +231,10 @@ class Service:
                "D_model": m["D"], "D_baseline": b["D"], "parsed": bool(m.get("parsed")),
                "accepted_frac": float(m.get("accepted_frac", 0.0)), "n_calls": int(m.get("n_calls", 0)),
                "bad": int(m.get("bad", 0)), "winner": m.get("winner", -1), "restore": m.get("restore", ""),
-               "ms_restore": m.get("ms_restore", 0), "ms_server": m.get("ms", 0)}
+               "ms_restore": m.get("ms_restore", 0), "ms_server": m.get("ms", 0),
+               "latency_ticks": int(body.get("latency_ticks", 0)),
+               "baseline_latency_ticks": self.cfg.baseline_latency_ticks if self.cfg.baseline_latency_ticks >= 0
+               else int(body.get("latency_ticks", 0))}
         with self._stats_lock:
             self.stats["requests"] += 1
             self.stats["restore_" + str(out["restore"] or "?")] += 1

@@ -72,6 +72,14 @@ ITEM_FIELD = "nb_item"
 _SCORED_KEY = "nb_scored"
 _REWARD_KEY = "nb_reward"
 _GRPO_ENV = Path(__file__).resolve().parent.parent / "grpo_env"
+# The in-game latency of the Mac the evals run on (harness/cloud/latency_proxy.py MODELS["mac_2srv_v2d"]):
+# latency_ms = a + b * processed prompt tokens + c * completion tokens. The game charges a model seat that time as
+# ticks (time_mode fast: ceil(ms / 50)), so its commands apply that many ticks after the decision.
+LATENCY_MODELS = {"mac": (83.6, 2.43, 47.5)}
+# Processed prompt tokens per character of the user turn: llama-server's prompt cache holds the system prompt and the
+# tools, so a turn processes about its user message (0.452 tokens per character over 1,027 decisions of
+# traces/dagger_v2e_student, Gemma 4 tokenizer as llama-server counts it; median 827 tokens).
+PROMPT_TOKENS_PER_CHAR = 0.452
 
 
 def reply_text(content: str, tool_calls: list[dict[str, Any]] | None) -> str:
@@ -112,6 +120,9 @@ class NeonBrassDecisionEnvironment(AsyncEnvironmentBase):
         invalid_call_penalty: float = 0.0,
         max_concurrent_scores: int = 8,
         ruleset: str = "v1",
+        latency_model: str = "none",
+        latency_coef: list[float] | None = None,
+        prompt_tokens_per_char: float = PROMPT_TOKENS_PER_CHAR,
         **kwargs,
     ):
         """``reward_client_kwargs`` go to the client's ``make_client`` (for the branch service: port, procs, work_dir,
@@ -120,10 +131,22 @@ class NeonBrassDecisionEnvironment(AsyncEnvironmentBase):
         prices a reply's sampled tokens as game latency (``latency_ticks = ceil(tokens * ms_per_token / ms_per_tick)``,
         the game's own cost_ticks rule); 0 replays at zero latency. ``invalid_call_penalty`` is charged per call the
         state refuses, under ``reward/invalid_calls``. ``ruleset`` (v1 | v2) picks the tool list when ``tools_path``
-        is not given, and every row must carry it."""
+        is not given, and every row must carry it.
+
+        ``latency_model: mac`` (the token-coupled clock the in-game evals charge) replaces ``ms_per_token``:
+        ``latency_ms = a + b * processed_prompt_tokens + c * completion_tokens`` (``latency_coef`` [a, b, c], default
+        LATENCY_MODELS["mac"]), ``latency_ticks = ceil(latency_ms / ms_per_tick)``, and the reply's commands apply that
+        many ticks after the decision. processed_prompt_tokens: the item's ``latency_prompt_tokens`` when the row has it
+        (a model game's recorded count), else ``prompt_tokens_per_char`` x the user turn's characters. ``none`` (the
+        default) keeps ``ms_per_token``."""
         super().__init__(**kwargs)
         if max_tool_calls_per_turn < 1:
             raise ValueError(f"max_tool_calls_per_turn must be >= 1, got {max_tool_calls_per_turn}")
+        if latency_model not in ("none", *LATENCY_MODELS):
+            raise ValueError(f"latency_model must be 'none' or one of {sorted(LATENCY_MODELS)}, got {latency_model!r}")
+        coef = tuple(float(x) for x in (latency_coef or LATENCY_MODELS.get(latency_model, (0.0, 0.0, 0.0))))
+        if len(coef) != 3 or min(coef) < 0 or prompt_tokens_per_char < 0:
+            raise ValueError(f"latency_coef is [a, b, c] >= 0 and prompt_tokens_per_char >= 0, got {coef}")
         if ruleset not in nb_score.TOOL_FILES:
             raise ValueError(f"ruleset must be one of {sorted(nb_score.TOOL_FILES)}, got {ruleset!r}")
         lo, hi = reward_range or (0.0, 1.0)
@@ -143,6 +166,9 @@ class NeonBrassDecisionEnvironment(AsyncEnvironmentBase):
         self.invalid_call_penalty = invalid_call_penalty
         self.max_concurrent_scores = max_concurrent_scores
         self.ruleset = ruleset
+        self.latency_model = latency_model
+        self.latency_coef = coef
+        self.prompt_tokens_per_char = float(prompt_tokens_per_char)
         self._tools = json.loads(Path(tools_path).read_text()) if tools_path else nb_score.load_tools(ruleset)
         self._tools_by_name = nb_score.tools_by_name(self._tools)
         self._client = None
@@ -222,7 +248,26 @@ class NeonBrassDecisionEnvironment(AsyncEnvironmentBase):
             trajectory.add_message(Message.tool("ok" if ok else f"error: {why}", call.get("id") or "", name))
         trajectory.info.update({"nb_invalid_calls": invalid, "step_tool_calls": len(calls)})
         tokens = len(ctx.get("token_ids") or [])
-        return item, {"content": action, "tool_calls": calls}, math.ceil(tokens * self.ms_per_token / self.ms_per_tick)
+        latency_ms = self.latency_ms(item, trajectory, tokens)
+        trajectory.info["nb_latency_ms"] = latency_ms
+        return item, {"content": action, "tool_calls": calls}, math.ceil(latency_ms / self.ms_per_tick)
+
+    def latency_ms(self, item: dict[str, Any], trajectory: Trajectory, completion_tokens: int) -> float:
+        """The reply's game-time cost in ms (see __init__: latency_model)."""
+        if self.latency_model == "none":
+            return completion_tokens * self.ms_per_token
+        a, b, c = self.latency_coef
+        prompt = item.get("latency_prompt_tokens")
+        if prompt is None:
+            text = ""
+            for m in trajectory.messages:
+                role, content = (m.get("role"), m.get("content")) if isinstance(m, dict) else (
+                    getattr(m, "role", None), getattr(m, "content", None))
+                if role == "user":
+                    text = content if isinstance(content, str) else ""
+                    break
+            prompt = math.ceil(self.prompt_tokens_per_char * len(text))
+        return a + b * float(prompt) + c * float(completion_tokens)
 
     def _score_reply(
         self, item: dict[str, Any], reply: dict[str, Any], latency_ticks: int
@@ -281,6 +326,7 @@ class NeonBrassDecisionEnvironment(AsyncEnvironmentBase):
         if trajectory.info.get(COMPLETED_KEY):
             metrics["outcome/invalid_calls"] = float(trajectory.info.get("nb_invalid_calls", 0))
             metrics["outcome/latency_ticks"] = float(trajectory.info.get("nb_latency_ticks", 0))
+            metrics["outcome/latency_ms"] = float(trajectory.info.get("nb_latency_ms", 0.0))
         return metrics
 
     # --- Helpers ---

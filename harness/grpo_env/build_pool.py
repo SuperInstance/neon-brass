@@ -32,7 +32,7 @@ and check it against this checkout's game with `--verify N` (N random sources re
 branch server; any checkpoint mismatch fails the build):
 
     python3 harness/grpo_env/build_pool.py TRACE_DIR_OR_FILES... --out-dir DIR [--per-match 40] [--n 0] [--seed 0]
-        [--ruleset v2] [--verify 20 --procs 2] [--placements FILE... | --godot PATH --game-dir DIR]
+        [--ruleset v2] [--min-tick 600] [--verify 20 --procs 2] [--placements FILE... | --godot PATH --game-dir DIR]
 """
 from __future__ import annotations
 
@@ -222,8 +222,9 @@ def attach_placements(rows: list[dict], out_dir: Path, games: dict[str, tuple[Pa
 
 def build(paths: list[Path], out_dir: Path, per_match: int = 40, n: int = 0, seed: int = 0,
           eval_range: tuple[int, int] | None = None, ruleset: str | None = None, placements: dict | None = None,
-          godot: str | None = None, game_dir: str | None = None, procs: int = 2) -> dict:
-    """placements, godot, game_dir, procs: ruleset v2 only (attach_placements)."""
+          godot: str | None = None, game_dir: str | None = None, procs: int = 2, min_tick: int = 0) -> dict:
+    """placements, godot, game_dir, procs: ruleset v2 only (attach_placements). min_tick: decisions before this tick
+    are left out (early states repeat across games and carry little signal)."""
     eval_range = eval_range or eval_seed_range()
     files = sorted({q for p in paths for q in iter_trace_files([p])})
     rng = random.Random(seed)
@@ -265,6 +266,9 @@ def build(paths: list[Path], out_dir: Path, per_match: int = 40, n: int = 0, see
         for d in decs:
             pm = d.get("prompt_meta") or {}
             if not pm.get("teacher"):
+                continue
+            if int(d.get("tick", 0)) < min_tick:
+                skipped["before_min_tick"] += 1
                 continue
             it = items_mod.item_from_decision(start, d)
             if not it:
@@ -345,6 +349,7 @@ def main(argv=None) -> int:
     ap.add_argument("--per-match", type=int, default=40, help="decisions sampled per game, phase-stratified (0 = all)")
     ap.add_argument("--n", type=int, default=0, help="total rows, phase-stratified over all games (0 = no cap)")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--min-tick", type=int, default=0, help="leave out decisions before this tick")
     ap.add_argument("--ruleset", choices=("v1", "v2"), default=None,
                     help="keep only this ruleset's games (default: all, which must share one ruleset)")
     ap.add_argument("--verify", type=int, default=0,
@@ -360,7 +365,7 @@ def main(argv=None) -> int:
     try:
         pls = items_mod.load_placements(a.placements) if a.placements else None
         s = build([Path(p) for p in a.paths], Path(a.out_dir), a.per_match, a.n, a.seed, ruleset=a.ruleset,
-                  placements=pls, godot=a.godot, game_dir=a.game_dir, procs=a.procs)
+                  placements=pls, godot=a.godot, game_dir=a.game_dir, procs=a.procs, min_tick=a.min_tick)
         if a.verify:
             s["verify"] = verify(Path(a.out_dir), a.verify, a.procs, a.seed)
             (Path(a.out_dir) / "pool_summary.json").write_text(json.dumps(s, indent=1) + "\n")
