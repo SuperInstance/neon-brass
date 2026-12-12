@@ -2,7 +2,7 @@
 """SFT rows from DAgger takeover branches (harness/dagger/takeover_v2.gd), in the league rows' format.
 
     python3 harness/dagger/takeover_rows.py traces/dagger_v2d_student traces/dagger_v2d_takeover \
-        --out exports/dagger_v2d_rows.jsonl [--window 1200] [--wait-ticks 20]
+        --out exports/dagger_v2d_rows.jsonl [--window 1200] [--wait-ticks 20] [--rich 300] [--keep-idle-wait]
 
 1. Identity check, per branch: the teacher's first decision (at the takeover tick T) must have the student's exact
    system prompt, user prompt and observation at T. That proves the restore (sim, opponent, scheduler, the student's
@@ -12,6 +12,11 @@
 3. Keep the teacher seat's turns with T <= tick < T + --window, then variant_league's row filters: wait() stripped from
    mixed turns, a wait-only turn kept as one wait(--wait-ticks), no target naming an id the state cut from its lists,
    no exact duplicates (same prompt after the system message and same answer).
+4. Idle waits dropped (unless --keep-idle-wait): a teacher turn that only waits is not kept when the state it answers is
+   pop-capped below the population max or holds --rich brass or more. The student's failure was exactly that (39% of its
+   eval turns were pop-capped, with brass banked, and half its turns only waited); the bots wait there too (two builds
+   per decision, a depot already pending), so these rows would teach the habit DAgger is meant to fix (Fable review,
+   2026-12-12). Brass and population come from the state line "Brass N. Pop P/C (max M)." of the user prompt.
 
 No winner filter: the teacher's turns are labels for states the student reached, whoever wins from there.
 metadata.source is "dagger_takeover", with the teacher variant, the student game, T and the turn's offset from T.
@@ -24,6 +29,7 @@ import contextlib
 import hashlib
 import io
 import json
+import re
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -33,6 +39,20 @@ sys.path.insert(0, str(HERE))
 import halo_export  # noqa: E402
 from common import is_eval_seed  # noqa: E402
 from variant_league import _strip_wait, _unlisted_ids, _wait_row  # noqa: E402
+
+STATE_RE = re.compile(r"^Brass (\d+)\. Pop (\d+)/(\d+) \(max (\d+)\)\.$", re.M)
+
+
+def econ(row: dict) -> tuple[int, int, int, int] | None:
+    """(brass, pop, pop_cap, pop_max) from the v2 state line of the row's user prompt, or None."""
+    users = [m for m in row.get("prompt", []) if m.get("role") == "user"]
+    m = STATE_RE.search(str(users[-1].get("content", ""))) if users else None
+    return tuple(int(x) for x in m.groups()) if m else None
+
+
+def only_waits(row: dict) -> bool:
+    calls = [c for m in row["prompt"] if m.get("role") == "assistant" for c in m.get("tool_calls") or []]
+    return bool(calls) and all(c.get("function", {}).get("name") == "wait" for c in calls)
 
 
 def read_trace(path: Path, seat: int) -> tuple[dict, list[dict]]:
@@ -131,12 +151,24 @@ def build(a) -> dict:
             if _unlisted_ids(sr):
                 st["unlisted_id"] += 1
                 continue
+            if only_waits(sr) and not a.keep_idle_wait:
+                ec = econ(sr)
+                if ec is None:
+                    st["wait_only_dropped_unparsed_state"] += 1
+                    continue
+                brass, pop, cap, pmax = ec
+                if pop >= cap and cap < pmax:
+                    st["wait_only_dropped_capped"] += 1
+                    continue
+                if brass >= a.rich:
+                    st["wait_only_dropped_rich"] += 1
+                    continue
             key = hashlib.sha1(json.dumps(sr["prompt"][1:], sort_keys=True).encode()).hexdigest()
             if key in seen:
                 st["duplicate"] += 1
                 continue
             seen.add(key)
-            if not any(c.get("function", {}).get("name") != "wait" for m in sr["prompt"] for c in m.get("tool_calls") or []):
+            if only_waits(sr):
                 st["wait_only_kept"] += 1
             sr["metadata"] = dict(md, source="dagger_takeover", teacher_name=to["teacher"], source_match=to["source"],
                                   takeover_tick=T, dt=tick - T, window=a.window)
@@ -162,6 +194,8 @@ def main(argv=None) -> int:
     ap.add_argument("--out", required=True)
     ap.add_argument("--window", type=int, default=1200, help="keep teacher turns with T <= tick < T + window")
     ap.add_argument("--wait-ticks", type=int, default=20)
+    ap.add_argument("--rich", type=int, default=300, help="drop wait-only turns with this much brass or more")
+    ap.add_argument("--keep-idle-wait", action="store_true", help="keep wait-only turns in capped or rich states")
     a = ap.parse_args(argv)
     print(json.dumps(build(a)))
     return 0

@@ -241,5 +241,85 @@
     "ruleset": "v2"
    }
   }
+ },
+ {
+  "name": "w005r",
+  "variant": "w005-adaptive-p+recovery",
+  "elo": null,
+  "factions": [],
+  "config": {
+   "type": "scripted",
+   "level": "normal",
+   "variant": "w005-adaptive-p+recovery",
+   "tune": {
+    "adaptive": true,
+    "advantage": 1.45,
+    "all_in": true,
+    "attack_after": 3967,
+    "barracks_at": 9,
+    "comp": {
+     "antiarmor": 0,
+     "drone": 1,
+     "infantry": 1,
+     "siege": 2,
+     "tank": 1
+    },
+    "counter": 0.65,
+    "counter_attack": false,
+    "defend_radius": 13.37,
+    "depot_slack": 12,
+    "doctrine_at": 7630,
+    "expand_at": 2400,
+    "expand_sat": 0.74,
+    "factory_at": 4154,
+    "first_wave": 17,
+    "focus_fire": true,
+    "focus_hq": false,
+    "hackers": {},
+    "harass": 0,
+    "harass_at": 4697,
+    "hijack": false,
+    "hold_home": false,
+    "home_guard": 0,
+    "jam": true,
+    "lab_at": -1,
+    "mast_at": 3359,
+    "mast_squad": 4,
+    "max_barracks": 3,
+    "max_bases": 3,
+    "max_factory": 2,
+    "queue_depth": 3,
+    "regroup": false,
+    "reissue": 142,
+    "rescout": 2368,
+    "retreat_frac": 0.29,
+    "safe_expand": true,
+    "scout_at": 1500,
+    "sensors": 2,
+    "stage_fwd": 6.04,
+    "suits": {},
+    "sweeps": true,
+    "target": "hq",
+    "turret_at": 2758,
+    "turrets": 0,
+    "upgrades": [
+     "weapons"
+    ],
+    "value_compare": false,
+    "wave_growth": 3,
+    "workers": 24,
+    "workers_per_node": 2.01,
+    "every": 60
+   },
+   "record_prompt": {
+    "rules": true,
+    "native_tools": true,
+    "plan": true,
+    "max_commands": 12,
+    "advisor": false,
+    "ruleset": "v2"
+   }
+  },
+  "_doc": "Recovery tune of w005 for DAgger labels (Fable review 2026-12-12): the student banks brass at the population cap, and the league bots spend slowly from there (two builds per decision, queue depth 1, a pending expansion depot counted as supply). Changes from w005: depot_slack 6 -> 12 (supply depots earlier), queue_depth 1 -> 3, max_factory 1 -> 2 (max_barracks already 3). No league Elo: it is checked by brass spent within 600 ticks of a takeover."
  }
 ]
