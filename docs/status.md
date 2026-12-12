@@ -51,4 +51,10 @@ Taken from the lane docs; each names its own proof command.
   `README.md` and `AGENTS.md` now say so.
 - The README's quick start named `qwen3:1.7b` as the model to use; it is the catalog
   default but has to be pulled first. Any installed Ollama tag works.
+- The sim self-test has one wall-clock check (`headless sim >= 2000 ticks/s`,
+  `game/sim/selftest.gd`). It failed once in five runs that day, while a rendered match and
+  Ollama were busy on the same machine (the passing runs under that load measured 2,359 and
+  2,615 ticks/s; an idle machine 3,214). The failing line was not captured, so the cause is
+  inferred. If the sim self-test fails with 1 of 137, re-run it on a quiet machine before
+  looking for a bug.
 - No build breakage: the project imported and ran unmodified on Godot 4.7.2.

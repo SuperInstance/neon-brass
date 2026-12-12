@@ -99,7 +99,7 @@ There is no CI; these are the checks. Timings are from the M3 Max.
 
 | Suite | Command | Result on 2026-12-12 |
 |---|---|---|
-| Sim v1 | `godot --headless --path game -s res://sim/selftest.gd` | 137 checks pass, 9 s |
+| Sim v1 | `godot --headless --path game -s res://sim/selftest.gd` | 137 checks pass, 9 s (one check is a speed threshold and can fail on a busy machine; see [status.md](status.md)) |
 | Sim v2 | `godot --headless --path game -s res://sim/selftest_v2.gd` | 452 checks pass, 22 s |
 | AI | `godot --headless --path game -s res://ai/tests/run_all.gd` | 3073 pass, 30 s |
 | v1 unchanged | `python3 harness/v1_lock.py check` | 36/36 identical, 24 s |
