@@ -40,7 +40,10 @@ image = (
     .apt_install("git", "cmake", "build-essential", "curl", "unzip", "ca-certificates", "libgomp1")
     .run_commands(
         f"git clone -q --depth 1 --branch {LLAMA_TAG} https://github.com/ggml-org/llama.cpp /llama",
-        "cd /llama && cmake -B build -DGGML_NATIVE=OFF -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=89 -DLLAMA_CURL=OFF"
+        # LLAMA_BUILD_NUMBER: a shallow clone counts 1 commit, and the server's prebuilt UI assets are fetched by build
+        # number (b1 does not exist); 12359 also makes --version read as the Mac's build
+        f"cd /llama && cmake -B build -DLLAMA_BUILD_NUMBER={LLAMA_TAG[1:]} -DGGML_NATIVE=OFF -DGGML_CUDA=ON"
+        " -DCMAKE_CUDA_ARCHITECTURES=89 -DLLAMA_CURL=OFF"
         " -DLLAMA_BUILD_TESTS=OFF -DCMAKE_EXE_LINKER_FLAGS=-Wl,--allow-shlib-undefined"
         " && cmake --build build --target llama-server -j 16 && cp build/bin/llama-server /usr/local/bin/",
         # shared ggml/llama libraries when the build makes them (BUILD_SHARED_LIBS); the binary must exist either way
