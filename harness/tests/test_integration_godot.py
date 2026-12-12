@@ -78,8 +78,10 @@ class GodotRunnerTest(unittest.TestCase):
         for d in p1:
             self.assertEqual(d["cost_ticks"], 7)
             self.assertEqual(d["apply_tick"], d["tick"] + 7)
-        for a, b in zip(p1, p1[1:]):  # ready = max(apply, T+1) + wait(10)
-            self.assertEqual(b["tick"], a["apply_tick"] + 10)
+        for a, b in zip(p1, p1[1:]):  # model seat: ready = max(apply + 1, T+1) + wait(10)
+            self.assertEqual(b["tick"], a["apply_tick"] + 1 + 10)
+            # its commands took effect in tick apply_tick's step, so the next observation already shows them
+            self.assertGreater(b["tick"], a["apply_tick"])
             self.assertEqual(b["obs"]["last_decision"]["cost_ticks"], 7)
         for d in p0:  # scripted: cost 0
             self.assertEqual(d["cost_ticks"], 0)

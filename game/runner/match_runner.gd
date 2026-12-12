@@ -12,7 +12,9 @@ extends RefCounted
 # Cost:   scripted -> 0;  fixed -> fixed_latency_ticks;  fast/realtime -> ceil(latency_ms/50)
 #         timeout (max_think_ms) -> cost of max_think_ms, commands []
 # Apply:  fast/fixed: T + cost.  realtime: max(T + cost, tick when the answer arrived).
-# Next:   ready_tick = max(apply_tick, T + 1) + wait_ticks; scripted bots at least T + 10.
+# Next:   ready_tick = max(apply_tick + 1, T + 1) + wait_ticks for model seats (they decide again only once their
+#         commands have applied: commands submitted at tick X take effect in that tick's step(), so a decision at X
+#         itself would see the state before them); scripted bots max(apply_tick, T + 1) + wait_ticks, at least T + 10.
 #
 # Ruleset v2 (docs/spec-v2.md): config "ruleset" goes to the Sim with the rest of the config; the runner
 # validates it, records it and the map the sim resolved (match_start ruleset/map_name, summary ruleset/map),
@@ -350,12 +352,17 @@ func _decide(a: Dictionary, t: int) -> void:
 		else:
 			results.append({"ok": false, "error": "pending"})
 			sim_cmds.append({"idx": i, "cmd": c})
-	var next_ready := maxi(apply_tick, t + 1) + wait_ticks
+	# Model seats wait one tick past apply_tick: the runner submits the commands at the start of tick apply_tick and the
+	# sim applies them in that tick's step(), so a decision at apply_tick would show the state before them next to
+	# "Last turn: N command(s) accepted" (it did on 48% of SFT v2d's eval turns, which then re-issued the same orders;
+	# 2026-12-12, #50). Scripted bots (cost 0, at least T + 10) are unchanged.
+	var settle := 0 if a["scripted"] else 1
+	var next_ready := maxi(apply_tick + settle, t + 1) + wait_ticks
 	if a["scripted"]:
 		next_ready = maxi(next_ready, t + SCRIPTED_MIN_INTERVAL)
 	if a["wake"]:
 		# An order arrived while this call was in flight: it skips the wait so the model sees the order next.
-		next_ready = maxi(apply_tick, t + 1)
+		next_ready = maxi(apply_tick + settle, t + 1)
 		a["wake"] = false
 	a["ready_tick"] = next_ready
 	a["last_apply_tick"] = apply_tick

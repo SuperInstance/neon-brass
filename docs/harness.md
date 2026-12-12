@@ -70,7 +70,7 @@ For each tick X, with `sim.tick == X` before stepping:
 | cost | Scripted: 0. `fixed`: `fixed_latency_ticks`. `fast`/`realtime`: `ceil(latency_ms / 50)`. `latency_ms` comes from the controller's result, or from wall-clock measurement if missing. |
 | timeout | `max_think_ms` (per controller, default 20000). Commands become `[]` and the cost is charged as `max_think_ms`. The controller's optional `cancel()` is called. |
 | apply_tick | `fast`/`fixed`: `T + cost`. `realtime`: `max(T + cost, tick at which the answer arrived)`. |
-| next ready | `max(apply_tick, T + 1) + wait_ticks` (`wait` is clamped to 1..200). Scripted controllers: at least `T + 10`. |
+| next ready | Model seats: `max(apply_tick + 1, T + 1) + wait_ticks`, so they next decide on a state their commands have reached (since 2026-12-12). Scripted controllers: `max(apply_tick, T + 1) + wait_ticks`, at least `T + 10`. `wait` is clamped to 1..200. |
 | per decision | At most 12 commands; extras get the result `{"ok":false,"error":"dropped_over_limit"}`. `wait` and `note` are handled by the runner and never sent to the sim (`{"ok":true,"local":true}`). Up to 3 notes of at most 200 chars each are passed back in `ctx.notes`. |
 
 Headless runs are a plain `while` loop over `tick_once()` with no frame limit. The loop yields to the engine only while an async (LLM) call is in flight, which lets HTTP make progress. `realtime` headless runs are paced by wall clock × `speed`.
