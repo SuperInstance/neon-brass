@@ -13,7 +13,11 @@ item pools) plus a replay sample of split v2e, so the continued SFT from v2e c54
 - Replay: --replay-ratio x the hard train rows, a uniform random sample of the replay dir's train.jsonl;
   --replay-val rows from its val.jsonl. Replay rows are copied unchanged but for the metadata.
 - One metadata schema (mix_v2e.schema/normalise): the union of the keys, each with one type, typed defaults for
-  missing keys. metadata.mix is "hardbot" or "v2e_replay/<the v2e mix>".
+  missing keys. metadata.mix is --primary-tag ("hardbot") or --replay-tag/<the replay row's mix> ("v2e_replay/...").
+- SFT v2g reuses this mixer: --hard is the DAgger takeover rows of the v2f c360 student (takeover_rows.py, deduped),
+  --replay split v2f, --primary-tag dagger_v2g --replay-tag v2f_replay. --max-hard-train caps the primary train rows
+  after the wait cap; the rows cut are the ones furthest from their takeover tick (largest metadata.dt, as mix_v2e),
+  random among equal dt; rows without dt (the hard player's own games) are cut at random.
 - Checks (any failure exits non-zero, nothing written): no eval seed (harness/eval_split.json) and no dev seed
   (950000-959999) in any row; hard train and val seeds disjoint; one system prompt and one tool list (canonical JSON)
   across every row; every row ends with an assistant turn that calls a tool. Val rows whose user prompt equals a train
@@ -89,6 +93,9 @@ def main(argv=None) -> int:
     ap.add_argument("--replay-val", type=int, default=200)
     ap.add_argument("--wait-share", type=float, default=0.15)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--primary-tag", default="hardbot", help="metadata.mix of the --hard rows")
+    ap.add_argument("--replay-tag", default="v2e_replay", help="metadata.mix prefix of the replay rows")
+    ap.add_argument("--max-hard-train", type=int, default=0, help="cap on the primary train rows (0: none)")
     a = ap.parse_args(argv)
     rng = random.Random(a.seed)
     st: Counter = Counter()
@@ -104,6 +111,12 @@ def main(argv=None) -> int:
     st["hard_rows_in"] = len(hard)
     h_train = cap_waits(h_train, a.wait_share, rng, st, "hard_train")
     h_val = cap_waits(h_val, a.wait_share, rng, st, "hard_val")
+    if a.max_hard_train and len(h_train) > a.max_hard_train:
+        rng.shuffle(h_train)                                    # random among equal dt
+        h_train.sort(key=lambda r: int(r["metadata"].get("dt", 0) or 0))
+        st["hard_train_cut"] = len(h_train) - a.max_hard_train
+        st["hard_train_cut_from_dt"] = int(h_train[a.max_hard_train]["metadata"].get("dt", 0) or 0)
+        h_train = h_train[: a.max_hard_train]
     if a.max_hard_val and len(h_val) > a.max_hard_val:
         rng.shuffle(h_val)
         st["hard_val_unused"] = len(h_val) - a.max_hard_val
@@ -113,9 +126,9 @@ def main(argv=None) -> int:
     r_val = sample_file(rp / "val.jsonl", a.replay_val, rng)
 
     for r in h_train + h_val:
-        r["metadata"]["mix"] = "hardbot"
+        r["metadata"]["mix"] = a.primary_tag
     for r in r_train + r_val:
-        r["metadata"]["mix"] = "v2e_replay/" + str(r["metadata"].get("mix", ""))
+        r["metadata"]["mix"] = a.replay_tag + "/" + str(r["metadata"].get("mix", ""))
     train, val = h_train + r_train, h_val + r_val
 
     # checks
