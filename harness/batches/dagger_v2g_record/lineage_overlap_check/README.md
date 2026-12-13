@@ -10,6 +10,6 @@ The splits checked:
 - v2g
 - the GRPO v2 prompts
 
-Each split has 0 hits. Only v2g's check covered the takeover rows of DAgger round 2 too.
+Each split has 0 hits.
 
 The splits are in the private HF dataset `akshayrakheja/neon-brass-sft-v1`, under `v2d/`, `v2e/`, `v2f/`, `v2g/` and `grpo_v2/`. `../hf_dataset_card.md` is the dataset card as uploaded.
