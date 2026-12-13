@@ -48,3 +48,31 @@ The candidate's wins and LLM-seat mean return must both be at least the incumben
 | v2g c610 | 2 | 1.241 |
 
 Turns at the population cap against easy fell from 168/1,019 (v2f c360) to 57/1,182 (v2g c610).
+
+## The judged decision eval on H100 (`judged_eval_h100/`)
+
+This is the judges' command, run after the pick: `eval_v2.jsonl` loaded by its `hf://` path, 300 items, seeds 0, 1 and 2, temperature 0.7, one H100 on Modal, image `halo:hopper-1.3.0` (the release of the submission's `base_commit`).
+
+| Model | Agreement | Per seed (0, 1, 2) | Valid call rate | Parse rate | Wall time |
+|---|---|---|---|---|---|
+| google/gemma-4-E2B-it | 0.0800 | 0.0663, 0.0870, 0.0868 | 0.6816 | 0.7434 | 537 s |
+| **SFT v2g c610** (volume copy) | **0.2906** | 0.2728, 0.2981, 0.3010 | 0.9897 | 1.0 | 458 s |
+| **SFT v2g c610** (`akshayrakheja/neon-brass-gemma4-e2b-sft-v2g-c610-merged`, from the Hub) | **0.2906** | 0.2728, 0.2981, 0.3010 | 0.9897 | 1.0 | 694 s, including the GPU queue and the download |
+
+The Hub copy gives the same scores as the volume copy, seed for seed.
+
+`paired_bootstrap_h100.py` uses the method of `v2f_pick_matrix_record/judged_eval_v2`: per-item agreement averaged over the seeds, then 10,000 resamples of items with rng seed 0. It puts c610 − base at **+0.2106, 95% CI +0.1737 to +0.2482**. c610 is higher on 138 items, lower on 35 and equal on 127. The reply files stay on the volume (`evals/judged_h100/`); their sha256 are in `paired_bootstrap_h100.json`.
+
+## Games on the held-out eval seeds (`eval_matrix/`)
+
+These games were played after the pick, so they did not enter it. Batches `eval_v2_sftv2g` and `eval_v2_easy_sftv2g` use eval seeds 900000-900004, both faction orders and 10 games per opponent. The model is the q4_0 GGUF in llama.cpp on one Modal L4, with real latency charged as game ticks. All 30 games finished with 0 late calls. The v2f c360 and base rows come from `v2f_pick_matrix_record` (same seeds, setup and game code).
+
+| Model | Easy | Normal | Hard |
+|---|---|---|---|
+| base | 0/10, −1.765 | 0/10, −1.956 | 0/10, −2.056 |
+| v2f c360 | 3/10, 3.632 | 0/10, 1.875 | 0/10, 1.158 |
+| **v2g c610** | **2/10, 4.019** | 0/10, 1.915 | 0/10, 1.062 |
+
+Each cell is wins, then the LLM seat's mean return. Rejected commands: c610 25.5% / 23.0% / 30.1%, against v2f c360's 22.1% / 20.1% / 21.2%.
+
+**The two game sets disagree.** On the dev seeds that made the pick, c610 beat v2f c360 on wins, 5 to 2. On the eval seeds it won one game fewer against easy (2 to 3), while its return was higher against easy and normal and lower against hard. Over all 60 games c610 won 7 and v2f c360 won 5. With 10 games per cell, these differences are within run-to-run noise. The honest reading is that DAgger round 2 plays at least as well as v2f c360, not clearly better. The pick stays c610 as the rule says: changing it now would be selecting on the eval seeds.
