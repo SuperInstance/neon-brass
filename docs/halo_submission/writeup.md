@@ -1,6 +1,6 @@
 # Neon Brass: teaching Gemma 4 E2B to play a real-time strategy game through tool calls, with Halo
 
-*White Circle Halo Competition, track ft-gemma. Team lead: @akshay-rakheja.*
+*White Circle Halo Competition, track ft-gemma. Team: @akshay-rakheja (lead) and [@raydeck](https://huggingface.co/raydeck).*
 
 ## TL;DR
 
