@@ -4,15 +4,16 @@ importer="texture"
 type="CompressedTexture2D"
 uid="uid://c8b3tlikon753"
 path.s3tc="res://.godot/imported/Concrete034_1K-JPG_Color.jpg-1aa39bc0b5217d833d2d65ff53ad080f.s3tc.ctex"
+path.etc2="res://.godot/imported/Concrete034_1K-JPG_Color.jpg-1aa39bc0b5217d833d2d65ff53ad080f.etc2.ctex"
 metadata={
-"imported_formats": ["s3tc_bptc"],
+"imported_formats": ["s3tc_bptc", "etc2_astc"],
 "vram_texture": true
 }
 
 [deps]
 
 source_file="res://assets/terrain/ambientcg/Concrete034_1K-JPG_Color.jpg"
-dest_files=["res://.godot/imported/Concrete034_1K-JPG_Color.jpg-1aa39bc0b5217d833d2d65ff53ad080f.s3tc.ctex"]
+dest_files=["res://.godot/imported/Concrete034_1K-JPG_Color.jpg-1aa39bc0b5217d833d2d65ff53ad080f.s3tc.ctex", "res://.godot/imported/Concrete034_1K-JPG_Color.jpg-1aa39bc0b5217d833d2d65ff53ad080f.etc2.ctex"]
 
 [params]
 

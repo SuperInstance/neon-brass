@@ -4,15 +4,16 @@ importer="texture"
 type="CompressedTexture2D"
 uid="uid://cvv1rok3wxf65"
 path.s3tc="res://.godot/imported/Asphalt031_1K-JPG_NormalGL.jpg-638a0bac83e46eaf1935583d565664de.s3tc.ctex"
+path.etc2="res://.godot/imported/Asphalt031_1K-JPG_NormalGL.jpg-638a0bac83e46eaf1935583d565664de.etc2.ctex"
 metadata={
-"imported_formats": ["s3tc_bptc"],
+"imported_formats": ["s3tc_bptc", "etc2_astc"],
 "vram_texture": true
 }
 
 [deps]
 
 source_file="res://assets/terrain/ambientcg/Asphalt031_1K-JPG_NormalGL.jpg"
-dest_files=["res://.godot/imported/Asphalt031_1K-JPG_NormalGL.jpg-638a0bac83e46eaf1935583d565664de.s3tc.ctex"]
+dest_files=["res://.godot/imported/Asphalt031_1K-JPG_NormalGL.jpg-638a0bac83e46eaf1935583d565664de.s3tc.ctex", "res://.godot/imported/Asphalt031_1K-JPG_NormalGL.jpg-638a0bac83e46eaf1935583d565664de.etc2.ctex"]
 
 [params]
 

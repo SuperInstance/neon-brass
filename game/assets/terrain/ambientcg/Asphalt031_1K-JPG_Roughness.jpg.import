@@ -4,15 +4,16 @@ importer="texture"
 type="CompressedTexture2D"
 uid="uid://ds74wlhxhoa17"
 path.s3tc="res://.godot/imported/Asphalt031_1K-JPG_Roughness.jpg-abe8a91d83473ecc700378499d273e80.s3tc.ctex"
+path.etc2="res://.godot/imported/Asphalt031_1K-JPG_Roughness.jpg-abe8a91d83473ecc700378499d273e80.etc2.ctex"
 metadata={
-"imported_formats": ["s3tc_bptc"],
+"imported_formats": ["s3tc_bptc", "etc2_astc"],
 "vram_texture": true
 }
 
 [deps]
 
 source_file="res://assets/terrain/ambientcg/Asphalt031_1K-JPG_Roughness.jpg"
-dest_files=["res://.godot/imported/Asphalt031_1K-JPG_Roughness.jpg-abe8a91d83473ecc700378499d273e80.s3tc.ctex"]
+dest_files=["res://.godot/imported/Asphalt031_1K-JPG_Roughness.jpg-abe8a91d83473ecc700378499d273e80.s3tc.ctex", "res://.godot/imported/Asphalt031_1K-JPG_Roughness.jpg-abe8a91d83473ecc700378499d273e80.etc2.ctex"]
 
 [params]
 

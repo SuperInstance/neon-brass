@@ -1,0 +1,104 @@
+# Working in Neon Brass
+
+Neon Brass is a 1v1 real-time strategy game in Godot 4.7 where either seat can be a human,
+a scripted bot or a language model, plus a Python harness that plays matches headless at
+high speed and turns the traces into training data. `README.md` says what it is and how to
+run it; this file says what an agent needs before changing it.
+
+## Find the code first
+
+`main` may hold only the project brief. If there is no `game/` directory, the work is on
+the `akshay-rakheja/*` branches, which form one chain; take the newest:
+
+```sh
+git for-each-ref --sort=-committerdate refs/remotes/origin --format='%(committerdate:short) %(refname:short)' | head -3
+```
+
+Base your branch on that tip and open pull requests against it, not against `main`.
+
+## Run it
+
+All commands run from the repo root. Setup, the local model runtime and the exported app
+are in [docs/setup.md](docs/setup.md).
+
+```sh
+godot --headless --path game --import        # once, and again after adding a class_name script
+scripts/play.sh --spectate                   # rendered bot vs bot; --play for human vs bot
+godot --headless --path game -s res://runner/cli_main.gd -- --match=default --seed=7   # headless, prints one JSON line
+```
+
+A script error such as "identifier not declared" right after you add or rename a
+`class_name` script usually means the class cache is stale: run the import again.
+
+## Check your change
+
+There is no CI, so these local suites are the only check, and a pull request shows their
+output. Each takes under a minute.
+
+| Suite | Command |
+|---|---|
+| Sim v1 | `godot --headless --path game -s res://sim/selftest.gd` |
+| Sim v2 | `godot --headless --path game -s res://sim/selftest_v2.gd` |
+| AI (bots, prompts, tool schema, mock model servers) | `godot --headless --path game -s res://ai/tests/run_all.gd` |
+| v1 unchanged | `python3 harness/v1_lock.py check` |
+| Harness (runs Godot too; `NB_SKIP_GODOT=1` skips that) | `python3 -m unittest discover -s harness/tests -t harness/tests` |
+| UI through real input (opens a window) | `godot --path game -- --play --ui-selftest --ui-e2e` |
+
+For anything you can see, look at it: `scripts/play.sh --spectate --screenshot=/abs/out.png --shot-after=20`
+saves a frame and quits.
+
+## What the rest depends on
+
+**The simulation is deterministic, and replays, trace validation, video export and the
+cloud runs all rely on re-running it to the same hash.** About to touch `game/sim/`? Keep
+state in integers (positions are milli-tiles), draw randomness only from the sim's own
+seeded generator inside `step()`, process entities in id order, and read neither the wall
+clock nor the scene tree. Rendering and audio read `view()` and `events_since()` and never
+write back. `--verify-replay=<file>` and `run_batch.py --verify` show a break, with the
+first diverging checkpoint.
+
+**Ruleset v1 is frozen bit for bit; new mechanics go in v2.** Datasets and evaluations
+already made on v1 stay comparable only if a config without `"ruleset"` behaves exactly as
+before: same hashes, observations, prompts, tool schemas and bot decisions. v2 lives in
+`game/data/v2/` and v2 code paths. `harness/v1_lock.py check` is the proof; a change that
+needs the lock re-recorded is a decision for the project owner, not a fix.
+
+**Humans and models share one action space.** Every UI action is one command dict, and the
+same table (`game/ai/tools.gd`) generates the tool schema models see. Adding something a
+player can do means adding the command, its validation in the sim, the UI for it and the
+tool together; `tools.json` and `tools_v2.json` are generated
+(`godot --headless --path game -s res://ai/dev/export_tools.gd`) and a test compares them.
+
+**`docs/spec.md` and `docs/spec-v2.md` are the contract between the parts;** the other
+docs describe what was built. Where code and spec disagree, settle which is right and
+change the other in the same pull request.
+
+## Where things are
+
+| Path | What |
+|---|---|
+| `game/sim/` | the simulation (`sim.gd`), pathfinding, self-tests |
+| `game/data/` | unit, building and rule numbers, maps; `v2/` for ruleset v2 |
+| `game/ai/` | controllers: scripted bots, model clients (Ollama, OpenAI-compatible, Anthropic), prompts, model catalog and downloader |
+| `game/runner/` | match scheduling, think-time charging, traces, replays, CLI |
+| `game/render/`, `game/ui/` | 3D view, effects, HUD, menus, thinking panels |
+| `harness/` | Python: batches, trace validation, Halo export, evals, cloud runs |
+| `scripts/` | `play.sh`, `make_video.sh`, `export_mac.sh` |
+
+Each area has its own doc: [sim](docs/sim.md), [ai](docs/ai.md),
+[harness](docs/harness.md), [rendering](docs/rendering.md), [video](docs/video.md),
+[maps](docs/maps.md), [assets](docs/assets.md), [Halo export](docs/halo.md). What is
+unfinished is in [docs/status.md](docs/status.md) and the GitHub issues, which are where
+work is tracked: comment and label when you start and finish
+([docs/HANDOFF.md](docs/HANDOFF.md)).
+
+## Before you commit, spend or publish
+
+- The repository is written to be made public. API keys reach the game only as the name of
+  an environment variable; model weights download to Godot's `user://` directory;
+  `traces/`, `recordings/` and `export/` are ignored by git.
+- A third-party asset needs one of the licences listed in `README.md` and a row in
+  `ASSETS.md` in the same commit, because a file with no recorded licence cannot be
+  shipped.
+- `remote_api` players, everything in `harness/cloud/` and any Hugging Face upload cost
+  money or publish. Run them only when the person you work for asked for that run.
