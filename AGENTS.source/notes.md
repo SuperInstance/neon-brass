@@ -17,7 +17,8 @@ running it on an M3 Max Mac that day, unless marked otherwise.
   `akshay-rakheja/increase-game-complexity-for`, which contains `lead` (PR #32),
   `spectator-ai-vs-ai`, `multi-agent-gameplay-design` and `nb-blender-models`. An agent
   that starts from `main` finds nothing to run. Goes stale when PR #32 or its successor
-  merges.
+  merges. *Resolved 2026-12-13: #53 merged everything into `main`, which is now the
+  integration branch.*
 - **The sim's determinism is what everything else stands on.** Replays, trace validation,
   the v1 lock, cloud/local shard comparison and video export all re-run the sim and compare
   hashes. Integer math, own seeded RNG, ascending id order, no wall clock, no Node
