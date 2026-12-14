@@ -2,7 +2,14 @@
 *.gguf
 *.safetensors
 models/
+# ...but 3D game art (CC0 glTF packs, #16) is tracked
+!game/assets/models/
 .godot/
 export/
 traces/
 recordings/
+.DS_Store
+__pycache__/
+*.pyc
+.venv/
+game/.godot/

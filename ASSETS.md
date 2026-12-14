@@ -1,0 +1,228 @@
+# Third-party assets
+
+Every file under `game/assets/` listed in the asset log below comes from a third party; none of those was made by us or AI-generated. Generated assets are allowed (README asset policy) and are logged separately under "AI-generated". Third-party licences in use: CC0, CC-BY, CC-BY-SA, MIT, Apache-2.0, and OFL for fonts. Each pack keeps its original licence/readme file next to its files. Each licence was checked on the asset's own download page (date checked: 2026-12-06).
+
+Logical ids → files: `game/ui/art_manifest.json`. Check it with:
+`godot --headless --path game -s res://assets/tools/check_manifest.gd`
+
+## Credits text (shown verbatim on the in-game credits screen)
+
+<!-- CREDITS-BEGIN -->
+```
+NEON BRASS — THIRD-PARTY ASSETS
+
+Graphics
+  Kenney (www.kenney.nl) — Sci-fi RTS, Top-down Shooter, Top-down Tanks Remastered,
+  Particle Pack, Smoke Particles, UI Pack (Sci-Fi), Cursor Pack, Game Icons — CC0 1.0
+  Particle Pack filter templates: Indigo Ray, Craig Nisbet, Zoltan Erdokovy, Heliagon,
+  ThreeDee, Killst4r and Tim2501
+  ambientCG (ambientcg.com) — Asphalt 031, Concrete 034, Metal Plates 006
+  surface textures — CC0 1.0
+  Kenney (www.kenney.nl) — Space Kit, Mini Characters, City Kit (Commercial),
+  City Kit (Industrial) 3D models — CC0 1.0
+
+Fonts
+  Orbitron — Matt McInerney & The Orbitron Project Authors — SIL Open Font License 1.1
+  Audiowide — Brian J. Bonislawsky (Astigmatic) — SIL Open Font License 1.1
+  Chakra Petch — Cadson Demak & The Chakra Petch Project Authors — SIL Open Font License 1.1
+  JetBrains Mono — JetBrains & The JetBrains Mono Project Authors — SIL Open Font License 1.1
+  Share Tech Mono — Carrois Type Design, Ralph du Carrois — SIL Open Font License 1.1
+  Kenney Future — Kenney (www.kenney.nl) — CC0 1.0
+
+Music
+  "Act of War" and "Heart of Machine" by Alexandr Zhelanov
+    (soundcloud.com/alexandr-zhelanov) — CC BY 3.0
+  "Airship Battle Theme" by Joe Baxter-Webb — CC BY 4.0
+  "Clockwork Jester" by Arold Valda — CC BY 4.0
+  "Cyberpunk Moonlight Sonata" by Joth — CC0 1.0
+  "Midnight Drive" by congusbongus — CC0 1.0
+  Music Jingles by Kenney (www.kenney.nl) — CC0 1.0
+
+Sound effects
+  "Light Machine Gun" by kuraiwolf (Nightshade Game Studios) — CC BY 4.0
+  Kenney (www.kenney.nl) — Sci-fi Sounds, Impact Sounds, Interface Sounds, UI Audio,
+  Digital Audio, Voiceover Pack — CC0 1.0
+  rubberduck — 25 CC0 bang / firework SFX, 30 CC0 SFX loops — CC0 1.0
+  thimras — Cannon fire, Cannon hit, Battle at sea — CC0 1.0
+  Bart Kelsey — Steam release sounds, Steam whistle, Steam boiler loop — CC0 1.0
+  Spring Spring — Steamboat Engine Sound — CC0 1.0
+
+Ambience
+  ylmir — Rain (loopable) — CC0 1.0
+  tinyworlds — Scifi City Ambient Loop — CC0 1.0
+  yd — Factory ambiance — CC0 1.0
+  themightyglider — Electric Buzz — CC0 1.0
+
+Licences: CC0 1.0 https://creativecommons.org/publicdomain/zero/1.0/
+          CC BY 3.0 https://creativecommons.org/licenses/by/3.0/
+          CC BY 4.0 https://creativecommons.org/licenses/by/4.0/
+          SIL OFL 1.1 https://openfontlicense.org
+Sources: kenney.nl, opengameart.org, ambientcg.com, github.com/google/fonts
+Some audio was converted to Ogg Vorbis from MP3/FLAC/WAV sources; otherwise
+unmodified.
+
+Thank you to every artist who shares their work under open licences.
+```
+<!-- CREDITS-END -->
+
+## Asset log
+
+Paths are relative to `game/assets/`. One row per pack directory; every file in that directory comes from that pack and keeps its original file name.
+
+| File path | Source URL | Author | Licence + licence URL | Attribution text | Notes |
+|---|---|---|---|---|---|
+| `units/kenney_scifi_rts/scifiUnit_*.png` (48) | https://kenney.nl/assets/sci-fi-rts | Kenney Vleugels (Kenney.nl) | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | "Sci-fi RTS by Kenney (kenney.nl), CC0" (optional) | 128 px Retina PNGs. Fixed 3/4 view, so they can't rotate. Kept as alternative units and icons. `License.txt` is included. |
+| `buildings/kenney_scifi_rts/scifiStructure_*.png` (16) | https://kenney.nl/assets/sci-fi-rts | Kenney Vleugels | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | as above | HQ, barracks, factory, depot, turret, lamp, antenna. |
+| `props/kenney_scifi_rts/scifiEnvironment_*.png` (20) | https://kenney.nl/assets/sci-fi-rts | Kenney Vleugels | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | as above | Orange ore rocks (05–07) are used as the brass nodes. |
+| `units/kenney_topdown_shooter/*.png` (48) | https://kenney.nl/assets/top-down-shooter | Kenney Vleugels | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | "Top-down Shooter by Kenney (kenney.nl), CC0" (optional) | 8 characters × 6 poses. They face +X. Zombie dropped. |
+| `terrain/kenney_topdown_shooter/tile_*.png` (127) | https://kenney.nl/assets/top-down-shooter | Kenney Vleugels | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | as above | Curated urban subset (asphalt, road markings, concrete, brick, grass, dirt, water, rooftops, debris) of 524 tiles. 64×64. |
+| `units/kenney_topdown_tanks/*.png` | https://kenney.nl/assets/top-down-tanks-remastered | Kenney Vleugels | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | "Top-down Tanks Remastered by Kenney (kenney.nl), CC0" (optional) | Tank bodies and separate barrels (turrets), plus track decals. They face −Y. |
+| `vfx/kenney_topdown_tanks/*.png` | https://kenney.nl/assets/top-down-tanks-remastered | Kenney Vleugels | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | as above | 5-frame explosion and smoke flipbooks, muzzle shots, bullets, oil spills. |
+| `props/kenney_topdown_tanks/*.png` | https://kenney.nl/assets/top-down-tanks-remastered | Kenney Vleugels | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | as above | Crates, barrels, sandbags, barricades, fences, wires. |
+| `vfx/kenney_particle_pack/*.png` (47) | https://kenney.nl/assets/particle-pack | Kenney Vleugels; filter templates by Indigo Ray, Craig Nisbet, Zoltan Erdokovy, Heliagon, ThreeDee, Killst4r, Tim2501 (per pack licence file) | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | optional | 512 px greyscale-on-alpha particles: sparks, glow, flare, rings, muzzle, smoke, scorch, tracer, fire. The transparent variants were kept. |
+| `vfx/kenney_smoke_particles/*.png` (36) | https://kenney.nl/assets/smoke-particles | Kenney Vleugels | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | optional | 9 frames each of explosion, flash, white puff (steam) and black smoke. "Fart" set dropped. |
+| `ui/kenney_ui_scifi/{grey,green,yellow,extra}/*.png` | https://kenney.nl/assets/ui-pack-sci-fi | Kenney Vleugels | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | optional | Panels, buttons, bars and crosshairs. Green = Hackers, yellow = Suits, grey = neutral. Blue and red dropped. |
+| `ui/kenney_cursors/*.png` (32) | https://kenney.nl/assets/cursor-pack | Kenney Vleugels | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | optional | Outline 32 px cursors: pointer, target, hand, build, gather, edge-scroll, busy, forbidden. |
+| `ui/kenney_game_icons/*.png` | https://kenney.nl/assets/game-icons | Kenney Vleugels | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | optional | White 1x icon set (menu, media, settings, warning). |
+| `terrain/ambientcg/{Asphalt031,Concrete034,MetalPlates006}_1K-JPG_*.jpg` (7) | https://ambientcg.com/view?id=Asphalt031 , https://ambientcg.com/view?id=Concrete034 , https://ambientcg.com/view?id=MetalPlates006 | Lennart Demes (ambientCG) | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | not required | 1K JPG maps, unmodified: Color + NormalGL for all three, Roughness for the asphalt. Sampled in world space by `render/shaders/ground.gdshader` (road, sidewalk) and `tower.gdshaderinc` (walls, roofs, Suits HQ glass). Imported VRAM-compressed with mipmaps; normal maps flagged as normal maps. `SOURCE.txt` holds URLs and licence (checked 2026-12-07). |
+| `models/kenney_space_kit/*.glb` (18) | https://kenney.nl/assets/space-kit | Kenney Vleugels (Kenney.nl) | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | "Space Kit by Kenney (kenney.nl), CC0" (optional) | Space Kit 2.0, GLB files unmodified. Faction buildings (hangars, glass dome, dishes, chimneys), hover-tank hulls + turrets, brass-node crystal rocks. Flat named materials (`metal`, `metalDark`, `dark`, `metalRed`); the game recolours them per faction and puts the team colour on `metalRed` at runtime (`render/models.gd`). `License.txt` is included. Checked 2026-12-07. |
+| `models/kenney_mini_characters/*.glb` (5) + `Textures/colormap.png` | https://kenney.nl/assets/mini-characters | Kenney Vleugels | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | optional | Mini Characters 2.0. Skinned characters with idle/walk/interact/shoot clips: workers (`character-worker`, `character-robot`), infantry (`character-raider`, `character-male-e`) and the blaster (`weapon-shooter`). Unmodified. `License.txt` is included. Checked 2026-12-07. |
+| `models/kenney_city_kit_commercial/*.glb` (35) + `Textures/colormap.png` | https://kenney.nl/assets/city-kit-commercial | Kenney Vleugels | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | optional | City Kit (Commercial) 2.1. City blocks (`building-a..n`), skyline (`building-skyscraper-a..e`, `low-detail-building-*`) and the Suits HQ tower. Drawn with our night shader (`render/kit/kit_night.gdshaderinc`), which samples the pack colormap. Unmodified. `License.txt` is included. Checked 2026-12-07. |
+| `models/kenney_city_kit_industrial/*.glb` (20) + `Textures/colormap.png` | https://kenney.nl/assets/city-kit-industrial | Kenney Vleugels | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | optional | City Kit (Industrial) 2.0. Larger city-block lots (`building-a..t`). Unmodified. `License.txt` is included. Checked 2026-12-07. |
+| `fonts/kenney_fonts/Kenney Future*.ttf` | https://kenney.nl/assets/ui-pack-sci-fi (bundled font) | Kenney Vleugels | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | optional | UI font that matches the panels. |
+| `fonts/orbitron/Orbitron-wght.ttf` | https://github.com/google/fonts/tree/main/ofl/orbitron (upstream https://github.com/theleagueof/orbitron) | Matt McInerney / The Orbitron Project Authors | SIL OFL 1.1 — https://openfontlicense.org | "Orbitron, Copyright 2018 The Orbitron Project Authors, SIL OFL 1.1" | Display font (no longer the body font; see Chakra Petch). A variable font (wght 400–900). The file was renamed from `Orbitron[wght].ttf`; the font data is unmodified. `OFL.txt` is included. |
+| `fonts/audiowide/Audiowide-Regular.ttf` | https://github.com/google/fonts/tree/main/ofl/audiowide | Brian J. Bonislawsky DBA Astigmatic (AOETI) | SIL OFL 1.1 — https://openfontlicense.org | "Audiowide, Copyright (c) 2012 Astigmatic, SIL OFL 1.1" | Alternative display font for titles and the logo. `OFL.txt` is included. |
+| `fonts/sharetechmono/ShareTechMono-Regular.ttf` | https://github.com/google/fonts/tree/main/ofl/sharetechmono | Carrois Type Design, Ralph du Carrois | SIL OFL 1.1 — https://openfontlicense.org | "Share Tech Mono, Copyright (c) 2012 Carrois Type Design, SIL OFL 1.1" | Former mono font (now `font.mono_alt`; JetBrains Mono replaced it). `OFL.txt` is included. |
+| `fonts/chakrapetch/ChakraPetch-{Medium,SemiBold}.ttf` | https://github.com/google/fonts/tree/main/ofl/chakrapetch (upstream https://github.com/m4rc1e/Chakra-Petch) | Cadson Demak / The Chakra Petch Project Authors | SIL OFL 1.1 — https://openfontlicense.org | "Chakra Petch, Copyright 2018 The Chakra Petch Project Authors, SIL OFL 1.1" | Body font for labels, buttons, HUD and tooltips (Medium 500; SemiBold 600 for emphasis). Unmodified files. `OFL.txt` is included. Checked 2026-12-07. |
+| `fonts/jetbrainsmono/JetBrainsMono-wght.ttf` | https://github.com/google/fonts/tree/main/ofl/jetbrainsmono (upstream https://github.com/JetBrains/JetBrainsMono) | JetBrains / The JetBrains Mono Project Authors | SIL OFL 1.1 — https://openfontlicense.org | "JetBrains Mono, Copyright 2020 The JetBrains Mono Project Authors, SIL OFL 1.1" | Mono font for credits, thinking panel and logs. A variable font (wght 100–800). The file was renamed from `JetBrainsMono[wght].ttf`; the font data is unmodified. `OFL.txt` is included. Checked 2026-12-07. |
+| `audio/sfx/kenney_scifi_sounds/*.ogg` | https://kenney.nl/assets/sci-fi-sounds | Kenney Vleugels | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | "Sci-fi Sounds by Kenney (kenney.nl), CC0" (optional) | Explosions, engines, metal impacts, thrusters (used as the steam placeholder), computer noise. A subset was kept. |
+| `audio/sfx/kenney_impact_sounds/*.ogg` | https://kenney.nl/assets/impact-sounds | Kenney Vleugels | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | optional | Construction (mining/metal), hits, footsteps. A subset was kept. |
+| `audio/sfx/kenney_interface_sounds/*.ogg` | https://kenney.nl/assets/interface-sounds | Kenney Vleugels | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | optional | UI confirm, error, select and glitch sounds. A subset was kept. |
+| `audio/sfx/kenney_ui_audio/*.ogg` | https://kenney.nl/assets/ui-audio | Kenney Vleugels | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | optional | UI click, rollover and switch sounds. |
+| `audio/sfx/kenney_digital_audio/*.ogg` | https://kenney.nl/assets/digital-audio | Kenney Vleugels | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | optional | Power-ups (build/train done) and zaps (EMP). |
+| `audio/sfx/kenney_voiceover/{male,female}/*.ogg` | https://kenney.nl/assets/voiceover-pack | Kenney Vleugels | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | optional | Unit acknowledgements and the announcer. Female voice = Hackers, male = Suits. |
+| `audio/music/kenney_music_jingles/*.ogg` | https://kenney.nl/assets/music-jingles | Kenney Vleugels | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | optional | Victory and defeat stingers. |
+
+| `audio/sfx/oga_rubberduck_bangs/*.ogg` (12) | https://opengameart.org/content/25-cc0-bang-firework-sfx | rubberduck | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | not required | Author recorded them from fireworks. Includes `shot_*` (gunfire), `cannon_*` (tank gun) and `bang_*`. Original OGGs, a subset of 25. |
+| `audio/sfx/oga_rubberduck_loops/*.ogg` (10) | https://opengameart.org/content/30-cc0-sfx-loops | rubberduck | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | not required | Machine, pump, alarm and boiling-water loops. Original OGGs, a subset of 30. |
+| `audio/sfx/oga_thimras_cannon/*.ogg` (4) | https://opengameart.org/content/cannon-fire , https://opengameart.org/content/cannon-hit , https://opengameart.org/content/battle-at-sea | thimras | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | not required | Heavy cannon fire, hits and a miss. Original OGGs. |
+| `audio/sfx/oga_kuraiwolf_lmg/lmg_fire01.ogg` | https://opengameart.org/content/light-machine-gun | kuraiwolf (Nightshade Game Studios) | CC-BY 4.0 — https://creativecommons.org/licenses/by/4.0/ | **Required:** "Light Machine Gun" by kuraiwolf, CC BY 4.0 | Converted from MP3 to mono Ogg Vorbis. |
+| `audio/sfx/oga_bart_steam/*.ogg` (7) | https://opengameart.org/content/steam-release-sounds , https://opengameart.org/content/steam-whistle , https://opengameart.org/content/steam-boiler-sound-loop | Bart Kelsey (bart) | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | not required | WAV files converted to Ogg Vorbis. The hisses and whistle were downmixed to mono. `steam_boiler_loop.ogg` = `generator_loop.wav`. |
+| `audio/sfx/oga_spring_steamboat/steamboat_engine.ogg` | https://opengameart.org/content/steamboat-engine-sound | Spring Spring | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | appreciated: "Spring Spring" | WAV converted to Ogg Vorbis. Steam engine loop for tanks. |
+| `audio/ambience/oga_ylmir_rain/rain_{1..4}.ogg` | https://opengameart.org/content/rain-loopable | ylmir | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | not required | Original OGGs (`1.ogg`..`4.ogg`), renamed. Looped in the import settings. |
+| `audio/ambience/oga_tinyworlds_city/busy_cyberworld.ogg` | https://opengameart.org/content/scifi-city-ambient-loop | tinyworlds | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | not required | City hum bed. |
+| `audio/ambience/oga_yd_factory/factory_ambiance.ogg` | https://opengameart.org/content/factory-ambiance | yd | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | not required | Original file `Factory.ogg`. |
+| `audio/ambience/oga_themightyglider_buzz/electric_buzz.ogg` | https://opengameart.org/content/electric-buzz | themightyglider | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | not required | Original file `buzz_0.ogg`. Used as the neon buzz. |
+| `audio/music/oga_joth/cyberpunk_moonlight_sonata.ogg` | https://opengameart.org/content/cyberpunk-moonlight-sonata | Joth | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | appreciated: "Joth" | Menu music. Arrangement of Beethoven (public-domain composition). MP3 (v2) converted to Ogg Vorbis. |
+| `audio/music/oga_alexandr_zhelanov/{act_of_war,heart_of_machine}.ogg` | https://opengameart.org/content/act-of-war , https://opengameart.org/content/heart-of-machine | Alexandr Zhelanov | CC-BY 3.0 — https://creativecommons.org/licenses/by/3.0/ | **Required:** "Music by Alexandr Zhelanov, https://soundcloud.com/alexandr-zhelanov" | Battle music. Original OGGs, renamed. |
+| `audio/music/oga_joebaxterwebb/airship_battle_theme.ogg` | https://opengameart.org/content/airship-battle-theme | Joe Baxter-Webb (joebaxterwebb) | CC-BY 4.0 — https://creativecommons.org/licenses/by/4.0/ | **Required:** "Airship Battle Theme" by Joe Baxter-Webb, CC BY 4.0 | Steampunk battle track. MP3 converted to Ogg Vorbis. |
+| `audio/music/oga_arold_valda/clockwork_jester.ogg` | https://opengameart.org/content/clockwork-jester | Arold Valda (aroldv) | CC-BY 4.0 — https://creativecommons.org/licenses/by/4.0/ | **Required:** Music: "Clockwork Jester" by Arold Valda. Licensed under CC BY 4.0. | Alternative menu track. FLAC converted to Ogg Vorbis. |
+| `audio/music/oga_congusbongus/midnight_drive.ogg` | https://opengameart.org/content/midnight-drive | congusbongus | CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/ | not required | Synthwave track for spectate mode. Original OGG. |
+
+The OGA folders hold a `SOURCE.txt` with the URL, author and licence, because single-file downloads ship without a licence file. Conversions used ffmpeg (decode) and libsndfile (Ogg Vorbis encode). Nothing was trimmed. Loudness and content are unchanged, except that peaks were normalised only where they exceeded 0 dBFS. Music, ambience and engine loops have `loop=true` set in their `.import` files.
+
+`game/assets/tools/check_manifest.gd` is our own code (a validator), not an asset.
+
+## AI-generated
+
+Assets generated or made by us. One row per file (or per folder of files from one prompt).
+
+The `docs/concept/` set itself is art-direction reference only. Files made from it that ship in the game are listed one per row under "In-game files derived from the concept art".
+
+| File path | Tool / provider and model | Date | Prompt (or prompt file) | Generated by |
+|---|---|---|---|---|
+| `docs/concept/paintover_fight.jpg`, `docs/concept/paintover_base.jpg` | ElevenLabs Creative, `gemini-3-pro-image` (Nano Banana Pro), image-to-image from the game screenshots `docs/concept/before_fight.jpg` / `before_base.jpg` | 2026-12-08 | `docs/concept/PROMPTS.md` | Claude (Opus 5.5) for Akshay Rakheja |
+| `docs/concept/keyart_battle.jpg`, `hackers_units.jpg`, `suits_units.jpg`, `hackers_buildings.jpg`, `suits_buildings.jpg`, `props.jpg`, `neon_signs.jpg`, `ground_cobble.jpg`, `ground_road.jpg`, `portrait_hackers.jpg`, `portrait_suits.jpg` | Treg → reAPI, `gemini-3-pro-image-preview` (Nano Banana Pro), text-to-image | 2026-12-08 | `docs/concept/PROMPTS.md` (with task ids) | Claude (Opus 5.5) for Akshay Rakheja |
+| `docs/concept/fight_motion.mp4` | Treg → MiniMax, `MiniMax-Hailuo-2.3`, image-to-video from `paintover_fight.jpg` | 2026-12-08 | `docs/concept/PROMPTS.md` | Claude (Opus 5.5) for Akshay Rakheja |
+
+### In-game files derived from the concept art
+
+Each file below ships in the game. All were made from a `docs/concept/` image by local processing only (Pillow, NumPy, SciPy; scripts in `game/assets/tools/concept/`), with no further generation. The source images came from Treg → reAPI, `gemini-3-pro-image-preview` (Nano Banana Pro), text-to-image, 2026-12-08, prompts in `docs/concept/PROMPTS.md`, generated by Claude (Opus 5.5) for Akshay Rakheja.
+
+| File path | Source concept file | Processing | Original provider / model | Date (source / processed) | Generated by / processed by |
+|---|---|---|---|---|---|
+| `game/assets/terrain/neon_brass_concept/ground_cobble.jpg` | `docs/concept/ground_cobble.jpg` | `ground_tiles.py`: brass grate replaced with setts copied from two rows below; cropped to 7 sett periods and cross-faded to loop; low-frequency lighting flattened; softened (1.6 px blur), contrast eased, highlights cut to a quarter and grout to two thirds of their depth so it reads as worn cobble; stored as a mid-grey detail map; 2048 → 1024 px | Treg → reAPI, `gemini-3-pro-image-preview` | 2026-12-08 / 2026-12-08 | Claude (Opus 5.5) / Claude (Fable 5.2), for Akshay Rakheja |
+| `game/assets/terrain/neon_brass_concept/ground_road.jpg` | `docs/concept/ground_road.jpg` | `ground_tiles.py`: lane marks, tram rails and manhole cover painted out with shifted copies of the neighbouring asphalt; edges cropped and cross-faded to loop; lighting flattened; stored as a mid-grey detail map; 2048 → 1024 px | Treg → reAPI, `gemini-3-pro-image-preview` | 2026-12-08 / 2026-12-08 | Claude (Opus 5.5) / Claude (Fable 5.2), for Akshay Rakheja |
+| `game/assets/props/neon_brass_concept/sign_gearworks.png` | `docs/concept/neon_signs.jpg` (GEARWORKS) | `cut_signs.py`: panel cropped from the sheet; alpha from a background key (largest blob after a morphological opening, holes filled) plus the soft glow next to the tubes; bracket, chains and cables removed; native sheet resolution, no resampling | | Treg → reAPI, `gemini-3-pro-image-preview` | 2026-12-08 / 2026-12-08 | Claude (Opus 5.5) / Claude (Fable 5.2), for Akshay Rakheja |
+| `game/assets/props/neon_brass_concept/sign_steam_baths.png` | `docs/concept/neon_signs.jpg` (STEAM BATHS) | `cut_signs.py`: panel cropped from the sheet; alpha from a background key (largest blob after a morphological opening, holes filled) plus the soft glow next to the tubes; bracket, chains and cables removed; native sheet resolution, no resampling | | Treg → reAPI, `gemini-3-pro-image-preview` | 2026-12-08 / 2026-12-08 | Claude (Opus 5.5) / Claude (Fable 5.2), for Akshay Rakheja |
+| `game/assets/props/neon_brass_concept/sign_brass_and_sons.png` | `docs/concept/neon_signs.jpg` (BRASS & SONS) | `cut_signs.py`: panel cropped from the sheet; real alpha cutout from a low background key with gaps closed; bracket, chain and cable stubs removed by opening; native sheet resolution, no resampling | | Treg → reAPI, `gemini-3-pro-image-preview` | 2026-12-08 / 2026-12-08 | Claude (Opus 5.5) / Claude (Fable 5.2), for Akshay Rakheja |
+| `game/assets/props/neon_brass_concept/sign_noodles.png` | `docs/concept/neon_signs.jpg` (NOODLES) | `cut_signs.py`: panel cropped from the sheet; alpha from a background key (largest blob after a morphological opening, holes filled) plus the soft glow next to the tubes; bracket, chains and cables removed; native sheet resolution, no resampling | | Treg → reAPI, `gemini-3-pro-image-preview` | 2026-12-08 / 2026-12-08 | Claude (Opus 5.5) / Claude (Fable 5.2), for Akshay Rakheja |
+| `game/assets/props/neon_brass_concept/sign_telegraph.png` | `docs/concept/neon_signs.jpg` (TELEGRAPH) | `cut_signs.py`: panel cropped from the sheet; alpha from a background key (largest blob after a morphological opening, holes filled) plus the soft glow next to the tubes; bracket, chains and cables removed; native sheet resolution, no resampling | | Treg → reAPI, `gemini-3-pro-image-preview` | 2026-12-08 / 2026-12-08 | Claude (Opus 5.5) / Claude (Fable 5.2), for Akshay Rakheja |
+| `game/assets/props/neon_brass_concept/sign_boilers.png` | `docs/concept/neon_signs.jpg` (BOILERS) | `cut_signs.py`: panel cropped from the sheet; real alpha cutout from a low background key with gaps closed; bracket, chain and cable stubs removed by opening; native sheet resolution, no resampling | | Treg → reAPI, `gemini-3-pro-image-preview` | 2026-12-08 / 2026-12-08 | Claude (Opus 5.5) / Claude (Fable 5.2), for Akshay Rakheja |
+| `game/assets/props/neon_brass_concept/sign_oil_24h.png` | `docs/concept/neon_signs.jpg` (OIL 24H) | `cut_signs.py`: panel cropped from the sheet; alpha from a background key (largest blob after a morphological opening, holes filled) plus the soft glow next to the tubes; bracket, chains and cables removed; native sheet resolution, no resampling | | Treg → reAPI, `gemini-3-pro-image-preview` | 2026-12-08 / 2026-12-08 | Claude (Opus 5.5) / Claude (Fable 5.2), for Akshay Rakheja |
+| `game/assets/ui/neon_brass_concept/portrait_hackers.png` | `docs/concept/portrait_hackers.jpg` | `portraits.py`: square head-and-shoulders crop (130,70)-(930,870), Lanczos to 512 px. Not wired into the UI yet | | Treg → reAPI, `gemini-3-pro-image-preview` | 2026-12-08 / 2026-12-08 | Claude (Opus 5.5) / Claude (Fable 5.2), for Akshay Rakheja |
+| `game/assets/ui/neon_brass_concept/portrait_suits.png` | `docs/concept/portrait_suits.jpg` | `portraits.py`: square crop inside the gear frame (102,90)-(922,910), Lanczos to 512 px. Not wired into the UI yet | | Treg → reAPI, `gemini-3-pro-image-preview` | 2026-12-08 / 2026-12-08 | Claude (Opus 5.5) / Claude (Fable 5.2), for Akshay Rakheja |
+
+## Third-party code
+
+Shader code adapted from, or written after the approach of, other MIT-licensed projects. No art, textures or models were taken from them.
+
+| Where | From | Author / copyright | Licence |
+|---|---|---|---|
+| `game/render/shaders/post_ink.gdshader` (depth-jump ink outlines, height mist lit by a world light map), `game/render/shaders/post_film.gdshader` (vignette shape, grain), `game/render/look_post.gd` (lift / gain / saturation grade), `game/render/lightmap.gd` (idea of a CPU-baked world light + occlusion texture; no code copied), `game/render/battle_marks.gd` + `shaders/marks.gdshader` (idea of voronoi cracks under scorch marks, capped debris) | Hollowcore, https://github.com/kevintngo/hollowcore — `src/render/shaders.ts` (`POST_FRAG`), `src/world/lightmap.ts`, `src/render/scars.ts`, `src/render/debris.ts` | Copyright (c) 2026 Kevin Ngo | MIT |
+| `voronoi()` in `game/render/shaders/marks.gdshader` | "Voronoi - distances", https://www.shadertoy.com/view/ldl3W8 | Copyright (c) 2013 Inigo Quilez | MIT |
+| `hash12()` in `game/render/shaders/post_film.gdshader` | "Hash without Sine", https://www.shadertoy.com/view/4djSRW | Copyright (c) 2014 David Hoskins | MIT |
+
+Hollowcore's own notices also credit MJP (bicubic sampling) and Krzysztof Narkowicz (ACES fit); neither is used here (tonemapping is Godot's filmic curve, sampling is bilinear).
+
+MIT License, as it applies to the works above:
+
+```
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+## Rejected sources
+
+| Source | Reason |
+|---|---|
+| https://opengameart.org/content/gunshots (kurt) | The page says CC0, but a comment on the page questions where the files came from ("If you found them on your computer and they are not your guns how do you know the license?"). Provenance is unclear. |
+| https://opengameart.org/content/gunshot-sounds (tabasco) | The page says CC0, but `creativecommons.txt` inside the zip says CC-BY 3.0 © 2009 Vincent Sevedge. Both are allowed, but the mismatch plus long unedited recordings made it not worth it. Not used. |
+| https://opengameart.org/content/t-t-free-cyberpunk-pack and `-pack-2` (tricksntraps / Alexander Ehlers) | The page licence is CC0, but the copyright notice says "Royalty free" / "Royalty Free Music". Royalty-free wording is excluded by project policy, so these were skipped to avoid ambiguity. |
+| https://opengameart.org/content/futuristic-smg , /2-big-gun-shots (CC-BY-SA 3.0; the latter is also GPL) | Allowed, but not needed. We avoid share-alike when a CC0/CC-BY option exists. |
+| https://opengameart.org/content/lines-of-code (CC-BY-SA 3.0) | Allowed, but not needed. We prefer CC0/CC-BY. |
+| https://opengameart.org/content/7-mechanical-clicks-and-buzzes (CC0) | Ships as `.7z` and no extractor is available here. The Electric Buzz (CC0) was used instead. |
+| https://opengameart.org/content/force-field-electric-hum | Fine (multi-licence CC-BY/SA), but redundant with Electric Buzz (CC0). |
+| Kenney Roguelike Modern City / RPG Urban Pack (CC0) | Downloaded and inspected. They are 16 px pixel art, a style mismatch with the vector Kenney packs, so not used. |
+| Kenney Top-down Tanks (original, CC0) | Superseded by Top-down Tanks Remastered. |
+| Kenney Tower Defense (top-down) (CC0) | Inspected. The grass/sand tiles don't fit the urban look; not needed. |
+| Quaternius Cyberpunk Game Kit / Sci-Fi Essentials Kit (CC0, https://quaternius.com) | Licence fine, but the downloads are Google Drive folders that refused automated download ("too many users have viewed or downloaded this file recently"). The Kenney kits above cover the same needs with a consistent style. |
+| Kenney Blocky Characters, Car Kit, Tower Defense Kit, Blaster Kit (CC0) | Downloaded and inspected for units/props; not needed once Mini Characters and Space Kit were chosen. |
+| Freesound.org | Not used. Full-quality downloads need an account/API key. Every gap was covered by CC0/CC-BY packs on OGA/Kenney instead. |
+| Kevin MacLeod / incompetech | Not needed (OGA CC0/CC-BY tracks cover menu and battle). Its pages also use "royalty-free" wording, which we avoid per policy even though the licence is CC-BY 4.0. |
+
+## Self-made models (Blender scripts)
+
+Made for this project by generator scripts: geometry is built from primitives in code, with flat named materials and no image textures. No third-party meshes and no generation calls. The concept sheets in `docs/concept/` (logged under "AI-generated") were looked at for silhouettes only; nothing is traced or projected from them. Re-running a script reproduces the same file. The Kenney kit models they replace stay on disk and in the manifest (`legacy`, `-- --look-off=models`).
+
+| Path | Tool | Date | Notes | Made by |
+|---|---|---|---|---|
+| `game/assets/models/neon_brass/hq_hackers.glb` | Blender 5.3 bpy script, `game/assets/tools/blender/nb_models.py` (kit: `nb_kit.py`) | 2026-12-08 | Hackers HQ "Signal Den": brick exchange, lattice mast, four dishes, gear sign. Shape after `docs/concept/hackers_buildings.jpg`. 1522 triangles, 6 flat materials, no textures | Claude (Fable 5.2) for Akshay Rakheja |
+| `game/assets/models/neon_brass/barracks_hackers.glb` | Blender 5.3 bpy script, `game/assets/tools/blender/nb_models.py` (kit: `nb_kit.py`) | 2026-12-08 | Hackers barracks "Rig Shop": corrugated shed, patched gable roof, neon eaves. After `hackers_buildings.jpg`. 592 triangles, 5 flat materials, no textures | Claude (Fable 5.2) for Akshay Rakheja |
+| `game/assets/models/neon_brass/factory_hackers.glb` | Blender 5.3 bpy script, `game/assets/tools/blender/nb_models.py` (kit: `nb_kit.py`) | 2026-12-08 | Hackers factory "Boiler Garage": garage under a riveted boiler with three stacks. After `hackers_buildings.jpg`. 1054 triangles, 5 flat materials, no textures | Claude (Fable 5.2) for Akshay Rakheja |
+| `game/assets/models/neon_brass/hq_suits.glb` | Blender 5.3 bpy script, `game/assets/tools/blender/nb_models.py` (kit: `nb_kit.py`) | 2026-12-08 | Suits HQ "Corporate Tower": stepped dark stone, brass inlay, gear seal, neon crown. After `docs/concept/suits_buildings.jpg`. 1244 triangles, 4 flat materials, no textures | Claude (Fable 5.2) for Akshay Rakheja |
+| `game/assets/models/neon_brass/barracks_suits.glb` | Blender 5.3 bpy script, `game/assets/tools/blender/nb_models.py` (kit: `nb_kit.py`) | 2026-12-08 | Suits barracks "Security Lobby": bank block, revolving doors, searchlights, skylight. After `suits_buildings.jpg`. 1000 triangles, 5 flat materials, no textures | Claude (Fable 5.2) for Akshay Rakheja |
+| `game/assets/models/neon_brass/factory_suits.glb` | Blender 5.3 bpy script, `game/assets/tools/blender/nb_models.py` (kit: `nb_kit.py`) | 2026-12-08 | Suits factory "Armour Works": brass press, gantry crane, three stacks. After `suits_buildings.jpg`. 1048 triangles, 4 flat materials, no textures | Claude (Fable 5.2) for Akshay Rakheja |
+| `game/assets/models/neon_brass/brass_node.glb` | Blender 5.3 bpy script, `game/assets/tools/blender/nb_models.py` (kit: `nb_kit.py`) | 2026-12-08 | Brass ore node: boulders, brass seams, glowing crystals. After `docs/concept/props.jpg`. 484 triangles, 3 flat materials, no textures | Claude (Fable 5.2) for Akshay Rakheja |
+| `game/assets/models/neon_brass/tank_hackers.glb` | Blender 5.3 bpy script, `game/assets/tools/blender/nb_models.py` (kit: `nb_kit.py`) | 2026-12-08 | Hackers tank "Rattletrap": boiler walker with a dish emitter; `Hull` and `Turret` nodes, `Muzzle` marker. After `docs/concept/hackers_units.jpg`. 714 triangles, 4 flat materials, no textures | Claude (Fable 5.2) for Akshay Rakheja |
+| `game/assets/models/neon_brass/tank_suits.glb` | Blender 5.3 bpy script, `game/assets/tools/blender/nb_models.py` (kit: `nb_kit.py`) | 2026-12-08 | Suits tank "Brassback": brass tracked tank with twin guns; `Hull` and `Turret` nodes, `Muzzle` marker. After `docs/concept/suits_units.jpg`. 468 triangles, 3 flat materials, no textures | Claude (Fable 5.2) for Akshay Rakheja |
+| `game/assets/tools/blender/nb_kit.py`, `nb_models.py` | Written for this project (Blender 5.3 bpy) | 2026-12-08 | Modelling kit and the model generator; `nb_models.stats.json` is its output (triangles, bounds, manifest `fit`) | Claude (Fable 5.2) for Akshay Rakheja |
+| `game/assets/tools/blender/nb_manifest.py`, `nb_showcase.gd` | Written for this project (Python 3; Godot 4.7 script) | 2026-12-08 | Manifest sync from the stats file; dev viewer used for the close-up screenshots | Claude (Fable 5.2) for Akshay Rakheja |
+| `game/assets/models/neon_brass/worker_hackers.glb` | Blender 5.3 bpy script, `game/assets/tools/blender/nb_characters.py` (kit: `nb_kit.py`) | 2026-12-08 | Hackers worker "Tinker": overalls, goggles, brass pack with a team lamp, wrench. After `docs/concept/hackers_units.jpg`. Clips idle, walk, work. 396 triangles, 7 bones, 2 materials (vertex colours + `team`), no textures | Claude (Fable 5.2) for Akshay Rakheja |
+| `game/assets/models/neon_brass/worker_suits.glb` | Blender 5.3 bpy script, `game/assets/tools/blender/nb_characters.py` (kit: `nb_kit.py`) | 2026-12-08 | Suits worker "Clerk-Unit": black office robot, brass mask and gears, toolbox. After `docs/concept/suits_units.jpg`. Clips idle, walk, work. 694 triangles, 7 bones, 2 materials (vertex colours + `team`), no textures | Claude (Fable 5.2) for Akshay Rakheja |
+| `game/assets/models/neon_brass/infantry_hackers.glb` | Blender 5.3 bpy script, `game/assets/tools/blender/nb_characters.py` (kit: `nb_kit.py`) | 2026-12-08 | Hackers infantry "Cutout": hooded scavenger with a long brass rifle. After `hackers_units.jpg`. Clips idle, walk, shoot. 346 triangles, 7 bones, 2 materials (vertex colours + `team`), no textures | Claude (Fable 5.2) for Akshay Rakheja |
+| `game/assets/models/neon_brass/infantry_suits.glb` | Blender 5.3 bpy script, `game/assets/tools/blender/nb_characters.py` (kit: `nb_kit.py`) | 2026-12-08 | Suits infantry "Enforcer": long coat, brass helmet and pauldrons, heavy rifle. After `suits_units.jpg`. Clips idle, walk, shoot. 396 triangles, 7 bones, 2 materials (vertex colours + `team`), no textures | Claude (Fable 5.2) for Akshay Rakheja |
+| `game/assets/tools/blender/nb_characters.py` | Written for this project (Blender 5.3 bpy) | 2026-12-08 | Character generator (rig, rigid skinning, clips); `nb_characters.stats.json` is its output | Claude (Fable 5.2) for Akshay Rakheja |
+| `game/assets/models/neon_brass/tank_hackers.glb` (revised) | Blender 5.3 bpy script, `game/assets/tools/blender/nb_models.py` | 2026-12-08 | Follow-up: team-painted boiler band, dome crown, knee pads and toe caps (material `teampaint`). 810 triangles, 5 flat materials | Claude (Fable 5.2) for Akshay Rakheja |
+| `game/assets/models/neon_brass/tank_suits.glb` (revised) | Blender 5.3 bpy script, `game/assets/tools/blender/nb_models.py` | 2026-12-08 | Follow-up: team-painted turret roof, glacis and fender tops (material `teampaint`). 524 triangles, 4 flat materials | Claude (Fable 5.2) for Akshay Rakheja |
+| `game/assets/models/neon_brass/worker_hackers.glb`, `infantry_hackers.glb` (revised) | Blender 5.3 bpy script, `game/assets/tools/blender/nb_characters.py` | 2026-12-08 | Follow-up: warm vertex-colour palette (canvas, leather, khaki hood) in place of denim and near-black, so they do not read blue at night. Same geometry and clips | Claude (Fable 5.2) for Akshay Rakheja |
+| `game/assets/models/neon_brass/worker_hackers.glb`, `worker_suits.glb`, `infantry_hackers.glb`, `infantry_suits.glb` (revised) | Blender 5.3 bpy script, `game/assets/tools/blender/nb_characters.py` | 2026-12-08 | Motion pass: clips keyed from frame 0 (no held frame at the loop), longer walk stride with a small bob, one-shot recoil clip; Tinker gets a yellow hard hat (408 triangles) | Claude (Fable 5.2) for Akshay Rakheja |
+| `game/assets/models/neon_brass/tank_hackers.glb` (revised) | Blender 5.3 bpy script, `game/assets/tools/blender/nb_models.py` | 2026-12-08 | Legs split into `LegL` / `LegR` nodes pivoting at the hips, for the code-driven walk; smaller painted crown and toe caps. 810 triangles, 5 flat materials | Claude (Fable 5.2) for Akshay Rakheja |
+| `game/assets/tools/blender/nb_motion.gd` | Written for this project (Godot 4.7 script) | 2026-12-08 | Dev motion test (duel, workers, tanks scenes) recorded with `--write-movie` | Claude (Fable 5.2) for Akshay Rakheja |
+| `docs/screens/models/motion_characters_walker.mp4` | Godot `--write-movie` of `nb_motion.gd`, cut together with ffmpeg | 2026-12-08 | In-engine capture of the character clips and the walker legs; no generated footage | Claude (Fable 5.2) for Akshay Rakheja |
+| `game/assets/models/neon_brass/worker_suits.glb` (revised) | Blender 5.3 bpy script, `game/assets/tools/blender/nb_characters.py` | 2026-12-08 | `work` clip redone: toolbox held low, free hand tapping at waist height. Same geometry, name and loop | Claude (Fable 5.2) for Akshay Rakheja |
+| `game/assets/models/neon_brass/infantry_hackers.glb` (revised) | Blender 5.3 bpy script, `game/assets/tools/blender/nb_characters.py` | 2026-12-08 | Hood and cape vertex colours shifted from olive to sand / khaki (`#ecb66a`, `#b5874e`). Same geometry and clips | Claude (Fable 5.2) for Akshay Rakheja |
+| `docs/screens/models/motion_clerk_work_cutout_hood.mp4` | Godot `--write-movie` of `nb_motion.gd`, cut with ffmpeg | 2026-12-08 | In-engine capture: Clerk-Unit gathering; Cutouts walking from a lit street into shadow | Claude (Fable 5.2) for Akshay Rakheja |

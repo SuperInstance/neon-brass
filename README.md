@@ -1,5 +1,83 @@
 # Neon Brass
 
+A 1v1 real-time strategy game in Godot 4.7, set in a steampunk city lit with neon, where
+either seat can be a human, a scripted bot, or a language model running on your own
+machine. Models play through the same commands a human's mouse produces, their reasoning
+shows in a thinking panel, and thinking costs them game time. A Python harness runs
+matches headless at about 3,000 ticks a second, records every decision, and exports the
+traces as training data for White Circle's Halo framework.
+
+> **Looking for the code?** If this checkout has no `game/` directory you are on `main`,
+> which holds only this brief. The work is on the `akshay-rakheja/*` branches; the newest
+> one has everything (see [AGENTS.md](AGENTS.md), "Find the code first").
+
+## Quick start (macOS)
+
+Needs [Godot 4.7](https://godotengine.org) (`brew install --cask godot`) and Python 3 for
+the harness. A local model player also needs [Ollama](https://ollama.com) running.
+
+```sh
+godot --headless --path game --import        # once per checkout
+scripts/play.sh                              # main menu
+scripts/play.sh --play                       # you vs the scripted bot
+scripts/play.sh --spectate                   # bot vs bot
+scripts/play.sh --spectate --p0=llm:ollama:qwen3.5:4b --p1=scripted:easy   # a local model vs the easy bot
+scripts/export_mac.sh && open "export/Neon Brass.app"                      # a double-clickable app
+```
+
+F1 in a match shows the controls. Any model tag Ollama has installed works in place of
+`qwen3.5:4b`; the match setup screen lists them and can pull the catalog default,
+`qwen3:1.7b`.
+
+One headless match with a trace and a replay, then the checks:
+
+```sh
+godot --headless --path game -s res://runner/cli_main.gd -- --match=default --seed=7
+godot --headless --path game -s res://sim/selftest.gd
+godot --headless --path game -s res://ai/tests/run_all.gd
+python3 harness/v1_lock.py check
+python3 -m unittest discover -s harness/tests -t harness/tests
+```
+
+## Where to read next
+
+| If you want to | Read |
+|---|---|
+| set up, run a local model, export the app, fix a failed start | [docs/setup.md](docs/setup.md) |
+| know what works and what is unfinished | [docs/status.md](docs/status.md), then the [issues](https://github.com/statechangelabs/neon-brass/issues) |
+| change the code (agents and people) | [AGENTS.md](AGENTS.md), [docs/HANDOFF.md](docs/HANDOFF.md) |
+| the interfaces between the parts | [docs/spec.md](docs/spec.md), [docs/spec-v2.md](docs/spec-v2.md) (ruleset v2) |
+| the simulation and its rules | [docs/sim.md](docs/sim.md), [docs/maps.md](docs/maps.md), [docs/depth.md](docs/depth.md) |
+| bots, model players, prompts, the model catalog | [docs/ai.md](docs/ai.md), [docs/orders.md](docs/orders.md) |
+| batches, traces, replays, training data | [docs/harness.md](docs/harness.md), [docs/halo.md](docs/halo.md), [docs/data-v2.md](docs/data-v2.md), [docs/grpo_env.md](docs/grpo_env.md) |
+| rendering, art, video export | [docs/rendering.md](docs/rendering.md), [docs/art-direction.md](docs/art-direction.md), [docs/video.md](docs/video.md) |
+| asset credits and licences | [ASSETS.md](ASSETS.md), [docs/assets.md](docs/assets.md) |
+
+## Layout
+
+```
+game/            Godot project
+  sim/           deterministic simulation: integer math, seeded RNG, no rendering
+  data/          unit, building and rule numbers, maps (v2/ = ruleset v2)
+  ai/            scripted bots, model clients, prompts, model catalog and downloader
+  runner/        match scheduling, think-time charging, traces, replays, CLI
+  render/ ui/    3D view, effects, HUD, menus, thinking panels
+  assets/        third-party art and audio, each logged in ASSETS.md
+harness/         Python: batches, trace validation, Halo export, evals, cloud runs
+scripts/         play.sh, make_video.sh, export_mac.sh
+docs/            specs and one doc per area
+```
+
+Two rulesets exist. v1 (three units, three buildings, one map) is frozen so that data
+already collected stays comparable. v2 adds counters, tech, expansions, masts to hold and
+three larger maps; pick it with `--ruleset=v2` or in match setup.
+
+---
+
+## The brief
+
+The original project brief, kept as the statement of intent.
+
 A 1v1 real-time strategy game built in Godot 4. The setting is a steampunk city lit with neon, where Hackers fight Corporate Suits. Either player slot can be a human (mouse and keyboard) or an AI. A data-collection mode runs AI-vs-AI matches at high speed and records traces for post-training small local models, using White Circle's HALO framework.
 
 *Neon Brass* is a working title.
@@ -13,8 +91,10 @@ A 1v1 real-time strategy game built in Godot 4. The setting is a steampunk city 
 - **Both factions field infantry and tanks.** Combat must look good: projectiles, muzzle flashes, explosions, neon glow, screen shake.
 - **The setting is an original steampunk + neon urban world.** Brass, gears and steam pipes sit under neon signs at night. It is our own game and does not copy any existing RTS's names, units, art or maps.
 
-## Assets come from others, never made by us
-Only these licences are allowed:
+## Assets: open-licensed, or generated / made by us
+Assets either come from others under one of these licences, or are generated or made by us.
+
+Licences allowed for third-party assets:
 - **CC0**
 - **CC-BY / CC-BY-SA:** attribution is fine.
 - **MIT / Apache-2.0**
@@ -22,9 +102,10 @@ Only these licences are allowed:
 Not allowed:
 - "royalty-free" or custom-licence packs
 - NC (non-commercial) or ND (no-derivatives) licences
-- AI-generated assets of unclear origin
 
-Every asset is logged in `ASSETS.md` with its file path, source URL, author, licence, and any attribution text.
+Every third-party asset is logged in `ASSETS.md` with its file path, source URL, author, licence, and any attribution text.
+
+Every generated asset (AI-generated included) must be logged in `ASSETS.md` with its file path, the tool/provider and model, the date, the prompt (or a pointer to a prompt file), and who generated it. A generated asset without that row does not go in.
 
 Places to start looking (always check the licence on each item's own page):
 - Kenney.nl (CC0)
@@ -82,8 +163,4 @@ Each player slot is set to one of these controllers:
 
 ## Engineering notes
 - **Deterministic simulation:** fixed tick, seeded RNG. The simulation is kept separate from rendering so it can run headless, fast, and in replays.
-- **Repository layout:**
-  - Godot project in `game/`
-  - Model bridge, harness runner and training export in `harness/` (Python is fine)
-  - Specs in `docs/`
-- **Never commit** model weights, API keys or `.env` files. This repo is public.
+- **Never commit** model weights, API keys or `.env` files. The repository is private today and is written to be made public.
