@@ -137,6 +137,8 @@ func _begin() -> void:
 			var sub := str(cc.get("type", "scripted"))
 			if cc.has("model"):
 				sub += " · " + str(cc.model)
+			elif cc.has("variant"):
+				sub += " · league " + str(cc.variant)
 			elif cc.has("level"):
 				sub += " · " + str(cc.level)
 			hud.thinking.add_player(p, "P%d %s" % [p + 1, factions[p].capitalize()], sub)

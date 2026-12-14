@@ -598,6 +598,29 @@ def harvest(a) -> dict:
     return dict(total)
 
 
+def top(a) -> dict:
+    """The N best-rated league variants (anchors left out: easy/normal/hard are already in the menu), with the
+    tune each one was rated with, for the match setup screen (game/data/league_top.json)."""
+    batch = json.loads(Path(a.batch).read_text())
+    ratings = json.loads(Path(a.ratings).read_text())
+    tunes = {v["name"]: v for v in batch["variants"]}
+    bots = []
+    for r in ratings["ratings"]:
+        if r["archetype"] == "anchor" or r["variant"] not in tunes:
+            continue
+        if r["wins"] + r["losses"] + r["draws"] < a.min_games:
+            continue
+        v = tunes[r["variant"]]
+        bots.append({"rank": len(bots) + 1, "name": r["variant"], "archetype": r["archetype"], "elo": r["elo"],
+                     "wins": r["wins"], "losses": r["losses"], "draws": r["draws"],
+                     "every": v["tune"].get("every"), "tune": v["tune"]})
+        if len(bots) >= a.n:
+            break
+    anchors = {r["variant"]: r["elo"] for r in ratings["ratings"] if r["archetype"] == "anchor"}
+    return {"_doc": "Top league variants for match setup; regenerate with harness/variant_league.py top.",
+            "batch": batch.get("batch_id", ""), "games": ratings.get("games", 0), "anchors": anchors, "bots": bots}
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -648,6 +671,12 @@ def main(argv=None) -> int:
     s.add_argument("--batch-tag", default="", help="batch_id of the export when several batches are passed")
     s.add_argument("--seed", type=int, default=0)
     s.add_argument("--out", required=True)
+    t = sub.add_parser("top", help="best-rated variants for the match setup menu: batch ratings --out")
+    t.add_argument("batch")
+    t.add_argument("ratings")
+    t.add_argument("--n", type=int, default=10)
+    t.add_argument("--min-games", type=int, default=20, help="skip variants rated on fewer games")
+    t.add_argument("--out", required=True)
     a = ap.parse_args(argv)
     if a.cmd == "gen":
         b = gen(a)
@@ -659,6 +688,10 @@ def main(argv=None) -> int:
         Path(a.out).write_text(json.dumps(res, indent=1))
         print(json.dumps({"games": res["games"], "top": res["ratings"][:5],
                           "anchors": [x for x in res["ratings"] if x["archetype"] == "anchor"]}, indent=1))
+    elif a.cmd == "top":
+        res = top(a)
+        Path(a.out).write_text(json.dumps(res, indent=1) + "\n")
+        print(json.dumps([(b["rank"], b["name"], b["elo"]) for b in res["bots"]]))
     elif a.cmd == "harvest":
         print(json.dumps(harvest(a)))
     elif a.cmd == "diversity":

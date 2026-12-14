@@ -183,7 +183,7 @@ func _ctl_desc(p: int) -> String:
 	var c: Dictionary = players[p].get("controller", {}) if p < players.size() else {}
 	var t := str(c.get("type", "scripted"))
 	match t:
-		"scripted": return "scripted bot · %s" % str(c.get("level", "normal"))
+		"scripted": return "scripted bot · %s" % str(c.get("variant", c.get("level", "normal")))
 		"llm": return "%s · %s" % [str(c.get("model", "local LLM")), str(c.get("backend", ""))]
 		"remote_api": return "%s (API)" % str(c.get("model", "remote"))
 		"human": return "human"

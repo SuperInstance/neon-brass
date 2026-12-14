@@ -14,6 +14,9 @@ const CONTROLLERS := [
 	["Local LLM", {"type": "llm"}],
 	["Remote API model", {"type": "remote_api"}],
 ]
+## Top-rated scripted-league variants (harness/variant_league.py top), listed after CONTROLLERS.
+const LEAGUE_PATH := "res://data/league_top.json"
+static var _controllers: Array = []
 
 var spectate_preset := false
 var _slots: Array = []     # [{faction:OptionButton, ctrl:OptionButton, model:OptionButton, model_box, remote_box, remote_model:LineEdit, key_env:LineEdit}]
@@ -36,6 +39,44 @@ var ollama_url_override := ""
 var min_free_override := -1
 ## llama-server processes started from this screen; main.gd stops them on quit.
 static var spawned_pids: Array = []
+
+## CONTROLLERS plus one entry per league bot: [label, controller config, note]. A slot's controller
+## OptionButton item id is its index here (a separator sits before the league bots).
+static func controllers() -> Array:
+	if not _controllers.is_empty():
+		return _controllers
+	_controllers = CONTROLLERS.duplicate(true)
+	var f := FileAccess.open(LEAGUE_PATH, FileAccess.READ)
+	var j := JSON.new()
+	if f == null or j.parse(f.get_as_text()) != OK or typeof(j.data) != TYPE_DICTIONARY:
+		return _controllers
+	var anchors: Dictionary = j.data.get("anchors", {})
+	for b in j.data.get("bots", []):
+		var t: Dictionary = b.get("tune", {})
+		var arch: String = {"allin": "All-in"}.get(str(b.archetype), str(b.archetype).capitalize())
+		var label := "League #%d · %s %s · Elo %d" % [int(b.rank), arch,
+			str(b.name).get_slice("-", 0), int(round(float(b.elo)))]
+		var cfg := {"type": "scripted", "level": "normal", "variant": str(b.name), "tune": t}
+		var games := int(b.wins) + int(b.losses) + int(b.draws)
+		var note := "%s · %d–%d over %d league games (hard = %d, normal = %d) · decides every %.1f s · %d workers, %d barracks, %d factory max · first wave %d at %s%s%s" % [
+			str(b.name), int(b.wins), int(b.losses), games, int(anchors.get("hard", 0)), int(anchors.get("normal", 1000)),
+			float(t.get("every", 20)) / 20.0, int(t.get("workers", 0)), int(t.get("max_barracks", 0)),
+			int(t.get("max_factory", 0)) if int(t.get("factory_at", 99999)) < 36000 else 0,
+			int(t.get("first_wave", 0)), _clock(int(t.get("attack_after", 0))),
+			" · targets %s" % str(t.target) if str(t.get("target", "hq")) != "hq" else "",
+			" · all-in" if t.get("all_in", false) else ""]
+		_controllers.append([label, cfg, note])
+	return _controllers
+
+static func _clock(ticks: int) -> String:
+	var sec := ticks / 20
+	return "%d:%02d" % [sec / 60, sec % 60]
+
+## The controller entry a slot has selected.
+static func selected_controller(s: Dictionary) -> Array:
+	var id: int = s.ctrl.get_selected_id()
+	var all := controllers()
+	return all[id] if id >= 0 and id < all.size() else all[0]
 
 static func quick_config(f0: String, f1: String, c0: Dictionary = {"type": "human"}, c1: Dictionary = {"type": "scripted", "level": "normal"}, seed: int = -1) -> Dictionary:
 	var ts := Time.get_datetime_string_from_system().replace(":", "").replace("-", "").replace("T", "_")
@@ -160,8 +201,11 @@ func _slot_card(i: int) -> Control:
 	var ch := HBoxContainer.new()
 	ch.add_child(_lbl("Controller"))
 	var ctrl := OptionButton.new()
-	for c in CONTROLLERS:
-		ctrl.add_item(c[0])
+	var all := controllers()
+	for ci in all.size():
+		if ci == CONTROLLERS.size():
+			ctrl.add_separator("Scripted league · top %d of 300" % (all.size() - ci))
+		ctrl.add_item(all[ci][0], ci)
 	ctrl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	if spectate_preset:
 		ctrl.select(2 if i == 0 else 4 if not _catalog.is_empty() else 3)
@@ -258,12 +302,13 @@ func _lbl(t: String) -> Label:
 func _refresh() -> void:
 	var humans := 0
 	for s in _slots:
-		var c: Dictionary = CONTROLLERS[s.ctrl.selected][1]
+		var entry := selected_controller(s)
+		var c: Dictionary = entry[1]
 		s.model_box.visible = c.type == "llm"
 		s.model_hint.visible = c.type == "llm"
 		s.remote_box.visible = c.type == "remote_api"
 		s.get_row.visible = c.type == "llm" and s.model.selected >= 0 and s.model.selected < _catalog.size()
-		s.note.text = ""
+		s.note.text = str(entry[2]) if entry.size() > 2 else ""
 		if c.type == "llm" and s.model.selected >= 0 and s.model.selected < _catalog.size():
 			s.note.text = str(_catalog[s.model.selected].note)
 			_show_model_state(s, s.model.selected)
@@ -279,7 +324,7 @@ func _refresh() -> void:
 	if humans == 0:
 		w.append("No human: spectate mode (free camera, both thinking panels, F2 cycles vision).")
 	for s in _slots:
-		var c: Dictionary = CONTROLLERS[s.ctrl.selected][1]
+		var c: Dictionary = selected_controller(s)[1]
 		if c.type == "llm" and s.model.selected >= 0 and str(model_state(s.model.selected).status) in ["missing", "error"] \
 				and not model_state(s.model.selected).get("downloaded", false):
 			w.append("A Local LLM slot's model is not installed yet: press Get model (or ollama pull <tag> yourself).")
@@ -287,7 +332,7 @@ func _refresh() -> void:
 	if not _downloads.is_empty():
 		w.append("Downloading a model: START waits until it finishes or you cancel it.")
 	for s in _slots:
-		if CONTROLLERS[s.ctrl.selected][1].type == "remote_api" and remote_key(s).key == "":
+		if selected_controller(s)[1].type == "remote_api" and remote_key(s).key == "":
 			w.append("A Remote API slot has no key: paste one (or set its env var and relaunch). START is blocked until then.")
 			break
 	_warn.text = "  ".join(w)
@@ -318,7 +363,7 @@ func build_config() -> Dictionary:
 	for si in _slots.size():
 		var s: Dictionary = _slots[si]
 		f.append("hackers" if s.faction.selected == 0 else "suits")
-		var base: Dictionary = (CONTROLLERS[s.ctrl.selected][1] as Dictionary).duplicate()
+		var base: Dictionary = (selected_controller(s)[1] as Dictionary).duplicate(true)
 		match str(base.type):
 			"llm":
 				if s.model.selected >= 0 and s.model.selected < _catalog.size():
@@ -350,13 +395,13 @@ func _start() -> void:
 		_refresh()
 		return
 	for s in _slots:
-		if CONTROLLERS[s.ctrl.selected][1].type == "remote_api" and remote_key(s).key == "":
+		if selected_controller(s)[1].type == "remote_api" and remote_key(s).key == "":
 			_refresh()
 			return
 	# llama-server models already on disk but not served yet: launch them before the match.
 	for s in _slots:
 		var idx: int = s.model.selected
-		if CONTROLLERS[s.ctrl.selected][1].type != "llm" or idx < 0 or idx >= _catalog.size():
+		if selected_controller(s)[1].type != "llm" or idx < 0 or idx >= _catalog.size():
 			continue
 		if str(_catalog[idx].backend) == "llama_server" and not _overrides.has(idx) and model_state(idx).get("downloaded", false):
 			await _get_model(idx)
