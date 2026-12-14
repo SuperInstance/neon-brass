@@ -5,16 +5,11 @@ a scripted bot or a language model, plus a Python harness that plays matches hea
 high speed and turns the traces into training data. `README.md` says what it is and how to
 run it; this file says what an agent needs before changing it.
 
-## Find the code first
+## Branches
 
-`main` may hold only the project brief. If there is no `game/` directory, the work is on
-the `akshay-rakheja/*` branches, which form one chain; take the newest:
-
-```sh
-git for-each-ref --sort=-committerdate refs/remotes/origin --format='%(committerdate:short) %(refname:short)' | head -3
-```
-
-Base your branch on that tip and open pull requests against it, not against `main`.
+`main` is the integration branch: everything was merged into it on 2026-12-13 (#53).
+Base your branch on `main` and open pull requests against `main`. Never push to `main`
+directly.
 
 ## Run it
 

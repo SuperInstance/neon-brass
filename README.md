@@ -7,10 +7,6 @@ shows in a thinking panel, and thinking costs them game time. A Python harness r
 matches headless at about 3,000 ticks a second, records every decision, and exports the
 traces as training data for White Circle's Halo framework.
 
-> **Looking for the code?** If this checkout has no `game/` directory you are on `main`,
-> which holds only this brief. The work is on the `akshay-rakheja/*` branches; the newest
-> one has everything (see [AGENTS.md](AGENTS.md), "Find the code first").
-
 ## Quick start (macOS)
 
 Needs [Godot 4.7](https://godotengine.org) (`brew install --cask godot`) and Python 3 for

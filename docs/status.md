@@ -30,9 +30,8 @@ Taken from the lane docs; each names its own proof command.
 
 | What | Where |
 |---|---|
-| The code is not on `main`. PR #32 (`akshay-rakheja/lead` → `main`) is open, and four later branches stack on `lead`. | #23, #32 |
-| The fine-tuned "Neon Brass Commander" models in the picker are placeholders (`TODO-neon-brass/...` repos). Training and publishing the checkpoint is open. | #45, [ai.md](ai.md) "Models" |
-| Halo competition submission (cutoff 2026-12-13 23:59 PT): dataset, training, offline eval, writeup, final package all open. | #39–#48, [submission-plan.md](submission-plan.md) |
+| The fine-tuned model is published (`akshayrakheja/neon-brass-gemma4-e2b-sft-v2g-c610-gguf`), but the "Neon Brass Commander" entries in the model picker still point at placeholder `TODO-neon-brass/...` repos. | #12, [ai.md](ai.md) "Models" |
+| Halo competition: submitted on 2026-12-13 (SFT v2g c610). Results are announced on Dec 21. Until then, push nothing to the public fork `akshay-rakheja/halo` or to the Hugging Face repos of the entry. | #39–#48, [halo_submission/](halo_submission/) |
 | Ruleset v2 is still being tuned against a depth scorecard; doctrine presets are reported as worth ≤ 0. | #50, [depth.md](depth.md) |
 | Player orders (your strategy and live coaching for a model seat): built; adherence not measured, replays do not show orders, the fine-tuned model has never seen an ORDERS block. | #51, [orders.md](orders.md) "Not done yet" |
 | Look-dev pass in progress. | #49 |

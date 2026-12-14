@@ -7,7 +7,7 @@
 
 **Read first:** README.md, AGENTS.md, docs/setup.md (macOS setup, local models, exported app), docs/status.md (what is unfinished), docs/spec.md (interfaces, binding), then docs/sim.md, docs/ai.md, docs/harness.md, docs/halo.md, docs/video.md, docs/assets.md, docs/rendering.md (renderer, look match rules for new 3D content, perf tooling).
 
-**Branches:** `main` holds only the brief. `akshay-rakheja/lead` is the milestone-1 integration branch (PR #32 to `main`); the lane branches `akshay-rakheja/nb-*` and `vis-*` were merged into it. Later work stacks on it in one chain, and the newest branch contains the rest (on 2026-12-12: `akshay-rakheja/increase-game-complexity-for`). `main` is not updated until Akshay or the lead opens a PR.
+**Branches:** `main` is the integration branch. On 2026-12-13, #53 merged everything into it, including `akshay-rakheja/lead` and the lane branches, and the merged branches were deleted (their tips are listed on #53). Branch from `main`, open pull requests into `main`, and never push to `main` directly.
 
 **Run / check (from repo root; `godot --headless --path game --import` once):**
 - Play: `scripts/play.sh` (`--play`, `--spectate`)
