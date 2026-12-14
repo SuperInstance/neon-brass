@@ -70,7 +70,7 @@ an install dialog.
 |---|---|
 | `scripts/desktop_bundle.sh` | imports, exports the three presets, packages them, writes `export/desktop/manifest.json` (version, commit, Godot version, each file's name, size and SHA-256) |
 | `scripts/desktop_deploy.sh` | uploads each package to `desktop/<version>/<file>`, the manifest to `desktop/<version>/manifest.json`, then the channel pointer `desktop/<channel>.json` |
-| `web/functions/download/[[path]].js` | the Pages Function behind `/download/*` (routes below); `web/static/_routes.json` sends `/download/*` to it |
+| `web/functions/download/[[path]].js` | the Pages Function behind `/download/*` (routes below); `web/site/_routes.json` sends `/download/*` to it |
 | `scripts/desktop_check.py` | downloads a package from a site the way a player does, compares size and SHA-256 with the manifest, unpacks it, runs a headless match (its final hash must equal the Godot editor's on the same commit), runs the menu headless for 600 frames with no script errors, and with `--screenshot` saves the rendered menu |
 | `.github/workflows/desktop.yml` | on a `v*` tag or by hand: export and package, a reference match in the editor, the Linux launch check, publish, then download-and-launch checks of the Linux and Windows packages from the site |
 

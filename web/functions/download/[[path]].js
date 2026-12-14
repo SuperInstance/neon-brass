@@ -11,7 +11,7 @@
 //
 // The platform URLs redirect rather than stream so that a resumed download keeps reading the
 // version it started with, even if a new release goes out in between.
-// web/static/_routes.json sends /download/* here.
+// web/site/_routes.json (and web/game/_routes.json for the browser build) sends /download/* here.
 
 const CHANNELS = ["latest", "preview"];
 const PLATFORMS = ["mac", "windows", "linux"];
